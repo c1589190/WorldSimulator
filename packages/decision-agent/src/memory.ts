@@ -10,6 +10,13 @@ export interface DecisionMemoryNote {
   readonly pending?: readonly string[] | undefined;
 }
 
+export interface ModelUsage {
+  readonly prompt_tokens: number | null;
+  readonly cached_tokens: number | null;
+}
+
+const memoryTables = new Set(["messages", "attempts", "failures", "model_usage"]);
+
 export class DecisionMemory {
   private readonly db: DatabaseSync;
 
@@ -17,7 +24,7 @@ export class DecisionMemory {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     const tables = this.db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
-    if (tables.some(table => !["messages", "attempts", "failures"].includes(String(table.name)))) {
+    if (tables.some(table => !memoryTables.has(String(table.name)))) {
       this.db.close();
       throw new Error("决策人记忆必须使用独立的 SQLite 文件");
     }
@@ -36,7 +43,11 @@ export class DecisionMemory {
       CREATE TABLE IF NOT EXISTS failures (
         sequence INTEGER PRIMARY KEY, context TEXT NOT NULL, round_id TEXT, reason TEXT NOT NULL, created_at TEXT NOT NULL
       );
-      PRAGMA user_version=1;
+      CREATE TABLE IF NOT EXISTS model_usage (
+        sequence INTEGER PRIMARY KEY, context TEXT NOT NULL, round_id TEXT NOT NULL, seat_id TEXT NOT NULL,
+        model TEXT NOT NULL, request_id TEXT, prompt_tokens INTEGER, cached_tokens INTEGER, created_at TEXT NOT NULL
+      );
+      PRAGMA user_version=2;
     `);
   }
 
@@ -100,6 +111,12 @@ export class DecisionMemory {
 
   confirm(context: string, round: string, hash: string): void {
     this.db.prepare("UPDATE attempts SET content_hash=? WHERE context=? AND round_id=? AND content_hash IS NULL").run(hash, context, round);
+  }
+
+  recordUsage(context: string, roundId: string, seatId: string, model: string, requestId: string | undefined, usage: ModelUsage): void {
+    this.db.prepare(`INSERT INTO model_usage(context,round_id,seat_id,model,request_id,prompt_tokens,cached_tokens,created_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(context, roundId, seatId, model, requestId ?? null,
+      usage.prompt_tokens, usage.cached_tokens, new Date().toISOString());
   }
 
   fail(context: string, round: string | undefined, reason: string): void {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DecisionMemory, type DecisionMemoryNote } from "./memory.js";
+import { DecisionMemory, type DecisionMemoryNote, type ModelUsage } from "./memory.js";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BriefingPacket, DecisionModelSource, DecisionSubmission, FormalOffer, RoundStatus, SeatMessage } from "@worldsim/runtime";
@@ -27,15 +27,27 @@ export interface DecisionAgentOptions {
   readonly memoryPath?: string;
 }
 
-export type DecisionAgentResult =
+export type DecisionAgentResult = { readonly model_usage?: readonly ModelUsage[] } & (
   | { readonly seat: string; readonly status: "skipped"; readonly reason: "submitted" | "closed" }
   | { readonly seat: string; readonly status: "failed"; readonly reason: string }
   | { readonly seat: string; readonly status: "draft"; readonly decision: DecisionSubmission }
   | { readonly seat: string; readonly status: "submitted"; readonly turn: number; readonly decision_status: DecisionSubmission["submission_status"];
-    readonly content_hash: string; readonly model_source: DecisionModelSource };
+    readonly content_hash: string; readonly model_source: DecisionModelSource });
 
 type Intent = Pick<DecisionSubmission, "submission_status" | "items" | "rationale">;
-type Reply = { model?: unknown; id?: unknown; choices?: { message?: { content?: unknown } }[] };
+type Reply = { model?: unknown; id?: unknown; usage?: unknown; choices?: { message?: { content?: unknown } }[] };
+const tokenCount = z.number().int().nonnegative();
+const usageFields = z.object({ prompt_tokens: z.unknown().optional(),
+  prompt_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).nullish() });
+
+function modelUsage(value: unknown): ModelUsage {
+  const response = usageFields.safeParse(value);
+  if (!response.success) return { prompt_tokens: null, cached_tokens: null };
+  const promptTokens = tokenCount.safeParse(response.data.prompt_tokens).data ?? null;
+  const cachedTokens = tokenCount.safeParse(response.data.prompt_tokens_details?.cached_tokens).data ?? null;
+  return { prompt_tokens: promptTokens,
+    cached_tokens: promptTokens !== null && cachedTokens !== null && cachedTokens > promptTokens ? null : cachedTokens };
+}
 
 class AgentError extends Error {}
 
@@ -164,6 +176,7 @@ export async function runDecisionAgents(options: DecisionAgentOptions, seats: re
 
   async function runSeat(seat: DecisionAgentSeat): Promise<DecisionAgentResult> {
     const client = new RuntimeMcpClient(runtime, seat.token, "worldsim-decision-seat");
+    const usage: ModelUsage[] = [];
     let key: string | undefined;
     let activeRound: string | undefined;
     try {
@@ -206,38 +219,43 @@ export async function runDecisionAgents(options: DecisionAgentOptions, seats: re
       const standing = memory.standing(key);
       const information = memoryMaterial(messages);
       const memoryVersion = version({ prior, standing, information });
-      const context = JSON.stringify({ role: seat.role, objective: seat.objective, briefing: { ...briefing, deadline: round.deadline },
-        prior, standing, information, offers, facts: information.flatMap(item => item.receipt ? [item.receipt] : []) });
+      const profile = JSON.stringify({ role: seat.role, objective: seat.objective });
+      const context = JSON.stringify({ prior, information, standing, briefing: { ...briefing, deadline: round.deadline }, offers });
 
       const submit = async (decision: DecisionSubmission): Promise<DecisionAgentResult> => {
         const { content_hash } = await call<{ content_hash: string }>("seat_submit_decision", { decision });
         memory.confirm(key!, activeRound!, content_hash);
         return { seat: seat.id, status: "submitted", turn: decision.turn, decision_status: decision.submission_status,
-          content_hash, model_source: decision.model_source! };
+          content_hash, model_source: decision.model_source!, ...(usage.length ? { model_usage: usage } : {}) };
       };
       if (staged && !options.dryRun) return await submit(staged);
       for (const retry of [false, true]) {
         const answer = await requestModel(provider, options.apiKey, { model: options.model, messages: [
           { role: "system", content: systemPrompt },
+          { role: "user", content: profile },
           { role: "user", content: context },
           ...(retry ? [{ role: "user", content: "上一响应未通过格式校验。请检查条目数量、字段和编号，返回一个完整 JSON 对象。" }] : []),
         ] }, signal);
         if (!answer.ok) throw await modelFailure(answer, options.apiKey);
-        const response = await answer.json() as Reply;
+        const response = await answer.json() as Reply | null;
+        const measured = modelUsage(response?.usage);
+        usage.push(measured);
+        const reported = response?.model;
+        const requestId = answer.headers.get("x-request-id") ?? answer.headers.get("x-oneapi-request-id") ?? response?.id;
+        const requestIdentifier = typeof requestId === "string" && identifier.test(requestId) ? requestId : undefined;
+        memory.recordUsage(key, activeRound, seat.id, options.model, requestIdentifier, measured);
         const intent = parseIntent(response?.choices?.[0]?.message?.content);
         if (!intent) continue;
-        const reported = response.model;
-        const requestId = answer.headers.get("x-request-id") ?? answer.headers.get("x-oneapi-request-id") ?? response.id;
         const model_source: DecisionModelSource = { requested_model: options.model,
           message_ids: [action.message_id, ...information.map(item => item.message_id)],
-          memory_version: memoryVersion, prompt_version: version(systemPrompt),
+          memory_version: memoryVersion, prompt_version: version([systemPrompt, "decision-context-v2"]),
           ...(typeof reported === "string" && identifier.test(reported) ? { reported_model: reported } : {}),
-          ...(typeof requestId === "string" && identifier.test(requestId) ? { request_id: requestId } : {}) };
+          ...(requestIdentifier === undefined ? {} : { request_id: requestIdentifier }) };
         const submission_id = "agent/" + createHash("sha256").update(JSON.stringify([briefing.briefing_id, seat.id])).digest("hex");
         const { memory: notes, ...order } = intent;
         const decision: DecisionSubmission = { ...order, round_id: activeRound, model_source, submission_id, seat_id: seat.id,
           branch: briefing.branch, turn: briefing.turn, base_node_hash: briefing.base_node_hash };
-        if (options.dryRun) return { seat: seat.id, status: "draft", decision };
+        if (options.dryRun) return { seat: seat.id, status: "draft", decision, model_usage: usage };
         return await submit(memory.prepare(key, activeRound, decision, notes));
       }
       throw new AgentError("模型回复两次未通过决策单校验");
@@ -245,7 +263,7 @@ export async function runDecisionAgents(options: DecisionAgentOptions, seats: re
       const reason = error instanceof AgentError || error instanceof RuntimeMcpError ? error.message :
         error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError") ? "超过模型调用或收单时限" : "连接失败或响应格式无效";
       if (key) memory.fail(key, activeRound, reason);
-      return { seat: seat.id, status: "failed", reason };
+      return { seat: seat.id, status: "failed", reason, ...(usage.length ? { model_usage: usage } : {}) };
     } finally {
       await client.close();
     }

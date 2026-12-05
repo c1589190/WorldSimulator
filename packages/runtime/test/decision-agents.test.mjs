@@ -52,7 +52,7 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
   const seats = [];
   for (const id of ids) {
     const binding = await gm.call("bind_seat", { branch: "main", seat_id: id, operator_id: "agent/" + id, operator_type: "ai_agent" });
-    seats.push({ id, token: binding.active_session_token });
+    seats.push({ id, token: binding.active_session_token, role: id + " 经济席", objective: "保持本席的长期供应安排" });
   }
   const plan = await gm.call("gm_prepare_round", { branch: "main" });
   await gm.call("gm_lock_round_base", { round_id: plan.round_id });
@@ -78,9 +78,10 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
     for await (const chunk of request) buffers.push(chunk);
     const encoded = Buffer.concat(buffers).toString();
     const model = JSON.parse(encoded);
-    const context = JSON.parse(model.messages[1].content);
+    const context = JSON.parse(model.messages[2].content);
     const id = context.briefing.seat_id;
-    calls.push({ id, encoded, model: model.model, auth: request.headers.authorization, path: request.url, context });
+    calls.push({ id, encoded, model: model.model, auth: request.headers.authorization, path: request.url,
+      stableMessages: model.messages.slice(0, 2), context });
     peak = Math.max(peak, ++active);
     if (calls.length === 5) releaseFirstWave();
     await Promise.race([firstWave, delay(1500, undefined, { ref: false })]);
@@ -94,7 +95,9 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
       memory: { pending: ["跟进本席安排/" + id] },
     });
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ id: "model-" + id, model: "gpt-6.1-terra", choices: [{ message: { content } }] }));
+    const usage = id === "DE" ? undefined : id === "BE" ? { prompt_tokens: 1536 } :
+      { prompt_tokens: 1536, prompt_tokens_details: { cached_tokens: id === "NL" ? 1024 : 0 } };
+    response.end(JSON.stringify({ id: "model-" + id, model: "gpt-6.1-terra", usage, choices: [{ message: { content } }] }));
   });
   t.after(() => new Promise(resolve => provider.close(resolve)));
   const options = { runtime: base, branch: "main", baseUrl: await listen(provider), apiKey: "relay-test-key",
@@ -104,6 +107,13 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
   assert.deepEqual(first.map(item => item.status), ["submitted", "submitted", "submitted", "submitted", "failed"]);
   assert.equal(calls.filter(item => item.id === "GB").length, 2);
   assert.equal(calls.filter(item => item.id === "BE").length, 2);
+  assert.deepEqual(first.map(item => item.model_usage), [
+    [{ prompt_tokens: 1536, cached_tokens: 0 }],
+    [{ prompt_tokens: 1536, cached_tokens: null }],
+    [{ prompt_tokens: 1536, cached_tokens: 1024 }],
+    [{ prompt_tokens: null, cached_tokens: null }],
+    [{ prompt_tokens: 1536, cached_tokens: 0 }, { prompt_tokens: 1536, cached_tokens: 0 }],
+  ]);
   for (const call of calls) {
     assert.equal(call.model, options.model);
     assert.equal(call.auth, "Bearer relay-test-key");
@@ -142,6 +152,10 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
   const replay = await gm.call("verify_replay", { branch: "main" });
   assert.equal(replay.at(-1).state_hash, published.state_hash);
   const privateStore = new DatabaseSync(memoryPath);
+  const loggedUsage = privateStore.prepare(`SELECT request_id,prompt_tokens,cached_tokens FROM model_usage
+    WHERE seat_id='NL'`).get();
+  assert.deepEqual({ ...loggedUsage }, { request_id: "model-NL", prompt_tokens: 1536, cached_tokens: 1024 });
+  assert.equal(privateStore.prepare("SELECT COUNT(*) AS count FROM model_usage WHERE seat_id='GB'").get().count, 3);
   privateStore.exec("UPDATE attempts SET content_hash=NULL");
   privateStore.close();
   const preparedNext = await gm.call("gm_prepare_round", { branch: "main" });
@@ -156,11 +170,14 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
   assert.ok(restarted.every(item => item.status === "submitted"));
   const secondCalls = calls.slice(firstCount);
   assert.equal(secondCalls.length, 5);
-  for (const { id, context, model } of secondCalls) {
+  for (const { id, context, model, stableMessages } of secondCalls) {
     assert.equal(model, "replacement-model");
+    assert.deepEqual(stableMessages, calls.find(call => call.id === id).stableMessages);
+    assert.equal(JSON.parse(stableMessages[1].content).role, id + " 经济席");
+    assert.ok(Object.keys(context).indexOf("prior") < Object.keys(context).indexOf("briefing"));
     assert.equal(context.prior.length, 1);
     assert.deepEqual(context.prior[0].notes.pending, ["跟进本席安排/" + id]);
-    assert.equal(context.facts[0].node_hash, published.node_hash);
+    assert.equal(context.information.find(item => item.receipt).receipt.node_hash, published.node_hash);
   }
   assert.deepEqual(new Set(paths), new Set(["/mcp"]));
 });
