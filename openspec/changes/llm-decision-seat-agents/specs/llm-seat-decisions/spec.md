@@ -1,3 +1,7 @@
+# 模型席的现行入口
+
+该规范保留原试局证据。新轮的模型上下文由实际投递、已开放任务及独立记忆组成，分支祖先文本不得自动载入。 [决策人运行规范](../../../separate-decision-agents-and-gm-delivery/specs/decision/agent-runtime/spec.md) · [GM 审发规范](../../../separate-decision-agents-and-gm-delivery/specs/workflow/gm-controlled-delivery/spec.md)
+
 ## ADDED Requirements
 
 ### Requirement: 独立席位接入模型

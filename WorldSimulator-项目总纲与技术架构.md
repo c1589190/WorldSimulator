@@ -2,7 +2,7 @@
 
 2026-12-03 · 冻结总项目目标、双层地区粒度（复用 HOI4 社区欧洲多边形底图）与 TypeScript 全栈架构
 
-2026-12-05 补充模块职责、文档维护和工程进度入口。决策人隔离、GM 审发和撤回通知见待评审设计。本文早期流程描述保留作首版基线。[模块设计总纲](./WorldSimulator-模块设计总纲.md) · [开发工作流与进度](./WorldSimulator-开发工作流与进度.md) · [决策人模块设计草案](./openspec/changes/separate-decision-agents-and-gm-delivery/design.md)
+2026-12-05 补充模块职责、文档维护和工程进度入口。决策人隔离、GM 审发和撤回通知见改版设计。本文早期流程描述保留作首版基线。[模块设计总纲](./WorldSimulator-模块设计总纲.md) · [开发工作流与进度](./WorldSimulator-开发工作流与进度.md) · [决策人模块设计草案](./openspec/changes/separate-decision-agents-and-gm-delivery/design.md)
 
 ---
 
@@ -115,4 +115,4 @@ WorldSimulator/
 1. **经济、战略制造与守恒人力底座。** 八份领域规格配套 Python 原型与两轮复审。实现与任务状态的对照见进度页。[经济变更](./openspec/changes/general-multi-industry-model/proposal.md)
 2. **双层空间地图、决策席与 GM 工作台。** 现有空间和工作流底座。[工作台变更](./openspec/changes/workbench-spatial-and-gm-workflow/proposal.md)
 3. **模型席和比荷卢试局。** 独立模型接入与真实决策记录。[模型席变更](./openspec/changes/llm-decision-seat-agents/proposal.md) · [比荷卢试局变更](./openspec/changes/benelux-1936-rehearsal/proposal.md)
-4. **决策人及 GM 投递改版。** 待评审。拟将决策人临时运行入口发展为有自己持久化的服务边界，主持整备、审发和受理留在运行时。迁移包含工作台、受限视角和规程。[改版提案](./openspec/changes/separate-decision-agents-and-gm-delivery/proposal.md)
+4. **决策人及 GM 投递改版。** 决策人运行具备独立存储。主持整备、审发和受理归运行时。迁移包含工作台、受限视角和规程。[改版提案](./openspec/changes/separate-decision-agents-and-gm-delivery/proposal.md)

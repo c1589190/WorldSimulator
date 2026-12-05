@@ -1,3 +1,7 @@
+# 席位可见性与交班的现行约束
+
+操作者交接与简报签发段落记录首版契约。现行轮次采用决策人独立身份、GM 审发交接和实发行动简报。该席获准的历史仅可作为实发交接材料承接。 [决策人运行规范](../../../../separate-decision-agents-and-gm-delivery/specs/decision/agent-runtime/spec.md) · [GM 审发规范](../../../../separate-decision-agents-and-gm-delivery/specs/workflow/gm-controlled-delivery/spec.md)
+
 # Spec Delta
 
 ## Purpose

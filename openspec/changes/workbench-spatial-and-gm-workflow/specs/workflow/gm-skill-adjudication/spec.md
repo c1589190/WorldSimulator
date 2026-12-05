@@ -1,3 +1,7 @@
+# GM 裁定与受理的现行约束
+
+四步主链的受理前置流程已同步到整备、审发和显式受理规范。草稿版本留在通信，不进入冻结命令及确定性结算。 [决策人运行规范](../../../../separate-decision-agents-and-gm-delivery/specs/decision/agent-runtime/spec.md) · [GM 审发规范](../../../../separate-decision-agents-and-gm-delivery/specs/workflow/gm-controlled-delivery/spec.md)
+
 # Spec Delta
 
 ## Purpose

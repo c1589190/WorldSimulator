@@ -4,7 +4,7 @@
 
 ## 开桌
 
-本页记录现行运行时与模型席入口。开轮整备、GM 确认投递及席位收件箱处于评审阶段。[决策人模块设计草案](../../openspec/changes/separate-decision-agents-and-gm-delivery/design.md)
+本页记录现行运行时与模型席入口。开轮整备、GM 确认投递及席位收件箱已接入。[决策人模块设计草案](../../openspec/changes/separate-decision-agents-and-gm-delivery/design.md)
 
 ```bash
 npm run scenario:europe:pilot
@@ -31,7 +31,7 @@ npm run scenario:europe:pilot -- --era 1912 --rehearse --dir .local/europe-1912-
 
 ## 接入真实模型决策席
 
-对局运行时的 `/mcp` 提供 Streamable HTTP MCP。主持以主持凭证调用换绑、开轮、冻结、试跑、发布和归档工具，存档由运行时负责。决策席用独立席位凭证连接同一端点，读取本席简报和回执、提交意图。模型生成意图走中转的 Chat Completions。
+对局运行时的 `/mcp` 提供 Streamable HTTP MCP。主持以主持凭证换绑、整备、审发简报、开放受理、试跑和发布，存档由运行时负责。决策席用独立席位凭证连接同一端点，读取本席简报和回执、提交意图。模型生成意图走中转的 Chat Completions。
 
 主持工具可用 `npm run gm:mcp -- --list` 探查。启动配置通过 `WORLDSIM_GM_TOKEN` 或 `--credentials` 提供主持凭证。下面通过主持 MCP 查询回合状态。
 
@@ -52,4 +52,4 @@ WORLDSIM_LLM_BASE_URL='<中转地址>' \
     --profiles scenarios/europe-pilot/agent-profiles.json
 ```
 
-模型服务需兼容 `/v1/chat/completions`，建议使用 HTTPS。默认最多五席并行，低并发中转可用 `--concurrency 1`。可用 `--dry-run` 生成草稿，`--runtime` 指向独立试局。真实调用只发送该席获准简报、近期回执和正式往来。回合完成后归档模型标识和提交摘要，主持仍从工作台审签。已交单的席位重跑时跳过。HTTP 429 按返回的等待时间退避，单席最终失败时可在收单截止前补跑。
+模型服务需兼容 `/v1/chat/completions`，建议使用 HTTPS。默认最多五席并行，低并发中转可用 `--concurrency 1`。可用 `--dry-run` 生成草稿，`--runtime` 指向独立试局。真实调用使用本席实发简报、回执、正式往来和本席私人记忆。用 `--memory .local/某局/decision-memory.sqlite` 指定跨轮记忆文件，后续轮次复用该路径。回合完成后归档模型标识和提交摘要，主持仍从工作台审签。已交单的席位重跑时跳过。HTTP 429 按返回的等待时间退避，单席最终失败时可在收单截止前补跑。

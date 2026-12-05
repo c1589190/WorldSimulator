@@ -1,3 +1,7 @@
+# 时间线通知与分支的现行约束
+
+旧版即时公告与会话重置对应首版验收。现行撤回立即终止过往执行锚点，通知由 GM 审发。同一决策人保留旧收件及记忆，分叉采用独立上下文与受限邀请。 [决策人运行规范](../../../../separate-decision-agents-and-gm-delivery/specs/decision/agent-runtime/spec.md) · [GM 审发规范](../../../../separate-decision-agents-and-gm-delivery/specs/workflow/gm-controlled-delivery/spec.md)
+
 # Spec Delta
 
 ## Purpose
