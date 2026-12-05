@@ -1,10 +1,15 @@
 import type { MapSubstrate, ProvinceKind } from "@worldsim/core";
-import type { AtlasTimeline, AtlasView, MapMarket, RoundStatus } from "@worldsim/runtime";
+import type { AtlasTimeline, AtlasView, CampaignRuntime, MapMarket, RoundStatus } from "@worldsim/runtime";
 import {
-  action, amount, appendDecisions, appendNextRound, countriesFor, countryName, decisionDetails, forceNames, geographicName, renderEntities, routeStatus, seatName, showFields, text,
-  timelineControls, type CountryEntity, type Entity, type EntityTab, type Field, type OpenAction, type RouteFilter,
+  action, amount, countriesFor, countryName, forceNames, geographicName, routeStatus, showFields, text,
+  timelineControls, type CountryEntity, type Entity, type Field, type OpenAction, type RouteFilter,
 } from "./atlas-windows.js";
+import { isCountryTab, mountCountryWorkbench, type CountryTab } from "./country-workbench.js";
+import { mountCountryLedger } from "./country-ledger.js";
+import { mountDecisionPanel } from "./decision-panel.js";
 import { mountDashboard } from "./dashboard.js";
+import { mountGovernmentEditor } from "./government-editor.js";
+import { mountPolitics } from "./politics-workbench.js";
 import { MapView, type Mode, type Selection, type Surface } from "./map-view.js";
 import { RuntimeClient } from "./runtime-client.js";
 import { mapWindows } from "./windows.js";
@@ -19,7 +24,6 @@ const terrainNames: Readonly<Record<string, string>> = {
 };
 const modeNames: Record<Mode, string> = { province: "省份", state: "州", railway: "铁路", supply: "补给节点",
   market: "市场区", link: "通道", force: "部队" };
-const tabs: Record<EntityTab, string> = { countries: "国家", forces: "部队", seats: "决策席", logistics: "运输通道" };
 const audiences = { host: "主持", spectator: "观战", seat: "席位" };
 const batchStatus = { stranded: "滞留", unavailable: "到货受阻", in_transit: "在途", arrived: "到货" };
 type Inspection = Entity | { kind: "place"; selection: Selection };
@@ -34,6 +38,13 @@ interface SceneSession {
   selected?: string;
   status?: RoundStatus;
   panels?: ReturnType<typeof mountDashboard>;
+  government?: ReturnType<typeof mountGovernmentEditor>;
+  politics?: ReturnType<typeof mountPolitics>;
+  seatPolitics?: ReturnType<typeof mountPolitics>;
+  ledger?: ReturnType<typeof mountCountryLedger>;
+  decisions?: ReturnType<typeof mountDecisionPanel>;
+  countryKey?: string;
+  seatPoliticsKey?: string;
   socket?: WebSocket;
   poll?: number;
   reads: number;
@@ -51,10 +62,11 @@ function attach(map: MapSubstrate) {
   const connStatus = byId("connection-status");
   const errorStatus = byId("connection-error");
   const disconnect = byId<HTMLButtonElement>("disconnect");
-  const ledger = byId<HTMLButtonElement>("open-ledger");
+  const mapButton = byId<HTMLButtonElement>("open-map");
+  const countryButton = byId<HTMLButtonElement>("open-country");
+  const decisionButton = byId<HTMLButtonElement>("open-decisions");
+  const countryWindow = byId("country-window");
   const adjudication = byId<HTMLButtonElement>("open-adjudication");
-  const tabButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-entities]")];
-  const modeButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-mode]")];
   const surface = byId<HTMLSelectElement>("surface");
   const good = byId<HTMLSelectElement>("price-good");
   const priceCurrency = byId<HTMLSelectElement>("price-currency");
@@ -74,11 +86,10 @@ function attach(map: MapSubstrate) {
   let scene: AtlasView | null = null;
   let countries = new Map<string, CountryEntity>();
   let selected: Inspection | null = null;
-  let tab: EntityTab = "countries";
-  let mode: Mode = "province";
+  let countrySelection: { id: string; tab: CountryTab; force?: string } | undefined;
+  let focusMapDetail = false;
   let live: SceneSession | null = null;
   let framed = false;
-  let firstEntityList = true;
   let observerAvailable = false;
 
   const placeName = (id: number) => geographicName(provinces.get(String(id))?.name ?? String(id));
@@ -93,43 +104,160 @@ function attach(map: MapSubstrate) {
   const prices = (market: MapMarket): Field[] => Object.entries(market.prices ?? {}).map(([id, price]) =>
     [goodName(id), `${amount.format(price)} ${priceUnit(market.currency, id)}`]);
   const open = (entity: Entity) => {
-    if (entity.kind === "force" || entity.kind === "link") {
-      chooseMode("province");
-      view.selectEntity(entity.kind, entity.id);
-    } else view.clearSelection();
-    view.selectCountry(entity.kind === "country" ? entity.id : null);
+    if (entity.kind === "country") { openCountry(entity.id); return; }
+    if (entity.kind === "force") {
+      const force = scene?.map.forces.find(item => item.id === entity.id);
+      if (force) {
+        view.selectEntity("force", force.id);
+        openCountry(force.country_id, "military", force.id);
+      }
+      return;
+    }
+    showMap();
+    view.selectEntity("link", entity.id);
     selected = entity;
-    updateBorderLegend();
     drawDetail();
     windows.show("details-window");
   };
 
+  const workspace = mountCountryWorkbench(countryWindow, {
+    open: openCountry, placeName, goodName, goodUnit,
+    frame(country) { showMap(); view.selectCountry(country.id); view.frameProvinces([...country.territory, ...country.controls]); },
+    locateForce(force) { showMap(); locate("force", force.id, true); },
+    openSeat: openDecisions,
+    openMarket(id) { showMap(); locate("market", id); },
+  });
+
+  function rememberCountry() {
+    const url = new URL(window.location.href);
+    if (live) url.searchParams.set("branch", live.client.branch);
+    if (live?.selected) url.searchParams.set("node", live.selected);
+    else url.searchParams.delete("node");
+    for (const key of ["government", "politics"]) url.searchParams.delete(key);
+    if (countrySelection && !countryWindow.hidden) {
+      url.searchParams.set("country", countrySelection.id);
+      url.searchParams.set("tab", countrySelection.tab);
+      if (countrySelection.force) url.searchParams.set("force", countrySelection.force);
+      else url.searchParams.delete("force");
+    } else for (const key of ["country", "tab", "force"]) url.searchParams.delete(key);
+    if (url.href !== window.location.href) window.history.replaceState(null, "", url);
+  }
+
+  function showMap() {
+    windows.hide("country-window");
+    windows.hide("decisions-window");
+    windows.hide("adjudication-window");
+    windows.hide("details-window");
+    mapButton.setAttribute("aria-pressed", "true");
+    rememberCountry();
+  }
+
+  function openCountry(country?: string, tab: CountryTab = "overview", force?: string) {
+    if (!live || !scene) return;
+    const id = country || countrySelection?.id || countries.keys().next().value;
+    if (!id) return;
+    const same = countrySelection?.id === id;
+    const selectedForce = force || (same && tab === "military" ? countrySelection?.force : undefined);
+    countrySelection = { id, tab, ...(selectedForce ? { force: selectedForce } : {}) };
+    selected = { kind: "country", id };
+    if (!selectedForce) view.clearSelection();
+    view.selectCountry(id);
+    updateBorderLegend();
+    windows.hide("details-window");
+    windows.hide("decisions-window");
+    windows.show("country-window");
+    mapButton.setAttribute("aria-pressed", "false");
+    rememberCountry();
+    renderCountry(live, scene);
+  }
+
+  function renderCountry(session: SceneSession, picture: AtlasView) {
+    if (!countrySelection || countryWindow.hidden) return;
+    const { id, tab, force } = countrySelection;
+    workspace.update(countries, { ...countrySelection, date: picture.node.sim_date, node: picture.node.node_hash, historical: Boolean(session.selected) });
+    const key = [id, tab, picture.node.node_hash, force, Boolean(session.selected)].join("/");
+    if (session.countryKey === key) return;
+    session.countryKey = key;
+    if (tab === "economy") {
+      session.ledger ??= mountCountryLedger(byId("ledger-panel"), session.client);
+      session.ledger.open(id, picture.node.node_hash);
+    } else if (tab === "government") {
+      session.government ??= mountGovernmentEditor(byId("government-editor"), session.client, picture.map.audience,
+        () => openHost(), country => openCountry(country, "legislature"));
+      session.government.open(id, session.selected);
+    } else if (tab === "legislature" || tab === "elections") {
+      session.politics ??= mountPolitics(byId("country-politics-editor"), session.client, () => {
+        if (live === session) void refresh(session).catch(() => undefined);
+      }, ids => { showMap(); view.frameProvinces(ids); });
+      session.politics.open(tab, session.selected, id);
+    } else if (tab === "overview") {
+      const summary = byId("country-political-summary");
+      void session.client.call<ReturnType<CampaignRuntime["queryPolitics"]>>("query_politics", {
+        branch: session.client.branch, node_hash: picture.node.node_hash,
+      }).then(result => {
+        if (live !== session || session.countryKey !== key || result.audience === "seat" || !result.politics || !summary.isConnected) return;
+        const state = result.politics;
+        const inCountry = (jurisdiction: string) => state.jurisdictions[jurisdiction]?.country === id;
+        const matters = Object.values(state.matters).filter(item => inCountry(item.jurisdiction) &&
+          !["rejected", "enacted"].includes(item.phase));
+        const election = Object.values(state.elections).filter(item => inCountry(item.jurisdiction))
+          .sort((a, b) => b.election_day.localeCompare(a.election_day))[0];
+        if (matters.length) summary.append(text("h3", "在办议案"), ...matters.map(item => action(item.title, () => {
+          const url = new URL(window.location.href);
+          url.searchParams.set("matter", item.id);
+          url.searchParams.set("jurisdiction", item.jurisdiction);
+          window.history.replaceState(null, "", url);
+          openCountry(id, "legislature");
+        })));
+        if (election) summary.append(text("h3", "最近的选举"), action(election.title + " · " + election.election_day, () => {
+          const url = new URL(window.location.href);
+          url.searchParams.set("election", election.id);
+          url.searchParams.set("jurisdiction", election.jurisdiction);
+          window.history.replaceState(null, "", url);
+          openCountry(id, "elections");
+        }));
+      }).catch(() => { if (summary.isConnected) summary.textContent = "政治概览暂不可用。"; });
+    }
+  }
+
+  function openHost() {
+    if (live?.status?.audience !== "host" || live.selected) return;
+    windows.show("adjudication-window");
+  }
+
+  function openDecisions(seat?: string) {
+    const session = live;
+    const role = session?.status?.audience;
+    if (!session || !role) return;
+    windows.hide("country-window");
+    windows.hide("details-window");
+    windows.show("decisions-window");
+    mapButton.setAttribute("aria-pressed", "false");
+    rememberCountry();
+    session.decisions ??= mountDecisionPanel(byId("decisions-window"), session.client, role,
+      id => openCountry(id), () => { openHost(); byId("host-workflow").scrollIntoView({ block: "start" }); },
+      page => {
+        const political = byId("seat-politics-editor");
+        political.hidden = page !== "tasks";
+        byId("seat-workflow").hidden = page === "archive";
+        if (page !== "archive") session.panels?.setSeatPage(page);
+        if (page === "tasks") {
+          session.seatPolitics ??= mountPolitics(political, session.client, () => {}, () => {});
+          const stamp = [session.selected ?? session.status?.node_hash, session.status?.inbox_sequence].join("/");
+          if (session.seatPoliticsKey !== stamp) {
+            session.seatPoliticsKey = stamp;
+            session.seatPolitics.open("legislature", session.selected);
+          }
+        }
+      }, goodUnit);
+    session.decisions.open(scene, seat, Boolean(session.selected));
+  }
+
   function drawDetail() {
     if (!selected) { details.replaceChildren(text("p", "点击地块、兵牌或通道查看详情。", "empty")); return; }
     const geo = selected.kind === "place" ? selected.selection : undefined;
-    if (selected.kind === "country") {
-      const country = countries.get(selected.id);
-      if (country) {
-        const parcels = [...new Set([...country.territory, ...country.controls])];
-        const actions: OpenAction[] = parcels.length ? [{ label: "定位辖区", run: () => view.frameProvinces(parcels) }] : [];
-        for (const seat of country.seats) actions.push({ label: seatName(seat), run: () => open({ kind: "seat", id: seat.seat_id }) });
-        showFields(details, country.name, [["国家标识", country.id], ["法定归属", count.format(country.territory.length) + " 省"],
-          ["战时实控", count.format(country.controls.length) + " 省"], ["范围", "当前节点可见辖区"],
-          ["可见部队", String(country.forces.length)]], actions,
-        [{ title: "市场区", entries: country.markets.map(market => market.name) }]);
-        return;
-      }
-    } else if (selected.kind === "seat") {
-      const seat = scene?.seats.find(item => item.seat_id === (selected?.kind === "seat" ? selected.id : ""));
-      if (seat && scene) {
-        const fields = decisionDetails(seat, scene.decision_turn);
-        const actions = seat.countries.map(id => ({ label: countryName(id), run: () => open({ kind: "country", id }) }));
-        showFields(details, seatName(seat), fields, actions);
-        appendDecisions(details, seat, goodUnit);
-        if (scene.next_round) appendNextRound(details, scene.next_round, seat);
-        return;
-      }
-    } else {
+    if (selected.kind === "country") return;
+    {
       const kind = geo?.mode ?? selected.kind;
       const id = geo?.id ?? (selected.kind === "place" ? selected.selection.id : selected.id);
       if (kind === "force") {
@@ -138,7 +266,7 @@ function attach(map: MapSubstrate) {
           showFields(details, force.name, [["所属国", countryName(force.country_id)], ["兵种", forceNames[force.branch] ?? force.branch],
             ["驻地", placeName(force.province_id)], ["兵力", count.format(force.headcount) + " 人"],
             ...Object.entries(force.equipment_stock).map(([goodId, qty]) => [goodName(goodId), amount.format(qty)] as const)],
-          [{ label: "定位驻地", run: () => locate("force", id) }, { label: "所属国", run: () => open({ kind: "country", id: force.country_id }) }]);
+          [{ label: "本国军事", run: () => openCountry(force.country_id, "military", force.id) }]);
           return;
         }
       } else if (kind === "link") {
@@ -188,8 +316,10 @@ function attach(map: MapSubstrate) {
           if (control) {
             fields.push(["法定归属", countryName(control.owner_id)], ["战时实控", countryName(control.controller_id)],
               ["市场区", marketName(control.market_zone_id)]);
-            actions.push({ label: "查看国家", run: () => open({ kind: "country", id: control.controller_id }) },
-              { label: "查看市场", run: () => locate("market", control.market_zone_id) });
+            actions.push({ label: control.owner_id === control.controller_id ? "查看国家" : "查看法定归属国",
+              run: () => openCountry(control.owner_id) });
+            if (control.owner_id !== control.controller_id) actions.push({ label: "查看实控国", run: () => openCountry(control.controller_id) });
+            actions.push({ label: "查看市场", run: () => locate("market", control.market_zone_id) });
             const stat = control.stat_region_id && scene?.map.regions[control.stat_region_id];
             if (stat) fields.push(["统计区", stat.name], ["证据级别", { verified: "有文献", estimated: "估计", stylized: "演练设定" }[stat.evidence_level]]);
           }
@@ -230,6 +360,10 @@ function attach(map: MapSubstrate) {
 
   const view = new MapView(canvas, map, selection => {
     if (!selection) return;
+    if (selection.mode === "force" && !focusMapDetail) {
+      const force = scene?.map.forces.find(item => item.id === selection.id);
+      if (force) { openCountry(force.country_id, "military", force.id); return; }
+    }
     view.selectCountry(null);
     selected = { kind: "place", selection };
     updateBorderLegend();
@@ -237,33 +371,27 @@ function attach(map: MapSubstrate) {
     windows.show("details-window");
   });
 
-  function chooseMode(next: Mode) {
-    mode = next;
-    modeButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.mode === mode)));
-    lookup.placeholder = mode === "province" ? "地名或编号" : modeNames[mode] + "名称或编号";
-    byId("lookup-label").textContent = lookup.placeholder;
-    view.setMode(mode);
-  }
-
   function clearSearch() {
     searchResult.hidden = searchStatus.hidden = true;
     searchResult.replaceChildren();
   }
 
-  function locate(kind: Mode, id: string): boolean {
-    const old = mode;
-    if (mode !== kind) chooseMode(kind);
+  function locate(kind: Mode, id: string, showDetails = false): boolean {
+    focusMapDetail = showDetails;
+    view.setMode(kind);
     const found = view.locate(id);
-    if (old !== kind) chooseMode(old);
+    view.setMode("province");
+    focusMapDetail = false;
     if (found) clearSearch();
     return found;
   }
 
-  const searchEntries: readonly { id: string; mode: Mode; name: string; query: string }[] = [
-    ...map.provinces.map(item => ({ id: String(item.id), mode: "province" as const,
-      name: geographicName(item.name), query: geographicName(item.name).toLocaleLowerCase() })),
-    ...map.states.map(item => ({ id: String(item.id), mode: "state" as const,
-      name: geographicName(item.name), query: geographicName(item.name).toLocaleLowerCase() })),
+  type SearchEntry = { id: string; mode: Mode | "country"; name: string };
+  const searchEntries: readonly SearchEntry[] = [
+    ...map.provinces.map(item => ({ id: String(item.id), mode: "province" as const, name: geographicName(item.name) })),
+    ...map.states.map(item => ({ id: String(item.id), mode: "state" as const, name: geographicName(item.name) })),
+    ...map.railways.map(item => ({ id: item.id, mode: "railway" as const, name: "铁路 " + item.id })),
+    ...map.supply_nodes.map(item => ({ id: item.id, mode: "supply" as const, name: placeName(item.province_id) })),
   ];
   const searchNames: readonly [string, string][] = [["莫伯日", "Maubeuge"], ["沙勒罗瓦", "Charleroi"], ["梅斯", "Metz"],
     ["里尔", "Lille"], ["柏林", "Berlin"], ["巴黎", "Paris"], ["布鲁塞尔", "Bruxelles"]];
@@ -272,28 +400,40 @@ function attach(map: MapSubstrate) {
     clearSearch();
     const value = lookup.value.trim();
     if (!value) return;
-    if (view.locate(value)) return;
-    const translated = searchNames.find(([zh]) => zh === value)?.[1] ?? value;
-    const lower = translated.toLocaleLowerCase();
-    const found = searchEntries.filter(item => item.query === lower);
-    const options = (found.length ? found : searchEntries.filter(item => item.query.includes(lower))).slice(0, 10);
-    if (options.length === 1) { locate(options[0]!.mode, options[0]!.id); return; }
-    if (options.length) {
-      searchResult.replaceChildren(...options.map(item => action(
-        `${item.name} · ${modeNames[item.mode]} ${item.id}`, () => locate(item.mode, item.id))));
+    const terms = [value, searchNames.find(([zh]) => zh === value)?.[1] ?? value].map(item => item.toLocaleLowerCase());
+    const entries: SearchEntry[] = [
+      ...[...countries.values()].map(item => ({ id: item.id, mode: "country" as const, name: item.name })),
+      ...(scene?.map.forces ?? []).map(item => ({ id: item.id, mode: "force" as const, name: item.name })),
+      ...Object.values(scene?.map.markets ?? {}).map(item => ({ id: item.id, mode: "market" as const, name: item.name })),
+      ...(scene?.map.links ?? []).map(item => ({ id: item.id, mode: "link" as const,
+        name: marketName(item.from_zone_id) + " → " + marketName(item.to_zone_id) })),
+      ...searchEntries,
+    ];
+    const exact = entries.filter(item => [item.id, item.name].some(part => terms.includes(part.toLocaleLowerCase())));
+    const choices = (exact.length ? exact : entries.filter(item =>
+      [item.id, item.name].some(part => terms.some(term => part.toLocaleLowerCase().includes(term))))).slice(0, 12);
+    const show = (entry: SearchEntry) => {
+      if (entry.mode === "country") {
+        openCountry(entry.id);
+        const country = countries.get(entry.id);
+        if (country) view.frameProvinces([...country.territory, ...country.controls]);
+        clearSearch();
+      } else if (!locate(entry.mode, entry.id)) {
+        searchStatus.textContent = "该记录暂无可定位的地图位置。";
+        searchStatus.hidden = false;
+      }
+    };
+    if (choices.length === 1) { show(choices[0]!); return; }
+    if (choices.length) {
+      searchResult.replaceChildren(...choices.map(item => action(
+        `${item.name} · ${item.mode === "country" ? "国家" : modeNames[item.mode]}`, () => show(item))));
       searchResult.hidden = false;
     } else {
-      searchStatus.textContent = "找不到这个地名或编号。";
+      searchStatus.textContent = "找不到这个名称或编号。";
       searchStatus.hidden = false;
     }
   });
   lookup.addEventListener("input", clearSearch);
-  modeButtons.forEach(button => button.addEventListener("click", () => {
-    chooseMode(button.dataset.mode as Mode);
-    windows.hide("location-window");
-    lookup.focus();
-  }));
-  byId("open-locations").addEventListener("click", () => windows.toggle("location-window"));
   byId("zoom-in").addEventListener("click", () => view.zoom(1.37));
   byId("zoom-out").addEventListener("click", () => view.zoom(1 / 1.37));
   byId("reset-view").addEventListener("click", () => view.reset());
@@ -329,28 +469,25 @@ function attach(map: MapSubstrate) {
     view.showTerrainBorders(terrainBorders.checked);
     changeSurface();
   });
-  for (const input of [routeMarker, forceMarker]) input.addEventListener("change", () => view.setMarkers(routeMarker.checked, forceMarker.checked));
+  for (const input of [routeMarker, forceMarker]) input.addEventListener("change", () => {
+    view.setMarkers(routeMarker.checked, forceMarker.checked);
+    byId("route-filter-field").hidden = !routeMarker.checked || !scene?.map.links.length;
+  });
 
-  function drawEntityList() {
-    byId("entity-title").textContent = tabs[tab];
-    byId("route-filter-field").hidden = tab !== "logistics";
-    if (scene) renderEntities(byId("entity-list"), scene, tab, countries, placeName, open, routeFilter.value as RouteFilter);
-    for (const button of tabButtons) button.setAttribute("aria-pressed", String(!byId("entities-window").hidden && button.dataset.entities === tab));
-  }
-  routeFilter.addEventListener("change", () => {
-    view.setRouteFilter(routeFilter.value as RouteFilter);
-    drawEntityList();
+  routeFilter.addEventListener("change", () => view.setRouteFilter(routeFilter.value as RouteFilter));
+  mapButton.addEventListener("click", showMap);
+  countryButton.addEventListener("click", () => {
+    if (countryWindow.hidden) openCountry(undefined, countrySelection?.tab);
+    else showMap();
   });
-  for (const button of tabButtons) button.addEventListener("click", () => {
-    const next = button.dataset.entities as EntityTab;
-    if (next === tab) windows.toggle("entities-window");
-    else windows.show("entities-window");
-    tab = next;
-    drawEntityList();
+  decisionButton.addEventListener("click", () => {
+    if (byId("decisions-window").hidden) openDecisions();
+    else showMap();
   });
-  byId("entities-window").querySelector("[data-close-window]")!.addEventListener("click", drawEntityList);
-  ledger.addEventListener("click", () => windows.toggle("ledger-window"));
-  adjudication.addEventListener("click", () => windows.toggle("adjudication-window"));
+  adjudication.addEventListener("click", () => {
+    if (byId("adjudication-window").hidden) openHost();
+    else windows.hide("adjudication-window");
+  });
   byId("open-connection").addEventListener("click", () => windows.toggle("connection-window"));
 
   function drawScene(next: AtlasView | null) {
@@ -363,6 +500,7 @@ function attach(map: MapSubstrate) {
     focus.hidden = !ids.length;
     byId("map-layers").hidden = !ids.length && !hasLinks && !hasForces;
     routeMarker.disabled = !hasLinks;
+    byId("route-filter-field").hidden = !hasLinks || !routeMarker.checked;
     forceMarker.disabled = !hasForces;
     const available = new Set(Object.values(projection?.markets ?? {}).flatMap(market => Object.keys(market.prices ?? {})));
     const before = good.value;
@@ -371,28 +509,16 @@ function attach(map: MapSubstrate) {
     for (const option of surface.options) option.disabled = option.value === "price" ? !available.size
       : option.value !== "terrain" && !ids.length;
     if (surface.selectedOptions[0]?.disabled) surface.value = "terrain";
-    for (const button of modeButtons) {
-      button.hidden = button.dataset.mode === "market" ? !ids.length : button.dataset.mode === "link" ? !hasLinks
-        : button.dataset.mode === "force" ? !hasForces : false;
-    }
-    if (modeButtons.some(button => button.dataset.mode === mode && button.hidden)) chooseMode("province");
     view.setProjection(projection ?? null);
     changeSurface();
-    tabButtons.forEach(button => { button.disabled = !next; });
-    ledger.disabled = !next;
     const role = projection?.audience ?? live?.status?.audience;
-    adjudication.hidden = role !== "host" && role !== "seat";
-    adjudication.textContent = role === "seat" ? "收件箱" : "主持";
-    byId("adjudication-window-title").textContent = adjudication.textContent;
+    countryButton.disabled = !next || countries.size === 0;
+    decisionButton.disabled = !role;
+    adjudication.hidden = role !== "host";
     if (next && !framed && ids.length) {
       view.frameProvinces(ids.map(Number));
       framed = true;
     }
-    if (next && firstEntityList && window.innerWidth > 810) {
-      windows.show("entities-window");
-      firstEntityList = false;
-    }
-    drawEntityList();
     drawDetail();
   }
 
@@ -402,13 +528,19 @@ function attach(map: MapSubstrate) {
     const chosen = hash === session.timeline?.head_node_hash ? undefined : hash;
     if (chosen === undefined) delete session.selected;
     else session.selected = chosen;
+    rememberCountry();
     void refresh(session).catch(error => {
       if (live === session && session.selected === chosen) {
         connStatus.textContent = error instanceof Error ? error.message : "无法读取此节点";
       }
     });
   }, branch => {
-    if (live && live.client.branch !== branch) void connect(live.client.inBranch(branch));
+    if (live && live.client.branch !== branch) {
+      const restore = !countryWindow.hidden ? countrySelection : undefined;
+      void connect(live.client.inBranch(branch)).then(() => {
+        if (restore && live?.client.branch === branch) openCountry(restore.id, restore.tab, restore.force);
+      });
+    }
   });
 
   function release() {
@@ -417,7 +549,12 @@ function attach(map: MapSubstrate) {
     if (session?.poll !== undefined) window.clearInterval(session.poll);
     session?.socket?.close();
     session?.panels?.close();
-    for (const id of ["entities-window", "details-window", "adjudication-window", "ledger-window"]) windows.hide(id);
+    session?.government?.close();
+    session?.politics?.close();
+    session?.seatPolitics?.close();
+    session?.decisions?.close();
+    session?.ledger?.close();
+    for (const id of ["country-window", "details-window", "adjudication-window", "decisions-window"]) windows.hide(id);
     selected = null;
     view.clearSelection();
     view.selectCountry(null);
@@ -433,7 +570,7 @@ function attach(map: MapSubstrate) {
       session.panels.update(session.status);
       drawScene(null);
       connStatus.textContent = session.status.node_hash ? "席位 · 无地图查阅权限" : "席位 · 等待 GM 投递";
-      adjudication.disabled = false;
+      if (!byId("decisions-window").hidden) openDecisions();
       return;
     }
     const picture = await session.client.call<AtlasView>("query_atlas", {
@@ -442,9 +579,10 @@ function attach(map: MapSubstrate) {
     if (live !== session || session.reads !== serial) return;
     drawScene(picture);
     session.panels ??= mountDashboard(session.client, picture.map.audience, branch => { void connect(session.client.inBranch(branch)); });
-    session.panels.inspect(picture.node.node_hash);
     if (session.status) session.panels.update(session.status);
     timeline(session.timeline, picture.node.node_hash);
+    renderCountry(session, picture);
+    if (!byId("decisions-window").hidden) session.decisions?.open(picture, undefined, Boolean(session.selected));
     adjudication.disabled = picture.map.audience === "host" && Boolean(session.selected);
     if (adjudication.disabled) windows.hide("adjudication-window");
     connStatus.textContent = `${audiences[picture.map.audience]} · ${picture.node.sim_date} · T${picture.node.tick}`;
@@ -481,6 +619,7 @@ function attach(map: MapSubstrate) {
       if (branchField instanceof HTMLInputElement) branchField.value = client.branch;
       windows.hide("connection-window");
       disconnect.hidden = client.isObserver || !observerAvailable;
+      rememberCountry();
       if (client.isObserver) {
         observerAvailable = true;
         session.poll = window.setInterval(() => {
@@ -515,11 +654,37 @@ function attach(map: MapSubstrate) {
     const values = new FormData(connection);
     const branch = String(values.get("branch") ?? "").trim();
     const token = String(values.get("token") ?? "").trim();
-    if (branch && token) void connect(new RuntimeClient(branch, token));
+    const restore = countryWindow.hidden ? undefined : countrySelection;
+    if (branch && token) void connect(new RuntimeClient(branch, token)).then(() => {
+      if (live?.client.branch !== branch) return;
+      if (live.status?.audience === "seat") openDecisions();
+      else if (restore) openCountry(restore.id, restore.tab, restore.force);
+    });
   });
 
   drawScene(null);
-  return { view, startObserver: () => connect(new RuntimeClient("main", null)) };
+  return {
+    view,
+    async startObserver(link: URLSearchParams) {
+      const branch = link.get("branch") || "main";
+      const node = link.get("node");
+      const politics = link.get("politics");
+      const legacyGovernment = link.get("government");
+      const tab = link.get("tab");
+      await connect(new RuntimeClient(branch, null));
+      if (!live && branch !== "main") await connect(new RuntimeClient("main", null));
+      if (live?.client.isObserver && node && live.timeline?.nodes.some(item => item.node_hash === node)) {
+        if (node !== live.timeline.head_node_hash) live.selected = node;
+        await refresh(live);
+      }
+      if (!live?.client.isObserver) return;
+      const legacyJurisdiction = link.get("jurisdiction");
+      const country = link.get("country") || legacyGovernment || legacyJurisdiction?.split("/")[0];
+      if (isCountryTab(tab)) openCountry(country, tab, link.get("force") ?? undefined);
+      else if (politics === "legislature" || politics === "elections") openCountry(country, politics);
+      else if (legacyGovernment !== null) openCountry(country, "government");
+    },
+  };
 }
 
 async function start() {
@@ -536,7 +701,8 @@ async function start() {
     terrain.addEventListener("load", () => view.setTerrain(terrain), { once: true });
     terrain.src = `${import.meta.env.BASE_URL}map/terrain.png`;
   }
-  void startObserver();
+  const link = new URLSearchParams(window.location.search);
+  void startObserver(link);
 }
 
 start().catch(error => {

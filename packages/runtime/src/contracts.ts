@@ -1,5 +1,5 @@
 import type { CanonicalWorldSnapshot, CommandContext, CommandReceipt, Id, MapTopology, PassageBlocker, ProvinceControl, StatRegion,
-  TurnOptions, TurnPreview, WorldCommand } from "@worldsim/core";
+  PoliticalMatter, TurnOptions, TurnPreview, WorldCommand } from "@worldsim/core";
 
 export type QueryView = "accounts" | "forces" | "logistics" | "mandates" | "intel" | "sna" | "map" | "capacity";
 export type OperatorType = "human" | "ai_agent" | "caretaker";
@@ -93,7 +93,25 @@ export interface IntelEntry {
   readonly value: boolean | number | "none" | "present" | { readonly lower: number; readonly upper: number };
 }
 
+export type GovernmentSnapshot = NonNullable<CanonicalWorldSnapshot["government"]>["countries"][string];
+
+export interface GovernmentDisclosure {
+  readonly country: Id;
+  readonly date: string;
+  readonly node_hash: string;
+  readonly government: Partial<GovernmentSnapshot>;
+}
+
+export interface PoliticalIdentity {
+  readonly office: Id;
+  readonly appointment: Id;
+  readonly person: Id;
+  readonly case_id?: Id;
+}
+
 export interface BriefingPacket extends RoundAnchor {
+  readonly government?: GovernmentDisclosure;
+  readonly political_identity?: PoliticalIdentity;
   readonly briefing_id: string;
   readonly seat_id: Id;
   readonly scope_id: Id;
@@ -184,6 +202,7 @@ export interface SubmissionItem {
 }
 
 export interface DecisionSubmission extends RoundAnchor {
+  readonly political_identity?: PoliticalIdentity;
   readonly submission_id: Id;
   readonly seat_id: Id;
   readonly submission_status: "submitted" | "abstained" | "offline_default";
@@ -201,9 +220,31 @@ export interface DecisionModelSource {
   readonly prompt_version?: string;
 }
 
-export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative";
+export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative" | "government" | "political" | "authority";
+
+export interface PoliticalAgenda {
+  readonly id: Id;
+  readonly actor: Id;
+  readonly jurisdiction: Id;
+  readonly title: string;
+  readonly text: string;
+  readonly kind: PoliticalMatter["kind"];
+  readonly phase: PoliticalMatter["phase"];
+  readonly revision: number;
+  readonly deadline: string;
+  readonly vote_index: number;
+  readonly grants: readonly NonNullable<CanonicalWorldSnapshot["politics"]>["grants"][string][];
+  readonly offers: readonly NonNullable<CanonicalWorldSnapshot["politics"]>["matters"][string]["offers"][number][];
+  readonly seats: readonly PoliticalMatter["votes"][number]["seats"][number][];
+  readonly fingerprint: string;
+  readonly seat_names?: Readonly<Record<Id, string>>;
+}
 
 export interface DeliveryPayload {
+  readonly political?: PoliticalAgenda;
+  readonly authority?: { readonly actor: Id; readonly date: string; readonly gained: PoliticalAgenda["grants"];
+    readonly lost: PoliticalAgenda["grants"] };
+  readonly government?: GovernmentDisclosure;
   readonly note?: string;
   readonly packet?: BriefingPacket;
   readonly receipt?: SeatReceipt;
@@ -348,6 +389,8 @@ export interface AtlasTimeline {
 
 export interface AtlasSeat {
   readonly seat_id: Id;
+  readonly display_name?: string;
+  readonly political_kind?: "party" | "municipality" | "coalition";
   readonly countries: readonly Id[];
   readonly status: DecisionSubmission["submission_status"] | "pending" | "inactive";
   readonly operator_id?: Id;
@@ -371,6 +414,7 @@ export interface AtlasDecisionItem {
 
 export interface AtlasView {
   readonly node: TimelineSummary;
+  readonly country_names?: Readonly<Record<Id, string>>;
   readonly map: WorkbenchMap;
   readonly seats: readonly AtlasSeat[];
   readonly decision_turn: number | null;
@@ -391,7 +435,7 @@ export interface WorkbenchLedger {
   readonly actors: Readonly<Record<Id, { readonly name: string; readonly country_id: Id }>>;
   readonly currency?: string;
   readonly countries: readonly Id[];
-  readonly goods: readonly { readonly id: Id; readonly name: string }[];
+  readonly goods: readonly { readonly id: Id; readonly name: string; readonly unit?: string }[];
   readonly seat_ids: readonly Id[];
 }
 

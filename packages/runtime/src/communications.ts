@@ -1,6 +1,8 @@
-import { canonicalizeJson, type Id } from "@worldsim/core";
+import { canonicalizeJson, effectiveGrants, type Id } from "@worldsim/core";
 import type { DeliveryDraft, DeliveryKind, DeliveryPayload, SeatMessage } from "./contracts.js";
 import { CampaignStore, digest, type Row } from "./store.js";
+import { actorFromSeat, politicalSeats } from "./government-seats.js";
+import { agendaFor } from "./political-workspace.js";
 import { RuntimeError } from "./visibility.js";
 
 export interface Audience {
@@ -54,11 +56,18 @@ export class Communications {
   constructor(private readonly store: CampaignStore, private readonly now: () => string) {}
 
   binding(branch: Id, seat: Id): Row | undefined {
-    return this.store.row("SELECT * FROM seat_operator_bindings WHERE branch=? AND seat=?", branch, seat);
+    return this.store.row(`SELECT b.*,g.person AS political_person,g.appointment AS political_appointment,
+      g.office AS political_office,g.participant FROM seat_operator_bindings b
+      LEFT JOIN government_binding_subjects g ON g.token_hash=b.token_hash WHERE b.branch=? AND b.seat=?`, branch, seat);
   }
 
-  scope(seat: Id): string {
-    return digest(this.store.settings().scopes.find(scope => scope.seat_id === seat) ?? null);
+  scope(seat: Id, branch: Id): string {
+    const government = politicalSeats(this.store.head(branch)).find(item => item.seat.seat_id === seat);
+    const scope = this.store.settings(branch).scopes.find(item => item.seat_id === seat) ?? null;
+    const head = this.store.head(branch);
+    const actor = actorFromSeat(head, seat);
+    if (head && actor) return digest([scope, effectiveGrants(head.snapshot, actor.id, head.sim_date).map(grant => grant.id).sort()]);
+    return digest(government ? [scope, government.visible_nodes] : scope);
   }
 
   add(input: DraftInput): DeliveryDraft {
@@ -66,7 +75,7 @@ export class Communications {
       input.round ?? null, input.payload.correction_of ?? null, input.payload.narrative?.version ?? null]);
     const last = this.store.row("SELECT * FROM delivery_drafts WHERE draft_id=? ORDER BY version DESC LIMIT 1", id);
     const version = Number(last?.version ?? 0) + 1;
-    const scope = this.scope(input.seat);
+    const scope = this.scope(input.seat, input.branch);
     const binding = this.binding(input.branch, input.seat);
     if (!binding) throw new RuntimeError("ERR_SCOPE");
     const bindingEpoch = Number(binding.session_epoch);
@@ -126,8 +135,16 @@ export class Communications {
     const binding = this.binding(branch, seat);
     const correction = row.kind === "correction";
     if ((!correction && (!binding || audience(binding).participant !== participant ||
-      binding.session_epoch !== row.binding_epoch)) || row.scope_digest !== this.scope(seat)) {
+      binding.session_epoch !== row.binding_epoch)) || row.scope_digest !== this.scope(seat, branch)) {
       throw new RuntimeError("ERR_STALE_DRAFT");
+    }
+    if (row.kind === "political") {
+      const agenda = draft(row).payload.political;
+      const head = this.store.head(branch);
+      if (!head || !agenda || !this.store.hasAncestor(head.node_hash, String(row.base_hash)) ||
+        agendaFor(head, agenda.actor, agenda.id)?.fingerprint !== agenda.fingerprint) {
+        throw new RuntimeError("ERR_STALE_DRAFT");
+      }
     }
     if (row.kind === "briefing") {
       const invitation = this.store.row(`SELECT 1 AS present FROM delivery_drafts WHERE branch=? AND seat=? AND participant=?
@@ -146,7 +163,7 @@ export class Communications {
     const previous = draft(row);
     const binding = this.binding(previous.branch, previous.seat_id);
     if (row.kind !== "correction" && (!binding || binding.session_epoch !== row.binding_epoch ||
-      row.scope_digest !== this.scope(previous.seat_id))) throw new RuntimeError("ERR_STALE_DRAFT");
+      row.scope_digest !== this.scope(previous.seat_id, previous.branch))) throw new RuntimeError("ERR_STALE_DRAFT");
     return this.add({ ...audience(row), kind: previous.kind, base: previous.base_node_hash,
       round: previous.round_id ?? undefined, payload: { ...previous.payload, note }, series: previous.draft_id });
   }

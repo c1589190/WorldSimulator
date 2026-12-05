@@ -589,7 +589,7 @@ test("外部 MCP 客户端、HTTP 与 WebSocket 共用席位和发布契约", as
     const versions = drafts.map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
     await invoke(hostClient, "gm_approve_delivery", { versions });
     await invoke(hostClient, "gm_deliver", { versions });
-    const anchor = await invoke(hostClient, "gm_open_intake", { round_id: plan.round_id, deadline: cutoff });
+    const anchor = await invoke(hostClient, "gm_open_intake", { round_id: plan.round_id, deadline: new Date(Date.now() + 300_000).toISOString() });
     const statusPacket = once(socket, "message");
     socket.send(JSON.stringify({ token: tokens.war, branch: "main" }));
     assert.deepEqual(JSON.parse((await statusPacket)[0]).round.states, [{ seat_id: "war", status: "pending" }]);

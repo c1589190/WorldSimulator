@@ -9,3 +9,11 @@ export { strategicCapacity, type CapacityReport } from "./capacity.js";
 export { applyOpeningAmendment, type InventoryAmendment } from "./opening-amendment.js";
 export type { EconomyPolicies, ReservePolicy, ExpansionPolicy } from "./policies.js";
 export { passageAvailable, passageBlocker, type LogisticsResult, type PassageBlocker } from "./logistics.js";
+
+export type * from "./government.js";
+export { activeAppointment, applyGovernmentChange, GovernmentError, isPoliticalDate, politicalCaseStatus } from "./government-reform.js";
+
+export type * from "./politics.js";
+export * from "./political-authority.js";
+export * from "./political-rules.js";
+export { countElection, simulateBallots } from "./election-count.js";

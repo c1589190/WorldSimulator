@@ -10,13 +10,10 @@
   <body>
     <header class="command-bar">
       <a class="brand" href="/" aria-label="WorldSimulator 首页"><span class="brand-mark" aria-hidden="true"></span>WorldSimulator</a>
-      <nav class="command-tabs" aria-label="对局窗口">
-        <button type="button" data-entities="countries" disabled>国家</button>
-        <button type="button" data-entities="forces" disabled>部队</button>
-        <button type="button" data-entities="seats" disabled>决策席</button>
-        <button type="button" data-entities="logistics" disabled>运输通道</button>
-        <button type="button" id="open-ledger" aria-expanded="false" aria-controls="ledger-window" disabled>账簿</button>
-        <button type="button" id="open-adjudication" aria-expanded="false" aria-controls="adjudication-window" hidden>裁定</button>
+      <nav class="command-tabs" aria-label="工作台">
+        <button type="button" id="open-map">地图</button>
+        <button type="button" id="open-country" aria-expanded="false" aria-controls="country-window" disabled>国家</button>
+        <button type="button" id="open-decisions" aria-expanded="false" aria-controls="decisions-window" disabled>决策人</button>
       </nav>
       <div class="command-session">
         <output id="connection-status" aria-live="polite"></output>
@@ -31,8 +28,8 @@
       </section>
       <div class="map-utilities">
         <form id="lookup" role="search">
-          <label class="sr-only" id="lookup-label" for="lookup-id">地名或省份编号</label>
-          <input id="lookup-id" name="id" type="search" placeholder="地名或编号" required autocomplete="off" spellcheck="false">
+          <label class="sr-only" id="lookup-label" for="lookup-id">搜索地图实体</label>
+          <input id="lookup-id" name="id" type="search" placeholder="国家、地名、部队或市场" required autocomplete="off" spellcheck="false">
           <button type="submit">定位</button>
         </form>
         <p id="lookup-status" role="status" hidden></p>
@@ -61,44 +58,72 @@
           <label><input id="forces-layer" type="checkbox" checked>兵牌</label>
         </div>
         <span id="border-legend" class="layer-legend" hidden><span class="known-border">边界</span><span class="coast-border">水岸</span><span class="coverage-border">覆盖边缘</span></span>
-        <button type="button" id="open-locations" aria-expanded="false" aria-controls="location-window">查址</button>
+        <label id="route-filter-field" hidden>通道
+          <select id="route-filter"><option value="all">全部</option><option value="blocked">阻断</option>
+          <option value="backlog">有滞留</option></select>
+        </label>
       </div>
       <section class="timeline-dock" id="timeline" aria-label="时间线" hidden>
         <div class="timeline-branch">
           <label for="timeline-branch">分支</label>
           <select id="timeline-branch"></select>
         </div>
-        <button type="button" id="timeline-prev" aria-label="上一期">‹</button>
+        <button type="button" id="timeline-prev" aria-label="上一节点">‹</button>
         <ol id="timeline-nodes" aria-label="可查看节点"></ol>
-        <button type="button" id="timeline-next" aria-label="下一期">›</button>
+        <button type="button" id="timeline-next" aria-label="下一节点">›</button>
         <button type="button" id="timeline-head">最新</button>
+        <button type="button" id="open-adjudication" aria-expanded="false" aria-controls="adjudication-window" hidden>主持</button>
       </section>
-      <aside class="map-window entity-window" id="entities-window" aria-labelledby="entity-title" hidden>
-        <header class="window-bar"><h2 id="entity-title">国家</h2><button type="button" data-close-window aria-label="关闭实体列表">×</button></header>
-        <label id="route-filter-field" class="window-filter" hidden>通道筛选
-          <select id="route-filter">
-            <option value="all">全部</option>
-            <option value="blocked">阻断</option>
-            <option value="backlog">有滞留</option>
-          </select>
-        </label>
-        <div class="window-body" id="entity-list"></div>
+      <aside class="map-window country-window" id="country-window" aria-labelledby="country-title" data-fixed hidden>
+        <header class="window-bar">
+          <div class="country-heading"><h2 id="country-title">国家</h2><p id="country-date" aria-live="polite"></p></div>
+          <button type="button" data-close-window aria-label="关闭国家面板">×</button>
+        </header>
+        <div class="country-layout">
+          <div class="country-selector">
+            <label class="sr-only" for="country-search">找国家</label>
+            <input id="country-search" type="search" placeholder="找国家" autocomplete="off">
+            <div id="country-list"></div>
+            <label class="country-mobile-select">国家 <select id="country-select" aria-label="国家"></select></label>
+          </div>
+          <div class="country-content">
+            <div id="country-tabs" class="country-tabs" role="tablist" aria-label="国家详情">
+              <button type="button" role="tab" id="tab-overview" data-country-tab="overview" aria-controls="country-overview">概览</button>
+              <button type="button" role="tab" id="tab-government" data-country-tab="government" aria-controls="country-government">政府</button>
+              <button type="button" role="tab" id="tab-legislature" data-country-tab="legislature" aria-controls="country-politics">议会</button>
+              <button type="button" role="tab" id="tab-elections" data-country-tab="elections" aria-controls="country-politics">选举</button>
+              <button type="button" role="tab" id="tab-military" data-country-tab="military" aria-controls="country-military">军事</button>
+              <button type="button" role="tab" id="tab-economy" data-country-tab="economy" aria-controls="country-economy">经济</button>
+            </div>
+            <div class="country-scroll">
+              <section id="country-overview" role="tabpanel" aria-labelledby="tab-overview"></section>
+              <section id="country-government" role="tabpanel" aria-labelledby="tab-government" hidden>
+                <div class="government-body" id="government-editor"></div>
+              </section>
+              <section id="country-politics" role="tabpanel" aria-labelledby="tab-legislature" hidden>
+                <div class="government-body politics-body" id="country-politics-editor"></div>
+              </section>
+              <section id="country-military" role="tabpanel" aria-labelledby="tab-military" hidden></section>
+              <section id="country-economy" role="tabpanel" aria-labelledby="tab-economy" hidden>
+                <div id="country-markets"></div>
+                <section id="ledger-panel" aria-label="本国账簿及产能"></section>
+              </section>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <aside class="map-window decisions-window" id="decisions-window" aria-labelledby="decisions-title" data-fixed hidden>
+        <header class="window-bar"><h2 id="decisions-title">决策人</h2><button type="button" data-close-window aria-label="关闭决策人面板">×</button></header>
+        <div class="window-body decisions-body">
+          <div id="decision-directory"></div>
+          <div id="decision-detail"></div>
+          <div id="seat-politics-editor" class="politics-body" hidden></div>
+          <section id="seat-workflow" aria-label="席位往来" hidden></section>
+        </div>
       </aside>
       <aside class="map-window details-window" id="details-window" aria-labelledby="inspection-label" hidden>
         <header class="window-bar"><h2 id="inspection-label">详情</h2><button type="button" data-close-window aria-label="关闭详情">×</button></header>
         <div class="window-body details" id="inspection"></div>
-      </aside>
-      <aside class="map-window location-window" id="location-window" aria-labelledby="location-title" hidden>
-        <header class="window-bar"><h2 id="location-title">查址类型</h2><button type="button" data-close-window aria-label="关闭查址">×</button></header>
-        <div class="window-body map-toolbar" role="group" aria-label="查址对象">
-          <button type="button" data-mode="province" aria-pressed="true">省份</button>
-          <button type="button" data-mode="state" aria-pressed="false">州</button>
-          <button type="button" data-mode="railway" aria-pressed="false">铁路</button>
-          <button type="button" data-mode="supply" aria-pressed="false">补给节点</button>
-          <button type="button" data-mode="market" aria-pressed="false" hidden>市场区</button>
-          <button type="button" data-mode="link" aria-pressed="false" hidden>通道</button>
-          <button type="button" data-mode="force" aria-pressed="false" hidden>部队</button>
-        </div>
       </aside>
       <aside class="map-window connection-window" id="connection-window" aria-labelledby="connection-title" hidden>
         <header class="window-bar"><h2 id="connection-title">对局连接</h2><button type="button" data-close-window aria-label="关闭连接">×</button></header>
@@ -149,25 +174,7 @@
           </div>
         </div>
       </section>
-        <section id="decision-workflow" class="work-panel" aria-label="整备与收件" hidden></section>
-      </aside>
-      <aside class="map-window work-window ledger-window" id="ledger-window" aria-labelledby="ledger-window-title" hidden>
-        <header class="window-bar"><h2 id="ledger-window-title">账簿</h2><button type="button" data-close-window aria-label="关闭账簿">×</button></header>
-        <section id="ledger-panel" class="work-panel" aria-labelledby="ledger-title" hidden>
-        <div class="panel-heading">
-          <h2 id="ledger-title">账簿</h2>
-          <output id="ledger-status" role="status"></output>
-        </div>
-        <div class="round-actions">
-          <label>国家 <select id="capacity-country"></select></label>
-          <label>产品 <select id="capacity-good"></select></label>
-          <button type="button" id="show-capacity">查询产能</button>
-          <label id="archive-seat-field">席位 <select id="archive-seat"></select></label>
-          <button type="button" id="export-archive">下载档案</button>
-        </div>
-        <div id="capacity-result" aria-live="polite"></div>
-        <div id="sna-ledger" class="table-wrap"></div>
-      </section>
+        <section id="host-workflow" class="work-panel" aria-label="整备与收件" hidden></section>
       </aside>
     </main>
     <script type="module" src="/src/main.ts"></script>

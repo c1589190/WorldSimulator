@@ -15,7 +15,13 @@ export interface ModelUsage {
   readonly cached_tokens: number | null;
 }
 
-const memoryTables = new Set(["messages", "attempts", "failures", "model_usage"]);
+export interface PoliticalPlan {
+  readonly actions: readonly { readonly grant: string; readonly input: unknown }[];
+  readonly strategy?: string | undefined;
+  readonly complete?: boolean;
+}
+
+const memoryTables = new Set(["political_plans", "messages", "attempts", "failures", "model_usage", "context_owners"]);
 
 export class DecisionMemory {
   private readonly db: DatabaseSync;
@@ -32,6 +38,7 @@ export class DecisionMemory {
     this.db.exec(`
       PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS context_owners (context TEXT PRIMARY KEY, owner TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (
         context TEXT NOT NULL, sequence INTEGER NOT NULL, message_id TEXT NOT NULL, payload TEXT NOT NULL,
         PRIMARY KEY(context,message_id)
@@ -47,8 +54,16 @@ export class DecisionMemory {
         sequence INTEGER PRIMARY KEY, context TEXT NOT NULL, round_id TEXT NOT NULL, seat_id TEXT NOT NULL,
         model TEXT NOT NULL, request_id TEXT, prompt_tokens INTEGER, cached_tokens INTEGER, created_at TEXT NOT NULL
       );
-      PRAGMA user_version=2;
+      CREATE TABLE IF NOT EXISTS political_plans (
+        context TEXT NOT NULL, docket TEXT NOT NULL, plan TEXT NOT NULL, complete INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(context,docket)
+      );
+      PRAGMA user_version=3;
     `);
+  }
+
+  associateOwner(context: string, owner: string): void {
+    this.db.prepare("INSERT INTO context_owners VALUES(?,?) ON CONFLICT(context) DO NOTHING").run(context, owner);
   }
 
   close(): void { this.db.close(); }
@@ -111,6 +126,26 @@ export class DecisionMemory {
 
   confirm(context: string, round: string, hash: string): void {
     this.db.prepare("UPDATE attempts SET content_hash=? WHERE context=? AND round_id=? AND content_hash IS NULL").run(hash, context, round);
+  }
+
+  politicalPlan(context: string, docket: string): PoliticalPlan | undefined {
+    const row = this.db.prepare("SELECT plan, complete FROM political_plans WHERE context=? AND docket=?").get(context, docket);
+    return row ? { ...JSON.parse(String(row.plan)) as PoliticalPlan, complete: row.complete === 1 } : undefined;
+  }
+
+  savePoliticalPlan(context: string, docket: string, plan: PoliticalPlan): PoliticalPlan {
+    this.db.prepare("INSERT OR IGNORE INTO political_plans(context,docket,plan) VALUES(?,?,?)")
+      .run(context, docket, JSON.stringify(plan));
+    return this.politicalPlan(context, docket)!;
+  }
+
+  completePoliticalPlan(context: string, docket: string): void {
+    this.db.prepare("UPDATE political_plans SET complete=1 WHERE context=? AND docket=?").run(context, docket);
+  }
+
+  politicalStrategy(context: string): string[] {
+    return this.db.prepare("SELECT json_extract(plan, '$.strategy') AS strategy FROM political_plans WHERE context=? AND complete=1 ORDER BY rowid DESC LIMIT 8")
+      .all(context).flatMap(row => typeof row.strategy === "string" ? [row.strategy] : []);
   }
 
   recordUsage(context: string, roundId: string, seatId: string, model: string, requestId: string | undefined, usage: ModelUsage): void {

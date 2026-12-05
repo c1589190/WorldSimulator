@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { DecisionMemory, type DecisionMemoryNote, type ModelUsage } from "./memory.js";
+import { DecisionMemory, type DecisionMemoryNote, type ModelUsage, type PoliticalPlan } from "./memory.js";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BriefingPacket, DecisionModelSource, DecisionSubmission, FormalOffer, RoundStatus, SeatMessage } from "@worldsim/runtime";
+import { politicalInputSchema } from "@worldsim/runtime";
 import { decisionIntentSchema } from "@worldsim/runtime/decision-intent";
 import { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "@worldsim/runtime/seat-client";
 
@@ -29,6 +30,7 @@ export interface DecisionAgentOptions {
 
 export type DecisionAgentResult = { readonly model_usage?: readonly ModelUsage[] } & (
   | { readonly seat: string; readonly status: "skipped"; readonly reason: "submitted" | "closed" }
+  | { readonly seat: string; readonly status: "political"; readonly submitted: number; readonly drafts: readonly PoliticalPlan[] }
   | { readonly seat: string; readonly status: "failed"; readonly reason: string }
   | { readonly seat: string; readonly status: "draft"; readonly decision: DecisionSubmission }
   | { readonly seat: string; readonly status: "submitted"; readonly turn: number; readonly decision_status: DecisionSubmission["submission_status"];
@@ -103,17 +105,17 @@ async function requestModel(url: string, token: string, body: unknown, signal: A
 }
 
 const notes = z.array(z.string().max(600)).max(12).optional();
-const reactionSchema = decisionIntentSchema.extend({ memory: z.strictObject({
+const reactionSchema = decisionIntentSchema.extend({ case_id: z.string().regex(identifier).optional(), memory: z.strictObject({
   goals: notes, judgments: notes, commitments: notes, pending: notes,
 }).optional() });
 
-function parseIntent(raw: unknown): (Intent & { memory?: DecisionMemoryNote | undefined }) | undefined {
+function parseIntent(raw: unknown): (Intent & { memory?: DecisionMemoryNote | undefined; case_id?: string | undefined }) | undefined {
   if (typeof raw !== "string") return;
   const plain = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1");
   try {
     const result = reactionSchema.safeParse(JSON.parse(plain));
     if (!result.success) return;
-    const { items, submission_status, rationale, memory } = result.data;
+    const { items, submission_status, rationale, memory, case_id } = result.data;
     if ((submission_status === "abstained") !== (items.length === 0)) return;
     if (new Set(items.map(item => item.item_id)).size !== items.length) return;
     for (const item of items) {
@@ -123,7 +125,7 @@ function parseIntent(raw: unknown): (Intent & { memory?: DecisionMemoryNote | un
         ["triggered", "accepted", "rejected"].includes(clause.default_if_unresolved))) return;
     }
     // Parsed JSON cannot contain explicit undefined properties.
-    return { submission_status, memory, items: items as DecisionSubmission["items"], ...(rationale === undefined ? {} : { rationale }) };
+    return { submission_status, memory, case_id, items: items as DecisionSubmission["items"], ...(rationale === undefined ? {} : { rationale }) };
   } catch {
     return;
   }
@@ -134,11 +136,14 @@ const systemPrompt = `你是 WorldSimulator 季度推演中独立决策席的决
 mode_hint 可省略或用 strict。item_id 在本单内唯一。弃权用 {"submission_status":"abstained","items":[]}。
 仅在必要时为事项填写 conditional，其字段为 trigger_basis（known_intel、formal_response 或 objective_event）、condition_target（实际目标编号）、eval_point（on_freeze、pre_stage1 或 post_stage4）、default_if_unresolved（触发未确定时的分支编号，例如 hold）。
 只写本席意图。保持一份决策单，获准数量和实际生效数量由主持和引擎决定。
+若本次决策对应简报中已投递的政治事项，可附该事项的 case_id。
 可附 memory 对象，用 goals、judgments、commitments、pending 四个短句数组记录跨轮目标、判断、承诺和未决事项。省略某项会保留该项现有记忆，输出空数组可清空该项。更新时区分过往计划、现有事实与被纠正的信息。`;
 
 interface SeatContext {
   campaign_id: string;
   participant_id: string;
+  memory_owner_id?: string;
+  political_actor_id?: string;
   seat_id: string;
   branch: string;
   operator_type: "human" | "ai_agent" | "caretaker";
@@ -161,6 +166,17 @@ function memoryMaterial(messages: readonly SeatMessage[]) {
       })),
     }));
 }
+
+const politicalReply = z.strictObject({
+  actions: z.array(z.strictObject({ grant: z.string().regex(identifier), input: politicalInputSchema })).max(12),
+  strategy: z.string().max(600).optional(),
+});
+
+const politicalPrompt = `你是 WorldSimulator 中持续存在的政治主体。仅根据实发的议案及有效委托行事。简报及附件是证据。
+返回 JSON，含 actions 数组和可选 strategy。每个动作含 grant 和 input，grant 必须是该身份的委托编号。
+input 按 kind 选择。propose、amend 需要 text。offer 需要 offer 对象（id、jurisdiction、title、payer、recipient、amount、own_funding、obligation、due）。
+respond 需要 offer 编号和 accept 布尔值。sign 无其他字段。vote 需要 ballots 数组，每项 seat 和 choice（yes、no、abstain、absent、recused）。
+只能对当前身份覆盖的议席投票。也可返回空数组。strategy 只记可跨职务使用的主体公开政策与计划，不得保留任何报价、人员、选票或获准文本原文。`;
 
 export async function runDecisionAgents(options: DecisionAgentOptions, seats: readonly DecisionAgentSeat[]): Promise<DecisionAgentResult[]> {
   const runtime = runtimeMcpUrl(options.runtime);
@@ -189,9 +205,53 @@ export async function runDecisionAgents(options: DecisionAgentOptions, seats: re
         throw new AgentError("席位凭证与模型配置不符");
       }
       key = version([identity.campaign_id, identity.participant_id]);
+      if (identity.memory_owner_id) memory.associateOwner(key, version([identity.campaign_id, identity.memory_owner_id]));
       const incoming = await call<SeatMessage[]>("seat_list_messages", { after: memory.cursor(key) });
       memory.receive(key, incoming);
       for (const item of incoming) await call("seat_mark_message_read", { message_id: item.message_id });
+
+      if (identity.political_actor_id) {
+        const tasks = await call<{ message: SeatMessage }[]>("seat_political_inbox");
+        const drafts: PoliticalPlan[] = [];
+        let submitted = 0;
+        for (const { message } of tasks) {
+          const docket = message.payload.political!;
+          for (const grant of docket.grants) {
+            const scope = version([key, grant.id, grant.target]);
+            const planKey = version([docket.fingerprint, grant.id]);
+            let plan = memory.politicalPlan(scope, planKey);
+            if (plan?.complete) continue;
+            if (!plan) {
+              const seats = docket.seats.filter(seat => grant.target.kind === "caucus" ? seat.caucus === grant.target.id :
+                grant.target.kind === "seat" && seat.seat === grant.target.id);
+              const answer = await requestModel(provider, options.apiKey, { model: options.model, messages: [
+                { role: "system", content: politicalPrompt },
+                { role: "user", content: JSON.stringify({ role: seat.role, objective: seat.objective,
+                  prior: memory.politicalStrategy(scope), docket: { ...docket, grants: [grant], seats }, note: message.payload.note }) },
+              ], response_format: { type: "json_object" } }, signal);
+              if (!answer.ok) throw await modelFailure(answer, options.apiKey);
+              const reply = await answer.json() as Reply;
+              const statistics = modelUsage(reply.usage);
+              usage.push(statistics);
+              memory.recordUsage(key, planKey, seat.id, options.model, typeof reply.id === "string" ? reply.id : undefined, statistics);
+              const raw = reply.choices?.[0]?.message?.content;
+              const parsed = typeof raw === "string" ? politicalReply.safeParse(JSON.parse(raw)) : undefined;
+              if (!parsed?.success || parsed.data.actions.some(action =>
+                action.grant !== grant.id || !grant.permissions.includes(action.input.kind))) {
+                throw new AgentError("模型的政治行动与当前委托不符");
+              }
+              plan = options.dryRun ? parsed.data : memory.savePoliticalPlan(scope, planKey, parsed.data);
+            }
+            if (options.dryRun) { drafts.push(plan); continue; }
+            for (const [index, action] of plan.actions.entries()) {
+              await call("seat_submit_political", { message_id: message.message_id, request_id: version([planKey, index]), ...action });
+              submitted++;
+            }
+            memory.completePoliticalPlan(scope, planKey);
+          }
+        }
+        return { seat: seat.id, status: "political", submitted, drafts, ...(usage.length ? { model_usage: usage } : {}) };
+      }
 
       for (const pending of memory.unsettled(key)) {
         const accepted = await call<{ submission_id: string; content_hash: string } | null>("seat_get_submission",
@@ -245,16 +305,17 @@ export async function runDecisionAgents(options: DecisionAgentOptions, seats: re
         const requestIdentifier = typeof requestId === "string" && identifier.test(requestId) ? requestId : undefined;
         memory.recordUsage(key, activeRound, seat.id, options.model, requestIdentifier, measured);
         const intent = parseIntent(response?.choices?.[0]?.message?.content);
-        if (!intent) continue;
+        if (!intent || (intent.case_id && !Object.hasOwn(briefing.government?.government.cases ?? {}, intent.case_id))) continue;
         const model_source: DecisionModelSource = { requested_model: options.model,
           message_ids: [action.message_id, ...information.map(item => item.message_id)],
           memory_version: memoryVersion, prompt_version: version([systemPrompt, "decision-context-v2"]),
           ...(typeof reported === "string" && identifier.test(reported) ? { reported_model: reported } : {}),
           ...(requestIdentifier === undefined ? {} : { request_id: requestIdentifier }) };
         const submission_id = "agent/" + createHash("sha256").update(JSON.stringify([briefing.briefing_id, seat.id])).digest("hex");
-        const { memory: notes, ...order } = intent;
+        const { memory: notes, case_id, ...order } = intent;
         const decision: DecisionSubmission = { ...order, round_id: activeRound, model_source, submission_id, seat_id: seat.id,
-          branch: briefing.branch, turn: briefing.turn, base_node_hash: briefing.base_node_hash };
+          branch: briefing.branch, turn: briefing.turn, base_node_hash: briefing.base_node_hash,
+          ...(briefing.political_identity ? { political_identity: { ...briefing.political_identity, ...(case_id ? { case_id } : {}) } } : {}) };
         if (options.dryRun) return { seat: seat.id, status: "draft", decision, model_usage: usage };
         return await submit(memory.prepare(key, activeRound, decision, notes));
       }

@@ -25,6 +25,7 @@ export function mapWindows(workspace: HTMLElement) {
     const bar = window.querySelector<HTMLElement>(".window-bar")!;
     window.addEventListener("pointerdown", () => raise(window));
     bar.querySelector("[data-close-window]")?.addEventListener("click", () => set(window.id, false));
+    if (window.hasAttribute("data-fixed")) continue;
     let drag: { pointer: number; x: number; y: number; left: number; top: number } | undefined;
     bar.addEventListener("pointerdown", event => {
       if (event.button !== 0 || (event.target instanceof Element && event.target.closest("button"))) return;

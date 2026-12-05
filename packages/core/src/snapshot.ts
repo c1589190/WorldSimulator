@@ -2,6 +2,8 @@ import type {
   Actor, Amounts, Claim, Commodity, ExpansionOrder, FundAsset, Id, Mandate,
   MarketZone, MilitaryForce, Node, ProductionUnit, Project, Recipe, SchoolReservoir, TransportLink,
 } from "./domain.js";
+import type { PoliticalRegister } from "./politics.js";
+import type { GovernmentRegister } from "./government.js";
 import type { ScenarioOverlay } from "./spatial.js";
 
 export type JsonValue = null | boolean | string | number | JsonValue[] | JsonObject;
@@ -35,6 +37,8 @@ export interface WorldState {
   mandates: Record<Id, Mandate>;
   claims: Record<Id, Claim>;
   overlay: ScenarioOverlay | null;
+  government?: GovernmentRegister;
+  politics?: PoliticalRegister;
   op_log: StateOp[];
   political_effects?: Record<Id, { target: Id; effect: Id; starts_at_tick: number; ends_before_tick: number }>;
   conservation_reports: Amounts[];

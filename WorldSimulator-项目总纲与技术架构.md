@@ -116,3 +116,5 @@ WorldSimulator/
 2. **双层空间地图、决策席与 GM 工作台。** 现有空间和工作流底座。[工作台变更](./openspec/changes/workbench-spatial-and-gm-workflow/proposal.md)
 3. **模型席和比荷卢试局。** 独立模型接入与真实决策记录。[模型席变更](./openspec/changes/llm-decision-seat-agents/proposal.md) · [比荷卢试局变更](./openspec/changes/benelux-1936-rehearsal/proposal.md)
 4. **决策人及 GM 投递改版。** 决策人运行具备独立存储。主持整备、审发和受理归运行时。迁移包含工作台、受限视角和规程。[改版提案](./openspec/changes/separate-decision-agents-and-gm-delivery/proposal.md)
+5. **政府编制与动态调整。** 已接入运行时。政府机构、任职、权限和政治程序纳入世界节点。工作台与 GM MCP 共用改组草稿、预览、发布和席位交接校验。[政府编制提案](./openspec/changes/add-government-establishment-and-editing/proposal.md) · [开发计划](./openspec/changes/add-government-establishment-and-editing/tasks.md)
+6. **多层级议会、决策职权与选举。** 政治状态随已发布政治节点回放，席位受理和收件由运行时单独保存。党派与市政府按实际委托办理议案，选举、议席、表决和组阁沿政治时间线生效。工作台与 MCP 使用同一审签、发件和执行授权契约。[提案](./openspec/changes/add-legislative-seats-and-elections/proposal.md) · [机制设计](./openspec/changes/add-legislative-seats-and-elections/design.md) · [开发计划](./openspec/changes/add-legislative-seats-and-elections/tasks.md)

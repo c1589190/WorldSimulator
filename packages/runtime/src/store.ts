@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { canonicalizeJson, type CanonicalWorldSnapshot, type Id } from "@worldsim/core";
+import { useGovernmentSeats } from "./government-seats.js";
 import type { CampaignSettings, TimelineNode, TimelineSummary } from "./contracts.js";
 
 export type Row = Readonly<Record<string, null | string | number>>;
@@ -131,6 +132,25 @@ export class CampaignStore {
       CREATE TABLE IF NOT EXISTS preparation_amendments (
         node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), amendment_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS government_binding_subjects (
+        token_hash TEXT PRIMARY KEY, person TEXT NOT NULL, appointment TEXT NOT NULL, office TEXT NOT NULL, participant TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS government_drafts (
+        draft_id TEXT NOT NULL, version INTEGER NOT NULL, branch TEXT NOT NULL REFERENCES branches(branch),
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), change_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('draft','superseded','cancelled','committed')), created_at TEXT NOT NULL,
+        PRIMARY KEY(draft_id,version)
+      );
+      CREATE TABLE IF NOT EXISTS political_requests (
+        branch TEXT NOT NULL REFERENCES branches(branch), participant TEXT NOT NULL, request_id TEXT NOT NULL,
+        matter_id TEXT NOT NULL, fingerprint TEXT NOT NULL, request_digest TEXT NOT NULL, record_json TEXT NOT NULL,
+        PRIMARY KEY(branch,participant,request_id)
+      );
+      CREATE TABLE IF NOT EXISTS government_changes (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), draft_id TEXT NOT NULL,
+        version INTEGER NOT NULL, digest TEXT NOT NULL UNIQUE,
+        FOREIGN KEY(draft_id,version) REFERENCES government_drafts(draft_id,version)
+      );
       CREATE TABLE IF NOT EXISTS workflow_migrations (version INTEGER PRIMARY KEY);
       INSERT OR IGNORE INTO workflow_migrations VALUES (1);
       CREATE TRIGGER IF NOT EXISTS timeline_no_update BEFORE UPDATE ON timeline_nodes
@@ -174,8 +194,9 @@ export class CampaignStore {
     return Number(this.#db.prepare(sql).run(...params).changes);
   }
 
-  settings(): CampaignSettings {
-    return parse(this.row("SELECT config_json FROM campaign WHERE singleton = 1")?.config_json);
+  settings(at?: Id | TimelineNode): CampaignSettings {
+    const configured = parse<CampaignSettings>(this.row("SELECT config_json FROM campaign WHERE singleton = 1")?.config_json);
+    return useGovernmentSeats(configured, typeof at === "string" ? this.head(at) : at);
   }
 
   initialize(config: CampaignSettings, opening: CanonicalWorldSnapshot, date: string, now: string): string {

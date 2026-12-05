@@ -1,11 +1,12 @@
 import {
-  applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, copyWorld, simulateTurn, strategicCapacity,
-  type CanonicalWorldSnapshot, type InventoryAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type TurnOptions, type TurnPreview, type WorldCommand,
+  activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, copyWorld,
+  effectiveGrants, politicalCaseStatus, simulateTurn, strategicCapacity,
+  type CanonicalWorldSnapshot, type GovernmentChange, type InventoryAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type TurnOptions, type TurnPreview, type WorldCommand,
 } from "@worldsim/core";
 import type {
   AdjudicationInput, AtlasDecisionItem, AtlasSeat, AtlasTimeline, AtlasView, BriefingPacket, CampaignSettings, DecisionSubmission, FrozenSubmission, OperatorType, QueryView,
   FormalOffer, NarrativeReport, RoundAnchor, RoundStatus, ScenarioEvent, SeatArchive, SeatOperatorBinding, SeatReceipt, TimelineNode, TimelineSummary,
-  DeliveryDraft, RoundPreparation, SeatMessage, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
+  DeliveryDraft, GovernmentDisclosure, PoliticalIdentity, RoundPreparation, SeatMessage, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
 } from "./contracts.js";
 import { validateBundle } from "./adjudication.js";
 import { createMapProjection } from "./map-projection.js";
@@ -13,6 +14,9 @@ import { capacityCatalog, capacitySnapshot } from "./ledger-projection.js";
 import { createBriefing, ErrorProjector, projectFacts, RuntimeError } from "./visibility.js";
 import { CampaignStore, digest, newToken, tokenHash, type Row } from "./store.js";
 import { Communications, audience as bindingAudience, type Audience, type DraftVersion } from "./communications.js";
+import { actorFromSeat, actorSeatId, governmentProjection, politicalSeats, type PoliticalSeat } from "./government-seats.js";
+import { GovernmentWorkspace, type GovernmentDraftRef, type GovernmentPosition } from "./government-workspace.js";
+import { agendaFor, PoliticalWorkspace, type PoliticalSubmission } from "./political-workspace.js";
 import { transportActivity } from "./transport-activity.js";
 
 const views: readonly QueryView[] = ["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"];
@@ -151,7 +155,7 @@ function validateDecision(decision: DecisionSubmission): void {
     (decision.submission_status === "abstained") !== (decision.items.length === 0) ||
     (decision.rationale !== undefined && (typeof decision.rationale !== "string" || decision.rationale.length > 8000)) ||
     Object.keys(decision).some(key => !["seat_id", "submission_id", "branch", "turn", "base_node_hash",
-      "submission_status", "items", "rationale", "model_source", "round_id"].includes(key))) throw new RuntimeError("ERR_INVALID_INPUT");
+      "submission_status", "items", "rationale", "model_source", "round_id", "political_identity"].includes(key))) throw new RuntimeError("ERR_INVALID_INPUT");
   const model = decision.model_source;
   if (model !== undefined) {
     if (!model || typeof model !== "object" ||
@@ -190,12 +194,16 @@ export class CampaignRuntime {
   readonly #store: CampaignStore;
   readonly #clock: () => Date;
   readonly #communication: Communications;
+  readonly #government: GovernmentWorkspace;
+  readonly #politics: PoliticalWorkspace;
 
   constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements) {
     validateMeasurements(legacyMeasurements);
     this.#store = new CampaignStore(path);
     this.#clock = clock;
     this.#communication = new Communications(this.#store, () => this.#now());
+    this.#government = new GovernmentWorkspace(this.#store);
+    this.#politics = new PoliticalWorkspace(this.#store);
   }
 
   close(): void { this.#store.close(); }
@@ -220,10 +228,23 @@ export class CampaignRuntime {
   #host(token: string): void { this.#authenticateRoot(token, ["host"]); }
 
   #binding(token: string): Row {
-    const row = this.#store.row("SELECT * FROM seat_operator_bindings WHERE token_hash=?", tokenHash(token));
-    if (!row) throw new RuntimeError("ERR_AUTHENTICATION");
+    const row = this.#store.row(`SELECT b.*,g.person AS political_person,g.appointment AS political_appointment,
+      g.office AS political_office,g.participant FROM seat_operator_bindings b
+      LEFT JOIN government_binding_subjects g ON g.token_hash=b.token_hash WHERE b.token_hash=?`, tokenHash(token));
+    if (!row || !this.#liveBinding(row)) throw new RuntimeError("ERR_AUTHENTICATION");
     return row;
   }
+
+  #liveBinding(row: Row): boolean {
+    const branch = String(row.branch);
+    if (row.political_appointment === null || row.political_appointment === undefined) {
+      return this.#store.settings(branch).seats.some(seat => seat.seat_id === row.seat);
+    }
+    const current = politicalSeats(this.#store.head(branch)).find(item => item.seat.seat_id === row.seat);
+    return current?.appointment === row.political_appointment && current?.person === row.political_person &&
+      current?.mode === row.operator_type;
+  }
+
 
   #round(branch: Id): Row {
     const round = this.#store.currentRound(branch);
@@ -294,7 +315,7 @@ export class CampaignRuntime {
         .map(row => [String(row.seat), json<DecisionSubmission>(row, "decision_json").submission_status]));
       const planned = this.#store.row("SELECT seats_json FROM round_preparations WHERE round_id=?", roundId);
       const selected = planned ? json<Id[]>(planned, "seats_json") : [];
-      const states = this.#store.settings().seats.filter(seat => selected.includes(seat.seat_id) && (!binding || seat.seat_id === binding.seat))
+      const states = this.#store.settings(branch).seats.filter(seat => selected.includes(seat.seat_id) && (!binding || seat.seat_id === binding.seat))
         .map(seat => ({ seat_id: seat.seat_id, status: sent.get(seat.seat_id) ?? "pending" as const }));
       return { ...base, round: { ...anchor(round), deadline: String(round.deadline), frozen: round.frozen_at !== null, states } };
     });
@@ -308,18 +329,21 @@ export class CampaignRuntime {
     return this.#store.transaction(() => {
       this.#host(host);
       this.#mustHead(branch);
-      if (!this.#store.settings().seats.some(config => config.seat_id === seat && config.tier === 2)) {
+      if (!this.#store.settings(branch).seats.some(config => config.seat_id === seat && config.tier === 2)) {
         throw new RuntimeError("ERR_SCOPE");
       }
+      const political = politicalSeats(this.#mustHead(branch)).find(item => item.seat.seat_id === seat);
+      const actor = actorFromSeat(this.#mustHead(branch), seat);
+      if ((political && political.mode !== operatorType) || (actor && actor.mode !== operatorType)) throw new RuntimeError("ERR_SCOPE");
       const old = this.#communication.binding(branch, seat);
-      const result = this.#rotateSeat(branch, seat, operator, operatorType, this.#now());
+      const result = this.#rotateSeat(branch, seat, operator, operatorType, this.#now(), political);
       const target = bindingAudience(this.#communication.binding(branch, seat)!);
       this.#communication.invalidate("branch=? AND seat=? AND kind!='correction'", branch, seat);
-      if ((!old && branch !== "main") || (old && bindingAudience(old).participant !== target.participant)) {
+      if ((!old && (branch !== "main" || political || actor)) || (old && bindingAudience(old).participant !== target.participant)) {
         const kind = old ? "handover" : "invitation";
         const base = this.#mustHead(branch);
         const inherited = old ? this.#communication.known(bindingAudience(old)).filter(({ message, scope }) =>
-          scope === this.#communication.scope(seat) && (message.kind === "briefing" || message.kind === "receipt") &&
+          scope === this.#communication.scope(seat, branch) && (message.kind === "briefing" || message.kind === "receipt") &&
           this.#store.hasAncestor(base.node_hash, message.base_node_hash) &&
           !this.#store.row("SELECT 1 AS present FROM withdrawals WHERE branch=? AND node_hash=?", branch, message.base_node_hash))
           .map(({ message }) => ({ message_id: message.message_id, payload: message.payload })) :
@@ -330,7 +354,7 @@ export class CampaignRuntime {
           WHERE r.branch=? AND p.participant=? AND r.base_hash=? ORDER BY r.turn DESC LIMIT 1`,
         branch, bindingAudience(old).participant, base.node_hash).map(item => json<DecisionSubmission>(item, "decision_json")) : [];
         this.#communication.add({ ...target, kind, base: base.node_hash,
-          payload: { ...(inherited.length ? { inherited } : {}), ...(previous.length ? { previous_decisions: previous } : {}) } });
+          payload: { ...(political ? { government: this.#governmentDisclosure(base, political) } : {}), ...(inherited.length ? { inherited } : {}), ...(previous.length ? { previous_decisions: previous } : {}) } });
       }
       const plan = this.#plan(branch);
       if (plan?.state === "preparing" || plan?.state === "locked") this.#createRoundDrafts(this.#preparation(plan));
@@ -345,7 +369,7 @@ export class CampaignRuntime {
       const participant = digest([from, seat, type, operator]);
       const known = this.#communication.known({ branch: from, seat, participant });
       const invalid = new Set(known.map(item => item.message.payload.correction_of));
-      return known.filter(({ message, scope }) => scope === this.#communication.scope(seat) &&
+      return known.filter(({ message, scope }) => scope === this.#communication.scope(seat, branch) &&
         (message.kind === "briefing" || message.kind === "receipt") && message.payload.packet!.turn <= base.snapshot.tick &&
         !invalid.has(message.message_id) && this.#store.hasAncestor(base.node_hash, message.base_node_hash) &&
         !this.#store.row("SELECT 1 AS present FROM withdrawals WHERE branch=? AND node_hash=?", from, message.base_node_hash))
@@ -353,7 +377,7 @@ export class CampaignRuntime {
     });
   }
 
-  #rotateSeat(branch: Id, seat: Id, operator: Id, operatorType: OperatorType, when: string): SeatOperatorBinding {
+  #rotateSeat(branch: Id, seat: Id, operator: Id, operatorType: OperatorType, when: string, political?: PoliticalSeat): SeatOperatorBinding {
     const token = newToken();
     const previous = this.#store.row("SELECT MAX(session_epoch) AS epoch FROM seat_operator_bindings WHERE seat=?", seat);
     const epoch = Number(previous?.epoch ?? 0) + 1;
@@ -362,6 +386,12 @@ export class CampaignRuntime {
       token_hash=excluded.token_hash, session_epoch=excluded.session_epoch, bound_at=excluded.bound_at`,
       branch, seat, operatorType, operator, tokenHash(token), epoch, when);
     const inboxToken = newToken();
+    if (political) {
+      const participant = digest([branch, seat, political.person, operatorType, operator]);
+      this.#store.run("INSERT INTO government_binding_subjects VALUES(?,?,?,?,?)", tokenHash(token),
+        political.person, political.appointment, political.office, participant);
+      this.#store.run("INSERT INTO participant_inbox_credentials VALUES(?,?,?,?)", tokenHash(token), branch, seat, participant);
+    }
     const participant = bindingAudience(this.#communication.binding(branch, seat)!).participant;
     this.#store.run("INSERT INTO participant_inbox_credentials VALUES(?,?,?,?)", tokenHash(inboxToken), branch, seat, participant);
     return {
@@ -388,7 +418,7 @@ export class CampaignRuntime {
   }
 
   #packet(base: TimelineNode, details: RoundAnchor, seatId: Id): BriefingPacket {
-    const settings = this.#store.settings();
+    const settings = this.#store.settings(base);
     const seat = settings.seats.find(item => item.seat_id === seatId)!;
     const scope = settings.scopes.find(item => item.seat_id === seatId)!;
     const depth = scope.intel_channels.reduce((max, channel) => Math.max(max, channel.delay_turns), 0);
@@ -397,21 +427,25 @@ export class CampaignRuntime {
       if (!history.has(node.snapshot.tick)) history.set(node.snapshot.tick, node);
       if (base.snapshot.tick - node.snapshot.tick >= depth) break;
     }
-    return createBriefing(details, "", [...history.values()], scope, seat);
+    const packet = createBriefing(details, "", [...history.values()], scope, seat);
+    const political = politicalSeats(base).find(item => item.seat.seat_id === seatId);
+    if (!political) return packet;
+    const data = { ...packet, government: this.#governmentDisclosure(base, political), political_identity: this.#politicalIdentity(political) };
+    return { ...data, briefing_id: digest(data) };
   }
 
   #createRoundDrafts(plan: RoundPreparation): void {
     const base = this.#store.lookupNode(plan.base_node_hash)!;
     for (const seat of plan.seats) {
       const binding = this.#communication.binding(plan.branch, seat);
-      if (!binding) continue;
+      if (!binding || !this.#liveBinding(binding)) continue;
       const target = bindingAudience(binding);
       const packet = this.#packet(base, { branch: plan.branch, turn: plan.turn,
         round_id: plan.round_id, base_node_hash: base.node_hash }, seat);
       const existing = this.#store.row(`SELECT 1 AS present FROM delivery_drafts WHERE round_id=? AND base_hash=?
         AND seat=? AND participant=? AND scope_digest=? AND binding_epoch=? AND kind='briefing'
         AND state IN ('draft','approved','delivered')`, plan.round_id, base.node_hash, seat, target.participant,
-      this.#communication.scope(seat), Number(binding.session_epoch));
+      this.#communication.scope(seat, plan.branch), Number(binding.session_epoch));
       if (!existing) {
         this.#communication.add({ ...target, kind: "briefing", base: base.node_hash, round: plan.round_id, payload: { packet } });
       }
@@ -425,7 +459,8 @@ export class CampaignRuntime {
       if (baseHash !== undefined && baseHash !== base.node_hash) throw new RuntimeError("ERR_STALE_ROUND");
       const active = this.#plan(branch);
       if (active) throw new RuntimeError("ERR_WORKFLOW");
-      const configured = this.#store.settings().seats.filter(seat => seat.tier === 2).map(seat => seat.seat_id);
+      const configured = this.#store.settings(branch).seats.filter(seat =>
+        seat.tier === 2 && !actorFromSeat(base, seat.seat_id)).map(seat => seat.seat_id);
       const selected = seats ?? configured;
       uniqueIds(selected);
       if (!selected.every(seat => configured.includes(seat))) throw new RuntimeError("ERR_SCOPE");
@@ -518,6 +553,286 @@ export class CampaignRuntime {
     });
   }
 
+  #politicalIdentity(political: PoliticalSeat): PoliticalIdentity {
+    return { office: political.office, appointment: political.appointment, person: political.person };
+  }
+
+  #governmentDisclosure(node: TimelineNode, political: PoliticalSeat): GovernmentDisclosure {
+    const government = node.snapshot.government!.countries[political.country]!;
+    return { country: political.country, date: node.sim_date, node_hash: node.node_hash,
+      government: governmentProjection(government, political.visible_nodes) };
+  }
+
+  queryGovernment(token: string, position: GovernmentPosition) {
+    return this.#store.transaction(() => {
+      const role = this.credentialRole(token);
+      if (role === "seat") {
+        const binding = this.#branchBinding(token, position.branch);
+        const inbox = this.#communication.inbox(bindingAudience(binding));
+        const observed = [...inbox].reverse().flatMap(item => {
+          const contents = item.payload.government ?? item.payload.packet?.government;
+          return contents ? [contents] : [];
+        });
+        const item = observed.find(view => (position.country === undefined || view.country === position.country) &&
+          (position.node_hash === undefined || view.node_hash === position.node_hash) &&
+          (position.date === undefined || view.date <= position.date));
+        if (!item) throw new RuntimeError("ERR_SCOPE");
+        return { branch: position.branch, node_hash: item.node_hash, sim_date: item.date,
+          as_of_date: item.date, countries: [item.country], government: item.government, templates: [] };
+      }
+      const at = this.#government.at(position);
+      const governments = at.snapshot.government?.countries ?? {};
+      const countries = new Set(Object.values(at.snapshot.actors).map(actor => actor.country_id));
+      for (const country of Object.keys(governments)) countries.add(country);
+      if (position.country !== undefined && !countries.has(position.country)) throw new RuntimeError("ERR_SCOPE");
+      const government = position.country && Object.hasOwn(governments, position.country) ? governments[position.country]! : null;
+      const until = this.#mustHead(position.branch).sim_date;
+      const date = position.node_hash || !position.date ? at.sim_date : position.date < until ? position.date : until;
+      const effectiveAppointments = government
+        ? Object.values(government.nodes).filter(node => !node.retired && node.operational && node.kind === "office")
+          .flatMap(node => {
+            const incumbent = activeAppointment(government, node.id, date);
+            return incumbent ? [[node.id, incumbent] as const] : [];
+          })
+        : [];
+      return { branch: position.branch, node_hash: at.node_hash, sim_date: at.sim_date,
+        as_of_date: date, world_tick: at.snapshot.tick, countries: [...countries].sort(), government,
+        effective_appointments: Object.fromEntries(effectiveAppointments),
+        templates: Object.values(at.snapshot.government?.templates ?? {}) };
+    });
+  }
+
+  searchGovernmentNodes(token: string, position: GovernmentPosition, query: string) {
+    const state = this.queryGovernment(token, position).government;
+    const needle = query.trim().toLowerCase();
+    return [...Object.values(state?.nodes ?? {}).map(item => ({ id: item.id, name: item.name, kind: item.kind })),
+      ...Object.values(state?.people ?? {}).map(item => ({ id: item.id, name: item.name, kind: "person" as const })),
+      ...Object.values(state?.cases ?? {}).map(item => ({ id: item.id, name: item.title, kind: "case" as const }))]
+      .filter(item => (item.id + "\n" + item.name).toLowerCase().includes(needle)).slice(0, 100);
+  }
+
+  politicalCase(host: string, position: GovernmentPosition, id: Id) {
+    this.#host(host);
+    const query = this.queryGovernment(host, position);
+    const cases = query.government?.cases;
+    if (!cases || !Object.hasOwn(cases, id)) throw new RuntimeError("ERR_SCOPE");
+    const record = cases[id]!;
+    return { ...record, status: politicalCaseStatus(record, query.as_of_date), as_of_date: query.as_of_date };
+  }
+
+  queryPolitics(token: string, position: GovernmentPosition) {
+    return this.#store.transaction(() => {
+      const role = this.credentialRole(token);
+      if (role === "seat") {
+        const target = this.#inboxAudience(token);
+        if (target.branch !== position.branch) throw new RuntimeError("ERR_SCOPE");
+        return { audience: role, branch: target.branch, agendas: this.#communication.inbox(target).filter(message =>
+          message.payload.political && (!position.node_hash || position.node_hash === message.base_node_hash) &&
+          (!position.date || (this.#store.lookupNode(message.base_node_hash)?.sim_date ?? "") <= position.date)) };
+      }
+      if (role === "spectator" && !this.#store.settings().spectators_enabled) throw new RuntimeError("ERR_SCOPE");
+      const at = this.#government.at(position);
+      const state = at.snapshot.politics;
+      const visible = role === "spectator" && state ? { ...state, matters: Object.fromEntries(Object.values(state.matters).map(matter =>
+        [matter.id, { ...matter, records: [], ...(matter.phase === "enacted" ? {} : { offers: [], amendments: [], approvals: [] }),
+          votes: matter.votes.map(vote => vote.result ? vote : { ...vote, ballots: {} }),
+          ...(matter.history ? { history: matter.history.map(revision => ({ ...revision,
+            offers: matter.phase === "enacted" ? revision.offers : [], approvals: [],
+            votes: revision.votes.map(vote => vote.result ? vote : { ...vote, ballots: {} }) })) } : {}),
+        }])) } : state;
+      const memberNames = new Map<Id, Map<Id, string>>();
+      for (const term of Object.values(state?.terms ?? {})) {
+        const seat = state?.seats[term.seat];
+        const chamber = seat && state?.chambers[seat.chamber];
+        const country = chamber && state?.jurisdictions[chamber.jurisdiction]?.country;
+        if (!country) continue;
+        const name = at.snapshot.government?.countries[country]?.people[term.person]?.name;
+        if (!name) continue;
+        const entries = memberNames.get(country) ?? new Map<Id, string>();
+        entries.set(term.person, name);
+        memberNames.set(country, entries);
+      }
+      for (const election of Object.values(state?.elections ?? {})) {
+        const country = state?.jurisdictions[election.jurisdiction]?.country;
+        if (!country) continue;
+        const entries = memberNames.get(country) ?? new Map<Id, string>();
+        for (const candidate of election.candidates) if (candidate.name && !entries.has(candidate.person)) {
+          entries.set(candidate.person, candidate.name);
+        }
+        memberNames.set(country, entries);
+      }
+      return { audience: role, branch: position.branch, node_hash: at.node_hash, date: at.sim_date,
+        member_names: Object.fromEntries([...memberNames].map(([id, entries]) => [id, Object.fromEntries(entries)])),
+        head: this.#mustHead(position.branch).node_hash === at.node_hash, politics: visible ?? null, payments: at.snapshot.op_log.flatMap(entry => {
+          if (!entry.mandate_id?.startsWith("allocation/") || entry.op_type !== "TransferMoney") return [];
+          return [{ id: entry.op_id, mandate: entry.mandate_id, recipient: String(entry.payload.recipient),
+            amount: Number(entry.payload.applied_qty), tick: entry.tick }];
+        }),
+        ...(role === "host" ? { bound_actors: Object.values(state?.actors ?? {}).filter(actor =>
+          this.#communication.binding(position.branch, actorSeatId(actor.id))).map(actor => actor.id) } : {}) };
+    });
+  }
+
+  stagePoliticalAgenda(host: string, branch: Id, matter: Id, actors: readonly Id[]) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      uniqueIds(actors);
+      const head = this.#mustHead(branch);
+      return actors.map(actor => {
+        const docket = agendaFor(head, actor, matter);
+        const binding = this.#communication.binding(branch, actorSeatId(actor));
+        if (!docket || !binding || !this.#liveBinding(binding)) throw new RuntimeError("ERR_SCOPE", actor);
+        const audience = bindingAudience(binding);
+        return this.#communication.add({ ...audience, kind: "political", base: head.node_hash, payload: { political: docket },
+          series: digest(["political-agenda", branch, audience.participant, matter, docket.fingerprint]) });
+      });
+    });
+  }
+
+  politicalRequests(host: string, branch: Id, matter: Id) {
+    this.#host(host);
+    return this.#politics.pending({ ...this.#mustHead(branch), branch }, matter);
+  }
+
+  savePoliticalIntake(host: string, branch: Id, matter: Id, selected: readonly Id[], previous?: GovernmentDraftRef) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      uniqueIds(selected);
+      const head = this.#mustHead(branch);
+      const records = this.#politics.pending({ ...head, branch }, matter).filter(item =>
+        item.state === "pending" && selected.includes(item.record.id)).map(item => item.record);
+      if (records.length !== selected.length) throw new RuntimeError("ERR_STALE_DRAFT");
+      const state = head.snapshot.politics!;
+      const country = state.jurisdictions[state.matters[matter]!.jurisdiction]!.country;
+      return this.#government.save({ branch }, { country, date: head.sim_date, mode: "procedure", operations: [],
+        reason: "登记获准的议事原单", evidence: { status: "verified", source: "seat-political-intake" },
+        political: [{ kind: "register_actions", matter, records }] }, this.#now(), previous);
+    });
+  }
+
+  seatPoliticalInbox(token: string) {
+    return this.#withSeat(token, binding => {
+      const target = bindingAudience(binding);
+      const head = this.#mustHead(target.branch);
+      const actor = actorFromSeat(head, target.seat);
+      if (!actor) return [];
+      const active = new Map<string, SeatMessage>();
+      for (const message of this.#communication.inbox(target)) {
+        const agenda = message.payload.political;
+        if (agenda && this.#politics.usable({ ...head, branch: target.branch }, message)) active.set(agenda.id, message);
+      }
+      return [...active.values()].map(message => ({ message, submissions: this.#politics.pending({ ...head, branch: target.branch }, message.payload.political!.id)
+        .filter(item => item.record.actor === actor.id && item.record.source === message.message_id) }));
+    });
+  }
+
+  submitPolitical(token: string, request: PoliticalSubmission) {
+    return this.#withSeat(token, binding => {
+      const target = bindingAudience(binding);
+      return this.#politics.submit({ ...this.#mustHead(target.branch), branch: target.branch }, this.#communication.get(target, request.message_id), request);
+    });
+  }
+
+  governmentDrafts(host: string, branch: Id) {
+    this.#host(host);
+    return this.#government.list(branch);
+  }
+
+  governmentDraft(host: string, reference: Pick<GovernmentDraftRef, "draft_id"> & { version?: number | undefined }) {
+    this.#host(host);
+    return this.#government.get(reference);
+  }
+
+  saveGovernmentDraft(host: string, position: GovernmentPosition, change: GovernmentChange, previous?: GovernmentDraftRef) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      return this.#government.save(position, change, this.#now(), previous);
+    });
+  }
+
+  cancelGovernmentDraft(host: string, reference: GovernmentDraftRef) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      return this.#government.cancel(reference);
+    });
+  }
+
+  #governmentPreview(reference: GovernmentDraftRef) {
+    const draft = this.#government.get(reference);
+    const head = this.#mustHead(draft.branch);
+    const opening = this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL")!;
+    const boundary = seasonDate(String(opening.sim_date), head.snapshot.tick - Number(opening.world_tick) + 1);
+    const plan = this.#plan(draft.branch);
+    const round = this.#store.currentRound(draft.branch);
+    const intake = plan ? { id: String(plan.round_id), state: round?.frozen_at ? "frozen" : String(plan.state),
+      receipts: Number(this.#store.row("SELECT COUNT(*) AS total FROM submissions WHERE round_id=?", String(plan.round_id))!.total) } : undefined;
+    return this.#government.preview(reference, boundary, intake);
+  }
+
+  previewGovernmentChange(host: string, reference: GovernmentDraftRef) {
+    return this.#store.transaction(() => { this.#host(host); return this.#governmentPreview(reference).preview; });
+  }
+
+  commitGovernmentChange(host: string, reference: GovernmentDraftRef, approval: string): TimelineNode {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const previous = this.#government.committed(reference, approval);
+      if (previous) return previous;
+      const { preview, head, after } = this.#governmentPreview(reference);
+      if (!after || preview.digest !== approval) {
+        const detail = preview.blockers.map(item => item.path + " " + item.message).join("，");
+        throw new RuntimeError("ERR_STALE_DRAFT", detail || "政府变更的预览依据已改变");
+      }
+      const branch = after.branch;
+      const plan = this.#plan(branch);
+      if (plan) this.#voidPlan(plan);
+      this.#government.publish(reference, after, approval, this.#now());
+      const country = preview.draft.change.country;
+      const oldSeats = politicalSeats(head).filter(item => item.country === country);
+      const newSeats = politicalSeats(after).filter(item => item.country === country);
+      for (const actor of Object.values(after.snapshot.politics?.actors ?? {})) {
+        const binding = this.#communication.binding(branch, actorSeatId(actor.id));
+        if (!binding) continue;
+        const before = effectiveGrants(head.snapshot, actor.id, head.sim_date);
+        const current = effectiveGrants(after.snapshot, actor.id, after.sim_date);
+        const gained = current.filter(grant => !before.some(previous => previous.id === grant.id));
+        const lost = before.filter(grant => !current.some(next => next.id === grant.id));
+        if (gained.length || lost.length) {
+          this.#communication.invalidate("branch=? AND seat=? AND kind='political'", branch, actorSeatId(actor.id));
+          this.#communication.add({ ...bindingAudience(binding), kind: "authority", base: after.node_hash,
+            payload: { authority: { actor: actor.id, date: after.sim_date, gained, lost } } });
+        }
+      }
+      const former = head.snapshot.government?.countries[country] ?? null;
+      const incumbent = after.snapshot.government?.countries[country] ?? null;
+      const governmentChanged = canonicalizeJson(former) !== canonicalizeJson(incumbent);
+      const knownSeats = new Set(governmentChanged ? oldSeats.map(item => item.seat.seat_id) : []);
+      for (const seat of incumbent?.legacy_seats ?? []) {
+        if (!former?.legacy_seats.includes(seat)) knownSeats.add(seat);
+      }
+      for (const seat of knownSeats) {
+        const binding = this.#communication.binding(branch, seat);
+        if (!binding) continue;
+        const target = bindingAudience(binding);
+        const still = newSeats.find(item => item.seat.seat_id === seat && item.appointment === binding.political_appointment);
+        if (still && this.#liveBinding(binding)) {
+          this.#communication.add({ ...target, kind: "government", base: after.node_hash,
+            payload: { government: this.#governmentDisclosure(after, still) } });
+        } else {
+          this.#communication.invalidate("branch=? AND seat=? AND kind!='correction'", branch, seat);
+          for (const notice of this.#communication.known(target)) {
+            if (notice.message.kind === "briefing" || notice.message.kind === "government") {
+              this.#communication.correct(notice.message);
+              break;
+            }
+          }
+        }
+      }
+      return after;
+    });
+  }
+
+
   restrictSeatViews(host: string, seat: Id, allowed: readonly QueryView[]): void {
     this.#store.transaction(() => {
       this.#host(host);
@@ -578,8 +893,12 @@ export class CampaignRuntime {
     return this.#withSeat(token, binding => {
       const { branch, seat, participant } = bindingAudience(binding);
       const credential = this.#store.row("SELECT token_hash FROM credentials WHERE role='host' ORDER BY token_hash LIMIT 1");
+      const political = politicalSeats(this.#store.head(branch)).find(item => item.seat.seat_id === seat);
       return { branch, seat_id: seat, participant_id: participant, operator_type: binding.operator_type,
-        campaign_id: digest(["campaign", credential?.token_hash]) };
+        campaign_id: digest(["campaign", credential?.token_hash]),
+        ...(actorFromSeat(this.#store.head(branch), seat) ? { political_actor_id: seat.slice(6) } : {}),
+        ...(political ? { memory_owner_id: digest(["person", branch, political.country, political.person,
+          binding.operator_type, binding.operator_id]) } : {}) };
     });
   }
 
@@ -598,7 +917,7 @@ export class CampaignRuntime {
 
   #notice(binding: Row, roundId: string): SeatMessage | undefined {
     const target = bindingAudience(binding);
-    const scope = this.#communication.scope(target.seat);
+    const scope = this.#communication.scope(target.seat, target.branch);
     const matches = this.#communication.known(target);
     const requiresInvitation = this.#store.row(`SELECT 1 AS present FROM delivery_drafts
       WHERE branch=? AND seat=? AND participant=? AND kind IN ('invitation','handover')`, target.branch, target.seat, target.participant);
@@ -631,7 +950,7 @@ export class CampaignRuntime {
       const notices: SeatMessage[] = [];
       for (const seat of plan.seats) {
         const binding = this.#communication.binding(plan.branch, seat);
-        const message = binding ? this.#notice(binding, roundId) : undefined;
+        const message = binding && this.#liveBinding(binding) ? this.#notice(binding, roundId) : undefined;
         if (message) notices.push(message);
         else missing.push(seat);
       }
@@ -724,7 +1043,7 @@ export class CampaignRuntime {
   queryView(token: string, view: QueryView, id?: Id): unknown {
     return this.#withSeat(token, binding => {
       const packet = this.#readBriefing(binding);
-      const scope = this.#store.settings().scopes.find(item => item.scope_id === packet.scope_id);
+      const scope = this.#store.settings(String(binding.branch)).scopes.find(item => item.scope_id === packet.scope_id);
       if (!scope || !scope.allowed_query_views.includes(view)) throw new RuntimeError("ERR_SCOPE");
       if (view === "map") {
         if (!packet.map || id !== undefined) throw new RuntimeError("ERR_SCOPE");
@@ -764,7 +1083,7 @@ export class CampaignRuntime {
 
   #visibleBriefings(binding: Row, _branch: Id): BriefingPacket[] {
     const target = bindingAudience(binding);
-    const currentScope = this.#communication.scope(target.seat);
+    const currentScope = this.#communication.scope(target.seat, target.branch);
     const known = this.#communication.known(target);
     const corrected = new Set(known.map(item => item.message.payload.correction_of));
     return known.filter(({ message, scope }) => scope === currentScope && !corrected.has(message.message_id))
@@ -799,7 +1118,7 @@ export class CampaignRuntime {
     const binding = this.#branchBinding(token, branch);
     const packet = nodeHash === undefined ? this.#latestBriefing(binding, branch) :
       this.#visibleBriefings(binding, branch).find(item => item.base_node_hash === nodeHash);
-    const scope = this.#store.settings().scopes.find(item => item.seat_id === binding.seat);
+    const scope = this.#store.settings(branch).scopes.find(item => item.seat_id === binding.seat);
     const node = packet && this.#store.lookupNode(packet.base_node_hash);
     if (!node || !scope || !packet) throw new RuntimeError("ERR_SCOPE");
     return { node, scope, packet, role };
@@ -822,7 +1141,7 @@ export class CampaignRuntime {
       const canReadResult = !notices || notices.some(message => message.kind === "receipt" && message.base_node_hash === node.node_hash);
       const archive = canReadResult && archived?.bundle_json ? json<ArchivedDecisions>(archived, "bundle_json") : undefined;
       const decisions = archive?.submissions.map(item => item.decision) ?? [];
-      const visibleSeats = this.#store.settings().seats.filter(seat => seat.tier === 2 && (role !== "seat" || seat.seat_id === packet?.seat_id));
+      const visibleSeats = this.#store.settings(node).seats.filter(seat => seat.tier === 2 && (role !== "seat" || seat.seat_id === packet?.seat_id));
       const archivedSeats = archived?.replay_input_json ? json<TurnOptions>(archived, "replay_input_json").authority?.seats : undefined;
       const hostReceipt = role === "seat" ? undefined : this.#store.row(
         "SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience='host'", node.node_hash);
@@ -836,16 +1155,23 @@ export class CampaignRuntime {
       });
       const seats: AtlasSeat[] = visibleSeats.map(seat => {
         const decision = decisions.find(item => item.seat_id === seat.seat_id);
-        const countries = [...new Set((scope?.owned_actor_ids ?? seat.actor_ids).flatMap(actor => {
-          const entry = node.snapshot.actors[actor];
-          return entry ? [entry.country_id] : [];
-        }))].sort();
+        const actor = actorFromSeat(node, seat.seat_id);
+        const politicalCountry = actor && node.snapshot.politics?.jurisdictions[actor.jurisdiction]?.country;
+        const countries = [...new Set([
+          ...(scope?.owned_actor_ids ?? seat.actor_ids).flatMap(id => {
+            const entry = node.snapshot.actors[id];
+            return entry ? [entry.country_id] : [];
+          }),
+          ...(politicalCountry ? [politicalCountry] : []),
+        ])].sort();
         const operator = role !== "spectator" && archivedSeats && Object.hasOwn(archivedSeats, seat.seat_id)
           ? archivedSeats[seat.seat_id]?.operator_id : undefined;
         const receipt = canReadResult && role !== "spectator" ? this.#store.row(
           "SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?", node.node_hash, seatAudience(seat.seat_id)) : undefined;
         const seatFacts = receipt ? json<SeatReceipt>(receipt, "receipt_json").facts : undefined;
         return { seat_id: seat.seat_id, countries, status: decision?.submission_status ?? "inactive",
+          ...(actor ? { display_name: actor.name, political_kind: actor.kind,
+            ...(actor.mode !== "rule" ? { operator_type: actor.mode } : {}) } : {}),
           ...(typeof operator === "string" ? { operator_id: operator } : {}),
           ...(decision && archive ? { items: decision.items,
             decisions: decisionItems(decision, archive, facts, role === "seat" ? seatFacts ?? [] : undefined) } : {}),
@@ -869,12 +1195,15 @@ export class CampaignRuntime {
         ...(measures?.good_units ? { good_units: Object.fromEntries([...visibleGoods].flatMap(id =>
           Object.hasOwn(measures.good_units!, id) ? [[id, measures.good_units![id]!]] : [])) } : {}),
       };
-      return { node: selected, map, seats, decision_turn: archive ? tick : null,
+      const countryNames = role === "seat" ? {} : Object.fromEntries(Object.values(node.snapshot.politics?.jurisdictions ?? {})
+        .filter(jurisdiction => !jurisdiction.parent).map(jurisdiction => [jurisdiction.country, jurisdiction.name]));
+      return { node: selected, map, seats, country_names: countryNames, decision_turn: archive ? tick : null,
         ...(activeRound && nextRound ? { next_round: { turn: Number(activeRound.turn), frozen: activeRound.frozen_at !== null,
-          seats: seats.map(({ seat_id, countries }) => {
+          seats: seats.map(({ seat_id, countries, display_name, political_kind }) => {
             const submission = nextRound.find(item => item.seat_id === seat_id);
             const binding = this.#store.row("SELECT operator_id,operator_type FROM seat_operator_bindings WHERE branch=? AND seat=?", branch, seat_id);
             return { seat_id, countries, status: submission?.submission_status ?? "pending",
+              ...(display_name ? { display_name } : {}), ...(political_kind ? { political_kind } : {}),
               ...(binding ? { operator_id: String(binding.operator_id), operator_type: binding.operator_type as OperatorType } : {}),
               ...(submission && (role === "seat" || activeRound.frozen_at !== null) ? { items: submission.items } : {}) };
           }) } } : {}) };
@@ -891,14 +1220,19 @@ export class CampaignRuntime {
         ? scope.allowed_query_views.includes("capacity") ? capacityCatalog(capacitySnapshot(node.snapshot, scope, packet))
           : { countries: [], goods: [] } : capacityCatalog(node.snapshot);
       const seatIds = role === "seat" ? [scope!.seat_id] : role === "host"
-        ? this.#store.settings().seats.filter(seat => seat.tier === 2).map(seat => seat.seat_id) : [];
+        ? this.#store.settings(branch).seats.filter(seat => seat.tier === 2).map(seat => seat.seat_id) : [];
       const actors = Object.fromEntries(rows.flatMap(row => {
         const id = row.actor_id;
         const actor = typeof id === "string" && Object.hasOwn(node.snapshot.actors, id) ? node.snapshot.actors[id] : undefined;
         return actor ? [[actor.id, { name: actor.name, country_id: actor.country_id }]] : [];
       }));
-      const currency = this.#measurements()?.account_currency;
-      return { turn: node.snapshot.tick, rows, actors, ...(currency ? { currency } : {}), ...catalog, seat_ids: seatIds };
+      const measurements = this.#measurements();
+      const currency = measurements?.account_currency;
+      const goods = catalog.goods.map(good => {
+        const unit = measurements?.good_units?.[good.id];
+        return unit ? { ...good, unit } : good;
+      });
+      return { turn: node.snapshot.tick, rows, actors, ...(currency ? { currency } : {}), ...catalog, goods, seat_ids: seatIds };
     });
   }
 
@@ -931,8 +1265,11 @@ export class CampaignRuntime {
         });
         return { branch, seat_id: seat, head_node_hash: this.#latestBriefing(binding, branch)?.base_node_hash ?? "", rounds };
       } else if (role !== "host") throw new RuntimeError("ERR_SCOPE");
-      if (!this.#store.settings().seats.some(item => item.seat_id === seat && item.tier === 2)) throw new RuntimeError("ERR_SCOPE");
       const head = this.#mustHead(branch);
+      if (!this.#store.settings(branch).seats.some(item => item.seat_id === seat && item.tier === 2) &&
+        !this.#store.rows("SELECT seat FROM seat_operator_bindings WHERE branch=? AND seat=?", branch, seat).length) {
+        throw new RuntimeError("ERR_SCOPE");
+      }
       const audience = seatAudience(seat);
       const messages = this.#communication.messages(branch).filter(message => message.kind === "briefing" && message.seat_id === seat);
       const rounds = this.#store.archivedBriefings(head.node_hash, seat).reverse().flatMap(row => {
@@ -976,6 +1313,17 @@ export class CampaignRuntime {
       }
       if (decision.model_source?.message_ids?.some(id =>
         !this.#communication.inbox(bindingAudience(binding)).some(message => message.message_id === id))) throw new RuntimeError("ERR_SCOPE");
+      const political = politicalSeats(this.#mustHead(decision.branch)).find(item => item.seat.seat_id === decision.seat_id);
+      if (political) {
+        const declared = decision.political_identity;
+        const current = this.#politicalIdentity(political);
+        if (!declared || declared.office !== current.office || declared.person !== current.person ||
+          declared.appointment !== current.appointment) throw new RuntimeError("ERR_SCOPE");
+        if (declared.case_id !== undefined) {
+          const packet = this.#readBriefing(binding);
+          if (!packet.government?.government.cases?.[declared.case_id]) throw new RuntimeError("ERR_SCOPE");
+        }
+      } else if (decision.political_identity) throw new RuntimeError("ERR_SCOPE");
       const now = this.#now();
       const roundId = String(round.round_id);
       const contentHash = digest(clone(decision));
@@ -1003,7 +1351,7 @@ export class CampaignRuntime {
       if (round.frozen_at !== null) return this.#frozen(round);
       const already = new Set(this.#store.rows("SELECT seat FROM submissions WHERE round_id=?", roundId).map(row => row.seat));
       const selected = json<Id[]>(this.#store.row("SELECT seats_json FROM round_preparations WHERE round_id=?", roundId)!, "seats_json");
-      const absent = this.#store.settings().seats.filter(seat => selected.includes(seat.seat_id) && !already.has(seat.seat_id));
+      const absent = this.#store.settings(branch).seats.filter(seat => selected.includes(seat.seat_id) && !already.has(seat.seat_id));
       const now = this.#now();
       if (absent.length > 0 && now < String(round.deadline)) throw new RuntimeError("ERR_WORKFLOW");
       if (!closeDeferred && absent.some(seat => seat.offline_behavior === "defer")) throw new RuntimeError("ERR_WORKFLOW");
@@ -1030,7 +1378,7 @@ export class CampaignRuntime {
 
   #frozen(round: Row): FrozenSubmission[] {
     if (round.frozen_at === null) throw new RuntimeError("ERR_WORKFLOW");
-    const config = this.#store.settings();
+    const config = this.#store.settings(String(round.branch));
     return this.#store.rows("SELECT * FROM submissions WHERE round_id=? ORDER BY seat", String(round.round_id)).map(row => {
       const decision = json<DecisionSubmission>(row, "decision_json");
       const behavior = decision.submission_status === "offline_default"
@@ -1041,13 +1389,12 @@ export class CampaignRuntime {
   }
 
   #commandContext(branch: Id, roundId: string): CommandContext {
-    const configured = this.#store.settings().seats;
-    const seats = Object.fromEntries(this.#store.rows("SELECT seat,operator_id FROM seat_operator_bindings WHERE branch=?", branch)
-      .flatMap(row => {
-        const config = configured.find(seat => seat.seat_id === row.seat);
-        if (!config) return [];
-        return [[config.seat_id, { operator_id: String(row.operator_id), actor_ids: config.actor_ids, mandate_ids: config.mandate_ids }]];
-      }));
+    const configured = this.#store.settings(branch).seats;
+    const seats = Object.fromEntries(configured.flatMap(config => {
+      const row = this.#communication.binding(branch, config.seat_id);
+      if (!row || !this.#liveBinding(row)) return [];
+      return [[config.seat_id, { operator_id: String(row.operator_id), actor_ids: config.actor_ids, mandate_ids: config.mandate_ids }]];
+    }));
     const scenarioEvents = this.#store.rows("SELECT * FROM scenario_events WHERE round_id=?", roundId);
     return { seats, host_operator_ids: ["host"],
       scenario_events: Object.fromEntries(scenarioEvents.map(row => [String(row.event_id), json<ScenarioEvent>(row, "event_json")])) };
@@ -1185,8 +1532,8 @@ export class CampaignRuntime {
         };
         this.#store.run("INSERT INTO factual_receipts VALUES(?, ?, ?)", nodeHash, seatAudience(seat), canonicalizeJson(receipt));
         const binding = this.#communication.binding(branch, seat);
-        const briefed = binding ? this.#notice(binding, roundId) : undefined;
-        const handover = binding && this.#communication.inbox(bindingAudience(binding)).some(message =>
+        const briefed = binding && this.#liveBinding(binding) ? this.#notice(binding, roundId) : undefined;
+        const handover = binding && this.#liveBinding(binding) && this.#communication.inbox(bindingAudience(binding)).some(message =>
           message.kind === "handover" && message.base_node_hash === head.node_hash);
         if (binding && (briefed || handover)) {
           const node = this.#store.lookupNode(nodeHash)!;
@@ -1271,15 +1618,18 @@ export class CampaignRuntime {
       return this.#store.ancestors(this.#mustHead(branch).node_hash).reverse().map(node => ({
         node, archived: this.#store.row("SELECT replay_input_json,preview_json FROM timeline_nodes WHERE node_hash=?", node.node_hash)!,
         amendment: this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", node.node_hash),
+        government: this.#store.row(`SELECT d.change_json FROM government_changes c JOIN government_drafts d
+          ON d.draft_id=c.draft_id AND d.version=c.version WHERE c.node_hash=?`, node.node_hash),
       }));
     });
     const opening = stages[0]!.node;
     let snapshot = opening.snapshot;
     if (digest(snapshot) !== opening.state_hash) throw new Error("期初快照摘要不一致");
     const result = [{ node_hash: opening.node_hash, state_hash: opening.state_hash }];
-    for (const { node, archived, amendment } of stages.slice(1)) {
-      if (amendment) {
-        snapshot = applyOpeningAmendment(snapshot, json(amendment, "amendment_json"));
+    for (const { node, archived, amendment, government } of stages.slice(1)) {
+      if (amendment || government) {
+        snapshot = government ? applyGovernmentChange(snapshot, json(government, "change_json")) :
+          applyOpeningAmendment(snapshot, json(amendment!, "amendment_json"));
         if (digest(snapshot) !== node.state_hash || canonicalizeJson(snapshot) !== canonicalizeJson(node.snapshot)) {
           throw new Error("期初修订重放摘要不一致 " + node.node_hash);
         }
@@ -1301,8 +1651,12 @@ export class CampaignRuntime {
       const node = this.#store.row("SELECT bundle_json,created_at FROM timeline_nodes WHERE node_hash=?", nodeHash);
       if (!node) throw new RuntimeError("ERR_SCOPE");
       const facts = this.#store.rows("SELECT audience,receipt_json FROM factual_receipts WHERE node_hash=? ORDER BY audience", nodeHash);
+      const government = this.#store.row(`SELECT d.change_json,d.draft_id,d.version,c.digest FROM government_changes c JOIN government_drafts d
+        ON d.draft_id=c.draft_id AND d.version=c.version WHERE c.node_hash=?`, nodeHash);
       const amended = this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", nodeHash);
-      return { node_hash: nodeHash, ...(amended ? { amendment: json(amended, "amendment_json") } : {}), created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,
+      return { node_hash: nodeHash, ...(government ? { government_change: json(government, "change_json"),
+        government_approval: { draft_id: government.draft_id, version: government.version, digest: government.digest } } : {}),
+        ...(amended ? { amendment: json(amended, "amendment_json") } : {}), created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,
         receipts: Object.fromEntries(facts.map(row => [String(row.audience), json(row, "receipt_json")])),
         narratives: this.#store.rows("SELECT * FROM narrative_reports WHERE node_hash=? ORDER BY audience,version", nodeHash),
         withdrawals: this.#store.rows("SELECT branch,epoch,withdrawn_at FROM withdrawals WHERE node_hash=? ORDER BY branch,epoch", nodeHash) };

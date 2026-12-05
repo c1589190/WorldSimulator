@@ -1,8 +1,8 @@
 import { mountDecisionWorkflow } from "./decision-workflow.js";
-import type { CapacityReport, CanonicalWorldSnapshot, WorldCommand } from "@worldsim/core";
-import { countryName, text } from "./atlas-windows.js";
+import type { CanonicalWorldSnapshot, WorldCommand } from "@worldsim/core";
+import { text } from "./atlas-windows.js";
 import type {
-  AdjudicationInput, RoundStatus, SeatArchive, TimelineNode, TimelineSummary, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap,
+  AdjudicationInput, RoundStatus, TimelineNode, TimelineSummary, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchMap,
 } from "@worldsim/runtime";
 import type { RuntimeClient } from "./runtime-client.js";
 
@@ -10,7 +10,6 @@ const fmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const statuses = { pending: "待交", submitted: "已交", abstained: "弃权", offline_default: "离线兜底" };
 const byId = <T extends HTMLElement>(id: string) => document.querySelector<T>("#" + id)!;
 const turn = byId<HTMLElement>("turn-panel");
-const ledger = byId<HTMLElement>("ledger-panel");
 
 function measure(fields: readonly (readonly [string, string])[]): HTMLDListElement {
   const list = document.createElement("dl");
@@ -54,21 +53,13 @@ function draftFrom(input: AdjudicationInput): TurnBundle {
   };
 }
 
-function download(name: string, data: string): void {
-  const url = URL.createObjectURL(new Blob([data], { type: "application/json" }));
-  const file = document.createElement("a");
-  file.href = url;
-  file.download = name;
-  file.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["audience"], onFork: (branch: string) => void) {
   const subscription = new AbortController();
   const listen = (node: HTMLElement, type: string, handler: () => unknown) =>
     node.addEventListener(type, handler, { signal: subscription.signal });
   const isHost = audience === "host";
-  const workflow = audience === "spectator" ? undefined : mountDecisionWorkflow(client, isHost);
+  const workflow = audience === "spectator" ? undefined :
+    mountDecisionWorkflow(client, isHost, byId(isHost ? "host-workflow" : "seat-workflow"));
   const turnStatus = byId("turn-status");
   const seatStates = byId("seat-states");
   const deadlineField = byId("round-deadline-field");
@@ -87,24 +78,12 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   const publish = byId<HTMLButtonElement>("commit-turn");
   const preview = byId("turn-preview");
 
-  const ledgerStatus = byId("ledger-status");
-  const country = byId<HTMLSelectElement>("capacity-country");
-  const good = byId<HTMLSelectElement>("capacity-good");
-  const lookupCapacity = byId<HTMLButtonElement>("show-capacity");
-  const seat = byId<HTMLSelectElement>("archive-seat");
-  const exportArchive = byId<HTMLButtonElement>("export-archive");
-  const capacityResult = byId("capacity-result");
-  const sna = byId("sna-ledger");
-
   let status: RoundStatus | undefined;
   let revision = "";
-  let ledgerRevision = "";
-  let ledgerNode: string | undefined;
   let busy = false;
   let digest: string | undefined;
   const isActive = () => !subscription.signal.aborted;
   turn.hidden = !isHost;
-  ledger.hidden = false;
   const defaultDeadline = new Date(Date.now() + 3600_000 - new Date().getTimezoneOffset() * 60_000);
   deadline.value = defaultDeadline.toISOString().slice(0, 16);
 
@@ -194,39 +173,6 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     });
   }
 
-  function showLedger(packet: WorkbenchLedger) {
-    ledgerStatus.textContent = `T${packet.turn} 期末 · ${packet.currency ? `金额以${packet.currency}计` : "记账币种未登记"}`;
-    selectOptions(country, packet.countries.map(id => ({ id, label: countryName(id) })));
-    selectOptions(good, packet.goods.map(item => ({ id: item.id, label: item.name })));
-    selectOptions(seat, packet.seat_ids.map(id => ({ id, label: id })));
-    lookupCapacity.disabled = !packet.countries.length || !packet.goods.length;
-    byId("archive-seat-field").hidden = exportArchive.hidden = packet.seat_ids.length === 0;
-    capacityResult.replaceChildren();
-    if (packet.rows.length === 0) {
-      sna.replaceChildren(text("p", "本期暂无可见 SNA 账表。"));
-      return;
-    }
-    const columns = [
-      ["actor_id", "主体"], ["cash", "现金"], ["inventory_value", "库存价值"], ["loans_payable", "借款余额"],
-      ["wage_income", "工资收入"], ["operating_income", "经营收入"], ["claim_income", "索取收入"],
-      ["net_worth", "净值"],
-    ] as const;
-    const table = document.createElement("table");
-    const headings = table.createTHead().insertRow();
-    headings.append(...columns.map(([, name]) => text("th", name)));
-    const body = table.createTBody();
-    for (const row of packet.rows) {
-      const id = String(row.actor_id ?? "—");
-      const actor = packet.actors?.[id];
-      const subject = text("td", actor?.name ?? id);
-      subject.title = id;
-      if (actor) subject.append(text("small", countryName(actor.country_id), "ledger-country"));
-      body.insertRow().append(subject, ...columns.slice(1).map(([field]) =>
-        text("td", typeof row[field] === "number" ? fmt.format(row[field]) : String(row[field] ?? "—"))));
-    }
-    sna.replaceChildren(table);
-  }
-
   const withStatus = (request: Promise<RoundStatus>) => request.then(update).catch(error => {
     if (isActive()) turnStatus.textContent = error instanceof Error ? error.message : "无法读取收单状态";
   });
@@ -274,54 +220,11 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     await withStatus(client.call("round_status"));
     if (isActive()) turnStatus.textContent = `T${result.snapshot.tick} 已发布`;
   }));
-  listen(lookupCapacity, "click", async () => {
-    try {
-      const key = ledgerRevision;
-      const result = await client.call<CapacityReport>("query_capacity",
-        { branch: client.branch, country_id: country.value, good_id: good.value, ...(ledgerNode ? { node_hash: ledgerNode } : {}) });
-      if (!isActive() || ledgerRevision !== key) return;
-      const formatted = measure([
-        ["装机", fmt.format(result.installed)], ["现行合同", fmt.format(result.mobilization.contracted_local)],
-        ["授权即时调拨", fmt.format(result.mobilization.authorized_immediate)],
-        ["转产后", fmt.format(result.mobilization.after_conversion)], ["当季实产", fmt.format(result.actual)],
-      ]);
-      capacityResult.replaceChildren(formatted);
-    } catch (error) {
-      if (isActive()) ledgerStatus.textContent = error instanceof Error ? error.message : "产能查询失败";
-    }
-  });
-  listen(exportArchive, "click", async () => {
-    try {
-      const result = await client.call<SeatArchive>("export_seat_archive", { branch: client.branch, seat_id: seat.value });
-      if (isActive()) download(`worldsim-${result.branch}-${result.seat_id}.json`, JSON.stringify(result, null, 2));
-    } catch (error) {
-      if (isActive()) ledgerStatus.textContent = error instanceof Error ? error.message : "档案读取失败";
-    }
-  });
-
-  function refreshLedger() {
-    if (!status || !isActive()) return;
-    const books = ledgerNode ?? `${status.node_hash}/${status.round?.turn ?? ""}`;
-    if (ledgerRevision !== books) {
-      ledgerRevision = books;
-      lookupCapacity.disabled = true;
-      capacityResult.replaceChildren();
-      sna.replaceChildren();
-      ledgerStatus.textContent = "正在读取…";
-      void client.call<WorkbenchLedger>("query_ledger", { branch: client.branch, ...(ledgerNode ? { node_hash: ledgerNode } : {}) }).then(packet => {
-        if (isActive() && ledgerRevision === books) showLedger(packet);
-      }).catch(error => {
-        if (isActive() && ledgerRevision === books) ledgerStatus.textContent = error instanceof Error ? error.message : "账表读取失败";
-      });
-    }
-  }
-
   function update(next: RoundStatus) {
     if (!isActive()) return;
     status = next;
     workflow?.update(next);
     const key = `${next.node_hash}/${next.round?.turn ?? ""}/${next.round?.frozen ?? ""}`;
-    refreshLedger();
     if (!isHost) return;
     seatStates.replaceChildren(...(next.round?.states ?? []).map(item => text("li", `${item.seat_id} · ${statuses[item.status]}`)));
     if (revision !== key) {
@@ -355,24 +258,19 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   if (isHost) toggle();
   function reset() {
     turnStatus.textContent = "";
-    ledgerStatus.textContent = "";
     input.value = "";
     forkName.value = "";
     forkNode.replaceChildren();
-    for (const region of [seatStates, frozen, groups, preview, capacityResult, sna]) region.replaceChildren();
+    for (const region of [seatStates, frozen, groups, preview]) region.replaceChildren();
   }
   return {
     update,
-    inspect(nodeHash?: string) {
-      ledgerNode = nodeHash;
-      refreshLedger();
-    },
+    setSeatPage(page: "tasks" | "messages") { workflow?.setSeatPage(page); },
     close() {
       subscription.abort();
       workflow?.close();
-      turn.hidden = ledger.hidden = true;
+      turn.hidden = true;
       reset();
-      for (const element of [country, good, seat]) element.replaceChildren();
     },
   };
 }

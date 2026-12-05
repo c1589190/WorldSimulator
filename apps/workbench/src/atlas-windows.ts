@@ -1,7 +1,6 @@
 import type { AtlasTimeline, AtlasView, AtlasSeat, MapForce, MapLink, MapMarket } from "@worldsim/runtime";
 
-export type EntityTab = "countries" | "forces" | "seats" | "logistics";
-export type Entity = { kind: "country" | "force" | "seat" | "link"; id: string };
+export type Entity = { kind: "country" | "force" | "link"; id: string };
 export type Field = readonly [string, string];
 export type OpenAction = { label: string; run: () => void };
 
@@ -25,13 +24,14 @@ const conditionPoints = { on_freeze: "冻结收单时", pre_stage1: "结算前",
 const conditionBases = { known_intel: "已知情报", formal_response: "正式答复", objective_event: "客观事件" };
 
 export function seatName(seat: AtlasSeat): string {
+  if (seat.display_name) return seat.display_name;
   const roles: Readonly<Record<string, string>> = { war: "军务席", finance: "财政席", industry: "产业席", railway: "铁路席",
     export: "出口席", government: "政府席", economy: "经济席", defense: "军务席" };
   const suffix = seat.seat_id.split("-").at(-1) ?? "";
   return seat.countries.length === 1 && roles[suffix] ? `${countryName(seat.countries[0]!)} · ${roles[suffix]}` : seat.seat_id;
 }
 
-export function text<K extends keyof HTMLElementTagNameMap>(tag: K, value: string, className?: string): HTMLElementTagNameMap[K] {
+export function text<K extends keyof HTMLElementTagNameMap>(tag: K, value = "", className?: string): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
   element.textContent = value;
   if (className) element.className = className;
@@ -86,6 +86,7 @@ export function countriesFor(scene: AtlasView): Map<string, CountryEntity> {
     }
     return country;
   }
+  for (const [id, name] of Object.entries(scene.country_names ?? {})) find(id).name = name;
   for (const [id, province] of Object.entries(scene.map.provinces)) {
     find(province.owner_id).territory.push(Number(id));
     find(province.controller_id).controls.push(Number(id));
@@ -164,47 +165,6 @@ export function appendNextRound(target: HTMLElement, round: NonNullable<AtlasVie
   target.append(panel);
 }
 
-export function renderEntities(
-  target: HTMLElement, scene: AtlasView, tab: EntityTab, countries: Map<string, CountryEntity>,
-  place: (id: number) => string, inspect: (entry: Entity) => void, routeFilter: RouteFilter,
-) {
-  const marketName = (id: string) => scene.map.markets[id]?.name ?? id;
-  let rows: { title: string; summary: string; entity: Entity }[];
-  switch (tab) {
-    case "countries":
-      rows = [...countries.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN")).map(country => ({
-        title: country.name, summary: `${country.territory.length} 法定省份 · ${country.markets.length} 市场区`,
-        entity: { kind: "country", id: country.id },
-      }));
-      break;
-    case "forces":
-      rows = scene.map.forces.map(force => ({ title: force.name,
-        summary: `${countryName(force.country_id)} · ${place(force.province_id)} · ${amount.format(force.headcount)} 人`,
-        entity: { kind: "force", id: force.id } }));
-      break;
-    case "seats":
-      rows = scene.seats.map(seat => ({
-        title: seatName(seat), summary: [scene.decision_turn === null ? seatStatus[seat.status] : `T${scene.decision_turn} ${seatStatus[seat.status]}`,
-          scene.next_round ? `T${scene.next_round.turn} ${seatStatus[scene.next_round.seats.find(item => item.seat_id === seat.seat_id)?.status ?? "pending"]}` : ""]
-          .filter(Boolean).join(" · "),
-        entity: { kind: "seat", id: seat.seat_id },
-      }));
-      break;
-    case "logistics":
-      rows = scene.map.links.filter(link => matchingRoute(link, routeFilter)).map(link => ({
-        title: marketName(link.from_zone_id) + " → " + marketName(link.to_zone_id),
-        summary: `${routeStatus(link)} · ${link.batches.length} 批货物`,
-        entity: { kind: "link", id: link.id },
-      }));
-      break;
-  }
-  target.replaceChildren(...(rows.length ? rows.map(row => {
-    const node = action("", () => inspect(row.entity), "entity-row");
-    node.append(text("strong", row.title), text("small", row.summary));
-    return node;
-  }) : [text("p", "本节点暂无可见记录。", "empty")]));
-}
-
 export function timelineControls(select: (hash?: string) => void, branch: (id: string) => void) {
   const panel = document.querySelector<HTMLElement>("#timeline")!;
   const picker = document.querySelector<HTMLSelectElement>("#timeline-branch")!;
@@ -234,10 +194,17 @@ export function timelineControls(select: (hash?: string) => void, branch: (id: s
     next.disabled = index < 0 || index >= data.nodes.length - 1;
     head.disabled = selected === data.head_node_hash;
     let active: HTMLButtonElement | undefined;
+    const totals = new Map<string, number>();
+    const occurrence = new Map<string, number>();
+    for (const node of data.nodes) totals.set(node.sim_date, (totals.get(node.sim_date) ?? 0) + 1);
     track.replaceChildren(...data.nodes.map(node => {
       const target = action("", () => select(node.node_hash));
-      target.setAttribute("aria-label", `T${node.tick} · ${node.sim_date}`);
-      target.append(text("strong", `T${node.tick}`), text("small", node.sim_date.slice(0, 7)));
+      const number = (occurrence.get(node.sim_date) ?? 0) + 1;
+      occurrence.set(node.sim_date, number);
+      const label = totals.get(node.sim_date)! > 1 ? ` · ${number}/${totals.get(node.sim_date)}` : "";
+      target.title = `T${node.tick} · ${node.sim_date}${label}`;
+      target.setAttribute("aria-label", target.title);
+      target.append(text("strong", `T${node.tick}${label}`), text("small", node.sim_date));
       if (node.node_hash === selected) {
         target.setAttribute("aria-current", "step");
         active = target;

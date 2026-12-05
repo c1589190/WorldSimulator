@@ -4,7 +4,7 @@ import { text } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
 const kindNames = { briefing: "行动简报", receipt: "结算回执", correction: "纠正通知", invitation: "分支邀请",
-  handover: "席位交接", narrative: "战报" };
+  handover: "席位交接", narrative: "战报", government: "政府编制变更", political: "议事召集", authority: "职权交接" };
 const states = { draft: "待审", approved: "已确认", delivered: "已投递", stale: "已失效", cancelled: "已撤稿" };
 const roundLabels = { preparing: "期初整备中", locked: "期初已锁定", accepting: "受理中",
   frozen: "已冻结", committed: "已结算", void: "已作废" };
@@ -31,7 +31,16 @@ function showPayload(entry: DeliveryDraft) {
   const details = document.createElement("details");
   details.append(text("summary", "查看正文与来源"));
   if (entry.payload.note) details.append(text("p", entry.payload.note));
-  const { packet, receipt, decisions, previous_decisions, correction_of, inherited, narrative } = entry.payload;
+  const disclosure = entry.payload.government;
+  if (disclosure) details.append(text("p", `${disclosure.country} · ${disclosure.date}`),
+    text("pre", JSON.stringify(disclosure.government, null, 2)));
+  const { packet, receipt, decisions, previous_decisions, correction_of, inherited, narrative, political, authority } = entry.payload;
+  if (political) details.append(text("h4", political.title), text("p", political.text),
+    text("p", "第 " + political.revision + " 版 · 截止 " + political.deadline),
+    text("p", political.grants.map(grant => grant.target.id + " · " + grant.permissions.join("、")).join("\n")));
+  if (authority) details.append(text("p", authority.actor + " · " + authority.date),
+    text("p", "新增 " + (authority.gained.map(grant => grant.target.id).join("、") || "无")),
+    text("p", "结束 " + (authority.lost.map(grant => grant.target.id).join("、") || "无")));
   if (packet) {
     details.append(text("p", `T${packet.turn} · ${packet.sim_date} · ${packet.scope_id} · ${packet.base_node_hash.slice(7, 19)}`),
       text("pre", JSON.stringify({ 账面资料: packet.views, 情报: packet.intel }, null, 2)));
@@ -47,8 +56,7 @@ function showPayload(entry: DeliveryDraft) {
   return details;
 }
 
-export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean) {
-  const region = document.querySelector<HTMLElement>("#decision-workflow")!;
+export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, region: HTMLElement) {
   region.hidden = false;
   const feedback = text("output", "");
   feedback.setAttribute("role", "status");
@@ -59,6 +67,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean) {
   let serialized = "";
   let plan: RoundPreparation | null = null;
   let status: RoundStatus | undefined;
+  let seatPage: "tasks" | "messages" = "tasks";
 
   function action(work: () => Promise<unknown>) {
     if (!active || busy) return;
@@ -172,22 +181,41 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean) {
     const self = round?.states[0];
     const state = !round ? "等待 GM 投递及开放受理" : round.frozen ? "已冻结" :
       self?.status === "pending" ? `收单截止 ${new Date(round.deadline).toLocaleString()}` : "已交单";
-    content.replaceChildren(text("p", state));
-    if (round?.round_id && !round.frozen && self?.status === "pending") {
+    content.replaceChildren();
+    if (seatPage === "tasks" && round) content.append(text("p", state));
+    if (seatPage === "tasks" && round?.round_id && !round.frozen && self?.status === "pending") {
       const order = document.createElement("textarea");
       order.setAttribute("aria-label", "决策原文");
       order.placeholder = "每行写一条拟采取的行动";
       const submit = (takeAction: boolean) => action(async () => {
+        const briefing = await client.call<import("@worldsim/runtime").BriefingPacket>("seat_get_briefing", {});
+        const relatedCase = content.querySelector<HTMLSelectElement>("#seat-political-case")?.value;
         const items = takeAction ? order.value.split("\n").map(value => value.trim()).filter(Boolean)
           .map((raw_order, index) => ({ raw_order, item_id: "item-" + (index + 1) })) : [];
         if (takeAction && !items.length) throw new Error("请填写拟采取的行动。");
         await client.call("seat_submit_decision", { decision: {
           branch: round.branch, round_id: round.round_id, turn: round.turn, base_node_hash: round.base_node_hash,
+          ...(briefing.political_identity ? { political_identity: {
+            ...briefing.political_identity, ...(relatedCase ? { case_id: relatedCase } : {}),
+          } } : {}),
           seat_id: self.seat_id, submission_id: self.seat_id + "/workbench", submission_status: takeAction ? "submitted" : "abstained", items,
         } });
       });
+      const current = [...messages].reverse().find(item => item.kind === "briefing" && item.round_id === round.round_id);
+      const cases = Object.values(current?.payload.packet?.government?.government.cases ?? {});
+      if (cases.length) {
+        const related = document.createElement("select");
+        related.id = "seat-political-case";
+        related.append(new Option("一般回合决策", ""), ...cases.map(item => new Option(item.title, item.id)));
+        const label = document.createElement("label");
+        label.htmlFor = related.id;
+        label.textContent = "相关政治事项";
+        content.append(label, related);
+      }
       content.append(order, button("交单", () => submit(true)), button("弃权", () => submit(false)));
     }
+    if (seatPage === "tasks") return;
+    if (!messages.length) content.append(text("p", "本席暂无正式往来。"));
     const corrections = new Set(messages.map(item => item.payload.correction_of));
     for (const entry of [...messages].reverse()) {
       const card = document.createElement("section");
@@ -212,7 +240,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean) {
       } else {
         const messages = await client.call<SeatMessage[]>("seat_list_messages", {});
         if (!active) return;
-        const key = JSON.stringify([status?.round, messages.map(item => [item.message_id, item.read_at])]);
+        const key = JSON.stringify([seatPage, status?.round, messages.map(item => [item.message_id, item.read_at])]);
         if (force || key !== serialized) renderSeat(messages);
         serialized = key;
       }
@@ -222,7 +250,9 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean) {
   }
 
   void refresh();
-  return {
+  return { setSeatPage(page: "tasks" | "messages") {
+    if (seatPage !== page) { seatPage = page; void refresh(true); }
+  },
     update(next: RoundStatus) { status = next; void refresh(); },
     async intake(deadline: string) {
       if (!plan || plan.state !== "locked") throw new Error("请先在整备区锁定期初，确认并投递受理席简报。");

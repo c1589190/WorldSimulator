@@ -1,3 +1,6 @@
+import { governmentChangeSchema, governmentStepSchema } from "./government-schema.js";
+import { politicalInputSchema } from "./political-schema.js";
+import type { GovernmentChange, PoliticalInput } from "@worldsim/core";
 import { decisionIntentSchema } from "./decision-intent.js";
 import { z } from "zod";
 import type { ScenarioEvent, TurnBundle, TurnRules } from "./contracts.js";
@@ -11,6 +14,7 @@ const anchor = { branch, base_node_hash: hash, turn: z.number().int().nonnegativ
 const record = z.record(z.string(), z.unknown());
 const decision = decisionIntentSchema.extend({
   ...anchor, seat_id: id, submission_id: id,
+  political_identity: z.strictObject({ office: id, appointment: id, person: id, case_id: id.optional() }).optional(),
   model_source: z.strictObject({ requested_model: id, reported_model: id.optional(), request_id: id.optional(),
     message_ids: z.array(id).max(100).optional(), memory_version: id.optional(), prompt_version: id.optional() }).optional(),
 });
@@ -58,6 +62,9 @@ const draftSelection = z.strictObject({ versions: z.array(draftVersion).min(1).m
 const amendment = z.strictObject({ kind: z.literal("inventory"), actor_id: id, good_id: id,
   before: z.number().nonnegative(), after: z.number().nonnegative(), source: z.string().min(1).max(8000), reason: z.string().min(1).max(8000) });
 
+const govPosition = z.strictObject({ branch, country: id.optional(), node_hash: hash.optional(), date: z.iso.date().optional() });
+const govRef = z.strictObject({ draft_id: id, version: z.number().int().positive() });
+
 export const operations: Readonly<Record<string, Operation>> = {
   round_status: operation(all, "读取当前分支和收单状态", true, atBranch, (r, t, a) => r.roundStatus(t, a.branch)),
   query_map: operation(all, "读取当前凭证获准的地图叠层、市场、通道和军力", true, atBranch, (r, t, a) => r.mapView(t, a.branch)),
@@ -79,6 +86,43 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_restrict_seat_views: operation(gm, "收紧席位的结构化查询授权", false, z.strictObject({
     seat_id: id, allowed: z.array(z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"])),
   }), (r, t, a) => { r.restrictSeatViews(t, a.seat_id, a.allowed); return { seat_id: a.seat_id }; }),
+  query_politics: operation(all, "读取节点上的议会、选举与职权，席位仅可读取实收材料", true, govPosition,
+    (r, t, a) => r.queryPolitics(t, a)),
+  gm_stage_political_agenda: operation(gm, "为获准决策人生成议事通知草稿", false,
+    atBranch.extend({ matter: id, actors: z.array(id).min(1).max(128) }),
+    (r, t, a) => r.stagePoliticalAgenda(t, a.branch, a.matter, a.actors)),
+  gm_list_political_requests: operation(gm, "核对议事原单与受理状态", true, atBranch.extend({ matter: id }),
+    (r, t, a) => r.politicalRequests(t, a.branch, a.matter)),
+  gm_save_political_intake: operation(gm, "将选中的议事原单保存为待审政治节点", false,
+    atBranch.extend({ matter: id, records: z.array(id).min(1).max(2048), previous: govRef.optional() }),
+    (r, t, a) => r.savePoliticalIntake(t, a.branch, a.matter, a.records, a.previous)),
+  seat_political_inbox: operation(seat, "读取本席已获准的多身份政治待办", true, noArgs,
+    (r, t) => r.seatPoliticalInbox(t)),
+  seat_submit_political: operation(seat, "按实收议事通知和委托提交结构化动作", false,
+    z.strictObject({ message_id: hash, request_id: id, grant: id, input: politicalInputSchema }),
+    (r, t, a) => r.submitPolitical(t, { ...a, input: a.input as PoliticalInput })),
+  gm_query_government: operation(all, "按世界节点读取获准的政府编制", true, govPosition, (r, t, a) => r.queryGovernment(t, a)),
+  gm_search_government_nodes: operation(all, "查找获准的政府机构、职位、人物和政治事项", true, govPosition.extend({ query: z.string().max(160) }),
+    (r, t, a) => r.searchGovernmentNodes(t, a, a.query)),
+  gm_query_political_case: operation(gm, "查看政治事项的程序、证据和生效状态", true,
+    govPosition.extend({ case_id: id }), (r, t, a) => r.politicalCase(t, a, a.case_id)),
+  gm_list_government_drafts: operation(gm, "列出本分支的政府变更草稿", true, atBranch, (r, t, a) => r.governmentDrafts(t, a.branch)),
+  gm_get_government_draft: operation(gm, "查政府变更草稿的当前或旧版本", true,
+    govRef.partial({ version: true }), (r, t, a) => r.governmentDraft(t, a)),
+  gm_save_government_draft: operation(gm, "保存政府变更草稿及其版本", false,
+    govPosition.extend({ change: governmentChangeSchema, previous: govRef.optional() }),
+    (r, t, a) => r.saveGovernmentDraft(t, a, a.change as unknown as GovernmentChange, a.previous)),
+  gm_record_procedure_step: operation(gm, "将政治程序步骤写入待审签草稿", false,
+    atBranch.extend({ node_hash: hash.optional(), country: id, date: z.iso.date(),
+      reason: governmentChangeSchema.shape.reason, evidence: governmentChangeSchema.shape.evidence,
+      step: governmentStepSchema, previous: govRef.optional() }),
+    (r, t, a) => r.saveGovernmentDraft(t, a, { country: a.country, date: a.date, mode: "procedure",
+      reason: a.reason, evidence: a.evidence, operations: [a.step] }, a.previous)),
+  gm_cancel_government_draft: operation(gm, "取消一份政府变更草稿", false, govRef, (r, t, a) => r.cancelGovernmentDraft(t, a)),
+  gm_preview_government_change: operation(gm, "预览政府改组的结构、授权、原单与通知影响", true, govRef,
+    (r, t, a) => r.previewGovernmentChange(t, a)),
+  gm_commit_government_change: operation(gm, "按预览摘要审签政府节点", false, govRef.extend({ digest: hash }),
+    (r, t, a) => r.commitGovernmentChange(t, a, a.digest)),
   gm_get_preparation: operation(gm, "查看当前整备方案", true, atBranch, (r, t, a) => r.preparation(t, a.branch)),
   gm_prepare_round: operation(gm, "整备期初并生成分席草稿", false, atBranch.extend({ seat_ids: z.array(id).optional(),
     base_node_hash: hash.optional() }), (r, t, a) => r.prepareRound(t, a.branch, a.seat_ids, a.base_node_hash)),

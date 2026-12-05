@@ -211,6 +211,15 @@ export class CommandGate {
       !grant || !isEffective(grant, world.tick) || grant.principal_id !== claim.principal_id ||
       grant.agent_id !== claim.actor_id || grant.target_ref !== claim.target_id || grant.action !== action
     ) reject(command, "unauthorized", "行动权源、动作或客体不匹配");
+    if (command.op_type === "TransferMoney" && grant.id.startsWith("allocation/")) {
+      const obligation = Object.values(world.politics?.matters ?? {}).flatMap(matter => matter.offers)
+        .find(offer => offer.mandate === grant.id);
+      const used = world.op_log.filter(entry => entry.mandate_id === grant.id && entry.op_type === "TransferMoney")
+        .reduce((total, entry) => total + Number(entry.payload.applied_qty ?? 0), 0);
+      if (!obligation || obligation.recipient !== command.payload.recipient || used + command.payload.qty > obligation.amount + QUANTITY_EPSILON) {
+        reject(command, "unauthorized", "拨款受方不匹配或超过剩余额度");
+      }
+    }
   }
 }
 
