@@ -10,7 +10,7 @@
 | 模型决策席 | 真人和模型使用同一席位 MCP。模型运行在单独的工作区，以独立 SQLite 保存收件、待办和原单进度 | [决策人入口](./packages/decision-agent/src/decision-agents.ts)、[模型接入变更](./openspec/changes/llm-decision-seat-agents/tasks.md) |
 | 比荷卢试局 | 旧版及改版均记录三国九席、两季和十八份提交。新版发件、记忆与分叉另有验收记录 | [两次试局记录](./scenarios/benelux-1936/README.md) |
 | 多产业经济 | TS 内核和 Python 对照原型已有。OpenSpec 任务表为 0/29，各条目仍需核对实际证据 | [经济任务表](./openspec/changes/general-multi-industry-model/tasks.md)、[原型验收记录](./WorldSimulator-原型修复与验收报告.md) |
-| Git | 当前为 `redesign/decision-agent-runtime`，TS 基线为 `cbd5cd7`，父提交是旧项目 `origin/main` 的本地已知提交 `90a5967` | 已沿用相邻旧版的 `origin` 配置。旧工作目录未动，远端发布留待评审 |
+| Git | 当前为 `redesign/decision-agent-runtime`，TS 基线为 `cbd5cd7`，父提交是旧项目 `origin/main` 的本地已知提交 `90a5967` | 重构分支已推送至旧项目的 `origin` 并设置跟踪 |
 
 ## 决策人与 GM 投递的验收
 
