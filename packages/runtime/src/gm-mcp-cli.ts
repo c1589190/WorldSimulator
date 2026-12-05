@@ -51,8 +51,10 @@ async function run() {
         if (secret && output) {
           const credential = result[secret];
           if (typeof credential !== "string") throw new RuntimeMcpError(tool!, "ERR_MCP_RESPONSE");
-          await output.writeFile(credential + "\n");
+          await output.writeFile(tool === "bind_seat" && typeof result.inbox_token === "string" ?
+            JSON.stringify({ active_session_token: credential, inbox_token: result.inbox_token }, null, 2) + "\n" : credential + "\n");
           delete result[secret];
+          delete result.inbox_token;
         }
         process.stdout.write(JSON.stringify(result, null, 2) + "\n");
       } finally {

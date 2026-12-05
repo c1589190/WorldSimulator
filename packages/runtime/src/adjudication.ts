@@ -81,7 +81,7 @@ export function validateBundle(
   bundle: TurnBundle, submissions: readonly FrozenSubmission[], briefings: readonly BriefingPacket[],
   replies: readonly FormalReply[], registeredEventIds: ReadonlySet<Id>,
 ): Map<Id, Id> {
-  exactKeys(bundle, ["bundle_id", "branch", "turn", "base_node_hash", "frozen_submission_hashes", "loaded_skills", "rules_version",
+  exactKeys(bundle, ["bundle_id", "branch", "turn", "base_node_hash", "round_id", "frozen_submission_hashes", "loaded_skills", "rules_version",
     "gm_mode", "rulings", "commands"]);
   if (!validId(bundle.bundle_id) || !validId(bundle.rules_version) || !["human", "llm", "hybrid"].includes(bundle.gm_mode) ||
     !Array.isArray(bundle.loaded_skills) || bundle.loaded_skills.some(skill => !validId(skill)) ||

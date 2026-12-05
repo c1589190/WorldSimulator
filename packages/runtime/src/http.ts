@@ -17,6 +17,7 @@ interface ServerOptions {
 const requestLimit = 16 * 1024 * 1024;
 const scopeStatus: Readonly<Record<ErrorCode, number>> = {
   ERR_AUTHENTICATION: 401, ERR_SCOPE: 403, ERR_INVALID_INPUT: 400, ERR_WORKFLOW: 409, ERR_STALE_ROUND: 409, ERR_FROZEN: 409,
+  ERR_STALE_DRAFT: 409, ERR_REVIEW_REQUIRED: 409, ERR_UNDELIVERED: 409,
 };
 const observationTools = new Set(["round_status", "query_atlas", "query_atlas_timeline", "query_ledger", "query_capacity"]);
 
@@ -126,7 +127,7 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
         response.destroy();
         return;
       }
-      const projected = ErrorProjector.project(error);
+      const projected = error instanceof RuntimeError ? error : ErrorProjector.project(error);
       json(response, error instanceof RuntimeError ? scopeStatus[projected.code] : 500,
         { code: projected.code, message: projected.message });
     }

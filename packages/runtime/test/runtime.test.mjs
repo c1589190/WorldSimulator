@@ -1,3 +1,4 @@
+import { openReviewedFixture, publishFixtureDrafts } from "../../../scenarios/reviewed-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,7 +102,7 @@ function abstain(runtime, tokens, anchor, seats = seatIds) {
 }
 
 function simpleRound(runtime, host, branch, deadline, tokens) {
-  const anchor = runtime.openRound(host, branch, deadline);
+  const anchor = openReviewedFixture(runtime, host, branch, deadline);
   abstain(runtime, tokens, anchor);
   runtime.freeze(host, branch);
   return runtime.adjudicationInput(host, branch);
@@ -110,7 +111,7 @@ function simpleRound(runtime, host, branch, deadline, tokens) {
 test("四席固定锚点收单、旁观隔离、代管和热换绑", t => {
   const { runtime, host, tokens, time } = harness(t);
   const root = runtime.worldView(host, "main");
-  const round = runtime.openRound(host, "main", cutoff);
+  const round = openReviewedFixture(runtime, host, "main", cutoff);
   assert.equal(round.base_node_hash, root.node_hash);
   const packet = runtime.getBriefing(tokens.war);
   assert.equal(packet.views.accounts[0].value.inventory.fuel, 8.98);
@@ -139,7 +140,9 @@ test("四席固定锚点收单、旁观隔离、代管和热换绑", t => {
   assert.equal(bound.session_epoch, 2);
   assert.throws(() => runtime.getBriefing(tokens.war), { code: "ERR_AUTHENTICATION" });
   packet.views.accounts[0].value.inventory.fuel = -100;
-  assert.equal(runtime.getBriefing(bound.active_session_token).views.accounts[0].value.inventory.fuel, 8.98);
+  assert.throws(() => runtime.getBriefing(bound.active_session_token), { code: "ERR_SCOPE" });
+  publishFixtureDrafts(runtime, host, "main");
+  assert.equal(runtime.seatMessages(bound.active_session_token)[0].payload.inherited[0].payload.packet.views.accounts[0].value.inventory.fuel, 8.98);
   assert.throws(() => runtime.freeze(host, "main"), { code: "ERR_WORKFLOW" });
   time(cutoff);
   const frozen = runtime.freeze(host, "main");
@@ -147,14 +150,14 @@ test("四席固定锚点收单、旁观隔离、代管和热换绑", t => {
     { export: "offline_default", rail: "abstained", treasury: "submitted", war: "submitted" });
   assert.equal(frozen[0].offline_behavior, "caretaker");
   assert.throws(() => runtime.getBriefing(tokens.export), { code: "ERR_AUTHENTICATION" });
-  assert.throws(() => runtime.submit(bound.active_session_token, warDecision), { code: "ERR_FROZEN" });
+  assert.throws(() => runtime.submit(bound.active_session_token, warDecision), { code: "ERR_STALE_ROUND" });
   assert.deepEqual(runtime.freeze(host, "main"), frozen);
   assert.equal(canonicalizeJson(runtime.worldView(host, "main")), canonicalizeJson(root));
 });
 
 test("条件证据区分未答复、拒签、冻结情报和已登记独立事件", async t => {
   const { runtime, host, tokens } = harness(t);
-  const first = runtime.openRound(host, "main", cutoff);
+  const first = openReviewedFixture(runtime, host, "main", cutoff);
   const unanswered = runtime.offer(tokens.war, "new-contract", "rail", "提议续签");
   const rejected = runtime.offer(tokens.war, "other-contract", "rail", "提议签署新约");
   assert.deepEqual(runtime.getOffers(tokens.treasury), []);
@@ -207,8 +210,10 @@ test("条件证据区分未答复、拒签、冻结情报和已登记独立事�
   assert.equal(preview.kind, "valid", JSON.stringify(preview.kind === "valid" ? null : preview));
   const node = runtime.commitTurn(host, "main", preview.bundle_digest);
   assert.equal(node.snapshot.mandates.pass.active, false);
+  publishFixtureDrafts(runtime, host, "main");
   assert.deepEqual(runtime.readReceipt(tokens.war, node.node_hash).facts, []);
   assert.deepEqual(runtime.history(tokens.war), [known]);
+  publishFixtureDrafts(runtime, host, "main");
   const second = simpleRound(runtime, host, "main", cutoff, tokens);
   const stale = runtime.getBriefing(tokens.war);
   assert.equal(stale.intel.find(i => i.channel_id === "rail").value, true);
@@ -220,7 +225,7 @@ test("条件证据区分未答复、拒签、冻结情报和已登记独立事�
   const advance = await runtime.previewTurn(host, bundle(second, "advance"));
   assert.equal(advance.kind, "valid");
   runtime.commitTurn(host, "main", advance.bundle_digest);
-  runtime.openRound(host, "main", cutoff);
+  openReviewedFixture(runtime, host, "main", cutoff);
   const late = runtime.getBriefing(tokens.war);
   assert.equal(late.intel.find(i => i.channel_id === "rail").as_of_turn, 1);
   assert.equal(resolveCondition(clauses[2], "war", late, [], []).chosen_branch, "triggered");
@@ -259,7 +264,7 @@ test("地图投影只向席位发放已归档的省份、部队和延迟通行�
   const { runtime, host, tokens } = harness(t, opening, settings);
   const spectator = runtime.grantSpectator(host);
   assert.deepEqual(runtime.mapView(spectator, "main").forces.map(force => force.id).sort(), ["secret", "visible"]);
-  const first = runtime.openRound(host, "main", cutoff);
+  const first = openReviewedFixture(runtime, host, "main", cutoff);
   const original = runtime.mapView(tokens.war, "main");
   const t0 = runtime.atlasTimeline(host, "main").head_node_hash;
   assert.deepEqual(runtime.atlasTimeline(tokens.war, "main").nodes.map(item => item.node_hash), [t0]);
@@ -296,7 +301,7 @@ test("地图投影只向席位发放已归档的省份、部队和延迟通行�
   assert.equal(runtime.atlasView(spectator, "main", saved.node_hash).map.links[0].passable, false);
   assert.ok(runtime.atlasView(spectator, "main", saved.node_hash).seats.every(seat => !seat.items?.length && !seat.decisions?.length));
   assert.equal(runtime.mapView(host, "main").links[0].passable, false);
-  runtime.openRound(host, "main", cutoff);
+  openReviewedFixture(runtime, host, "main", cutoff);
   const refreshed = runtime.mapView(tokens.war, "main");
   assert.deepEqual(runtime.queryView(tokens.war, "map"), refreshed);
   assert.equal(refreshed.links[0].passable, true);
@@ -313,7 +318,7 @@ test("错权与严格失败零污染，尽力调拨和政治摩擦按本席事�
   opening.actors.carrier.isolated_reserves.fuel = 6;
   opening.mandates.reserve = mandate("reserve", "carrier", "reserve_release", "carrier");
   const { runtime, host, tokens } = harness(t, opening);
-  const round = runtime.openRound(host, "main", cutoff);
+  const round = openReviewedFixture(runtime, host, "main", cutoff);
   runtime.submit(tokens.war, order(round, "war", [item("shipment"), item("requisition")]));
   abstain(runtime, tokens, round, ["treasury", "rail", "export"]);
   runtime.freeze(host, "main");
@@ -354,6 +359,7 @@ test("错权与严格失败零污染，尽力调拨和政治摩擦按本席事�
   assert.equal(node.snapshot.op_log.filter(op => op.op_id.startsWith("POLICY/")).length, 1);
   assert.equal(node.snapshot.political_effects[record.cmd_id].effect, friction.effect);
   assert.equal(runtime.commitTurn(host, "main", preview.bundle_digest).node_hash, node.node_hash);
+  publishFixtureDrafts(runtime, host, "main");
   const facts = runtime.readReceipt(tokens.war, node.node_hash).facts;
   const receipt = facts.find(fact => fact.cmd_id === ship.cmd_id);
   assert.equal(receipt.status, "partially_applied");
@@ -379,7 +385,7 @@ test("两席共享有效支付授权时按命令顺序扣减同一账户", async
   settings.scopes[0].allowed_query_views.push("map");
   const { runtime, host, tokens } = harness(t, world(), settings);
   const spectator = runtime.grantSpectator(host);
-  const round = runtime.openRound(host, "main", cutoff);
+  const round = openReviewedFixture(runtime, host, "main", cutoff);
   runtime.submit(tokens.war, order(round, "war", [item("pay")]));
   runtime.submit(tokens.treasury, order(round, "treasury", [item("pay")]));
   assert.equal(runtime.atlasView(spectator, "main").next_round, undefined);
@@ -398,8 +404,9 @@ test("两席共享有效支付授权时按命令顺序扣减同一账户", async
   const node = runtime.commitTurn(host, "main", preview.bundle_digest);
   assert.deepEqual(preview.preview.receipts.map(receipt => receipt.applied_qty), [7, 3]);
   assert.equal(node.snapshot.actors.marshal.cash, 0);
+  publishFixtureDrafts(runtime, host, "main");
   assert.deepEqual(runtime.readReceipt(tokens.treasury, node.node_hash).facts.map(fact => fact.cmd_id), ["pay-second"]);
-  runtime.openRound(host, "main", cutoff);
+  openReviewedFixture(runtime, host, "main", cutoff);
   const atlas = runtime.atlasView(spectator, "main", node.node_hash);
   assert.equal(atlas.decision_turn, 1);
   assert.equal(atlas.next_round, undefined);
@@ -416,7 +423,7 @@ test("两席共享有效支付授权时按命令顺序扣减同一账户", async
   assert.equal(ownPayment.facts[0].applied_qty, 7);
 });
 
-function raceCommit(path, host, digest, barrier) {
+function raceWrite(path, host, work, barrier) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(`
       const { parentPort, workerData } = require("node:worker_threads");
@@ -425,11 +432,14 @@ function raceCommit(path, host, digest, barrier) {
         const flags = new Int32Array(workerData.barrier);
         parentPort.postMessage({ ready: true });
         Atomics.wait(flags, 0, 0);
-        try { parentPort.postMessage({ node: runtime.commitTurn(workerData.host, "main", workerData.digest).node_hash }); }
+        try {
+          if (workerData.work.versions) parentPort.postMessage({ messages: runtime.deliver(workerData.host, workerData.work.versions) });
+          else parentPort.postMessage({ node: runtime.commitTurn(workerData.host, "main", workerData.work.digest).node_hash });
+        }
         catch (error) { parentPort.postMessage({ code: error.code, message: error.message }); }
         finally { runtime.close(); }
       });
-    `, { eval: true, workerData: { path, host, digest, barrier, module: new URL("../dist/index.js", import.meta.url).href } });
+    `, { eval: true, workerData: { path, host, work, barrier, module: new URL("../dist/index.js", import.meta.url).href } });
     worker.on("error", reject);
     worker.on("message", result => {
       if (result.ready) {
@@ -453,7 +463,7 @@ test("独立 SQLite 连接竞争发布、重开重放、重发和分叉撤回", 
   assert.equal(left.kind, "valid");
   assert.equal(right.kind, "valid");
   const barrier = new SharedArrayBuffer(8);
-  const results = await Promise.all([left, right].map(preview => raceCommit(path, host, preview.bundle_digest, barrier)));
+  const results = await Promise.all([left, right].map(preview => raceWrite(path, host, { digest: preview.bundle_digest }, barrier)));
   const node1 = runtime.worldView(host, "main");
   const winner = results.findIndex(result => result.node);
   assert.equal(results[winner].node, node1.node_hash);
@@ -461,16 +471,19 @@ test("独立 SQLite 连接竞争发布、重开重放、重发和分叉撤回", 
   assert.equal(results[1 - winner].code, "ERR_STALE_ROUND");
   assert.equal(runtime.commitTurn(host, "main", winningDigest).node_hash, node1.node_hash);
 
+  publishFixtureDrafts(runtime, host, "main");
   const second = simpleRound(runtime, host, "main", cutoff, tokens);
   const beforeRebind = await runtime.previewTurn(host, bundle(second, "second"));
   const handoff = runtime.bindSeat(host, "main", "war", "agent-war", "ai_agent");
   assert.throws(() => runtime.commitTurn(host, "main", beforeRebind.bundle_digest), { code: "ERR_STALE_ROUND" });
+  publishFixtureDrafts(runtime, host, "main");
   const valid = await runtime.previewTurn(host, bundle(second, "second"));
   assert.equal(valid.kind, "valid");
   const node2 = runtime.commitTurn(host, "main", valid.bundle_digest);
   assert.equal(node2.snapshot.tick, 2);
   const story = runtime.saveNarrative(host, node2.node_hash, "# 本轮战报", "war");
   runtime.saveNarrative(host, node2.node_hash, "# 更正后的战报", "war");
+  publishFixtureDrafts(runtime, host, "main");
   const reopened = new CampaignRuntime(path);
   try {
     assert.deepEqual(reopened.worldView(host, "main"), node2);
@@ -482,20 +495,22 @@ test("独立 SQLite 连接竞争发布、重开重放、重发和分叉撤回", 
   } finally { reopened.close(); }
 
   runtime.forkBranch(host, "alt", node1.node_hash);
-  const fork = runtime.bindSeat(host, "alt", "war", "alt-agent", "ai_agent");
+  const fork = runtime.bindSeat(host, "alt", "war", "war", "human");
   assert.ok(fork.session_epoch > handoff.session_epoch);
+  publishFixtureDrafts(runtime, host, "alt");
   assert.equal(runtime.history(fork.active_session_token).length, 1);
   assert.equal(runtime.readReceipt(fork.active_session_token, node1.node_hash).turn, 1);
   assert.throws(() => runtime.readReceipt(fork.active_session_token, node2.node_hash), { code: "ERR_SCOPE" });
   assert.throws(() => runtime.readNarrative(fork.active_session_token, node2.node_hash, 1), { code: "ERR_SCOPE" });
-  const altRound = runtime.openRound(host, "alt", cutoff);
+  const altRound = openReviewedFixture(runtime, host, "alt", cutoff, ["war"]);
   assert.throws(() => runtime.submit(handoff.active_session_token, order(altRound, "war")), { code: "ERR_SCOPE" });
   assert.equal(runtime.undoTurn(host, "main").node_hash, node1.node_hash);
-  assert.throws(() => runtime.history(handoff.active_session_token), { code: "ERR_AUTHENTICATION" });
+  assert.ok(runtime.seatMessages(handoff.active_session_token).some(item => item.base_node_hash === node2.node_hash));
+  assert.ok(runtime.deliveryDrafts(host, "main").some(item => item.kind === "correction" && item.state === "draft"));
   assert.equal(runtime.chronicle(host, node2.node_hash).withdrawals[0].branch, "main");
   assert.doesNotThrow(() => runtime.getBriefing(fork.active_session_token));
   const afterUndo = runtime.bindSeat(host, "main", "war", "new-war", "ai_agent");
-  assert.equal(runtime.history(afterUndo.active_session_token).length, 1);
+  assert.equal(runtime.history(afterUndo.active_session_token).length, 0);
   assert.throws(() => runtime.commitTurn(host, "main", valid.bundle_digest), { code: "ERR_SCOPE" });
 });
 
@@ -566,8 +581,15 @@ test("外部 MCP 客户端、HTTP 与 WebSocket 共用席位和发布契约", as
     assert.equal((await api("query_world_slice", tokens.war, { branch: "main" })).status, 403);
     assert.equal((await api("round_status", host, { branch: "main" }, { Origin: "https://outside.example" })).status, 403);
     const anchorResponse = await api("open_round", host, { branch: "main", deadline: cutoff });
-    assert.equal(anchorResponse.status, 200);
-    const anchor = await anchorResponse.json();
+    assert.equal(anchorResponse.status, 409);
+    assert.equal((await anchorResponse.json()).code, "ERR_REVIEW_REQUIRED");
+    const plan = await invoke(hostClient, "gm_prepare_round", { branch: "main" });
+    await invoke(hostClient, "gm_lock_round_base", { round_id: plan.round_id });
+    const drafts = await invoke(hostClient, "gm_list_delivery_drafts", { branch: "main" });
+    const versions = drafts.map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+    await invoke(hostClient, "gm_approve_delivery", { versions });
+    await invoke(hostClient, "gm_deliver", { versions });
+    const anchor = await invoke(hostClient, "gm_open_intake", { round_id: plan.round_id, deadline: cutoff });
     const statusPacket = once(socket, "message");
     socket.send(JSON.stringify({ token: tokens.war, branch: "main" }));
     assert.deepEqual(JSON.parse((await statusPacket)[0]).round.states, [{ seat_id: "war", status: "pending" }]);
@@ -591,6 +613,7 @@ test("外部 MCP 客户端、HTTP 与 WebSocket 共用席位和发布契约", as
     assert.equal(preview.kind, "valid");
     const committed = await invoke(hostClient, "commit_turn", { branch: "main", bundle_digest: preview.bundle_digest });
     assert.equal(committed.snapshot.tick, 1);
+    publishFixtureDrafts(runtime, host, "main");
     const servedReceipt = await invoke(seatClient, "seat_get_receipt", { seat_token: tokens.war, node_hash: committed.node_hash });
     assert.equal(servedReceipt.turn, 1);
     const closed = once(socket, "close");
@@ -602,4 +625,103 @@ test("外部 MCP 客户端、HTTP 与 WebSocket 共用席位和发布契约", as
     await hostClient.close();
     await endpoint.close();
   }
+});
+
+const draftRef = ({ draft_id, version, digest }) => ({ draft_id, version, digest });
+
+test("期初修订、审稿与投递独立，重启后旧版本不可发送", async t => {
+  const { runtime, host, tokens, path, clock } = harness(t);
+  const root = runtime.worldView(host, "main");
+  const unseen = runtime.roundStatus(tokens.war, "main");
+  const prep = runtime.prepareRound(host, "main", ["war", "rail"]);
+  const outdated = runtime.deliveryDrafts(host, "main").find(entry => entry.seat_id === "war");
+  assert.equal(outdated.state, "draft");
+  assert.throws(() => runtime.approveDeliveries(host, [draftRef(outdated)]), { code: "ERR_STALE_DRAFT" });
+  assert.deepEqual(runtime.roundStatus(tokens.war, "main"), unseen);
+  assert.deepEqual(runtime.atlasTimeline(tokens.war, "main").nodes, []);
+  assert.throws(() => runtime.ledgerView(tokens.war, "main"), { code: "ERR_SCOPE" });
+
+  const change = { kind: "inventory", actor_id: "marshal", good_id: "fuel",
+    before: 8.98, after: 9, source: "开局实物记录", reason: "录入差额" };
+  assert.throws(() => runtime.previewPreparationAmendment(host, prep.round_id, { ...change, before: 8 }), { code: "ERR_INVALID_INPUT" });
+  const reviewed = runtime.previewPreparationAmendment(host, prep.round_id, change);
+  assert.equal(runtime.worldView(host, "main").node_hash, root.node_hash);
+  const adjusted = runtime.commitPreparationAmendment(host, prep.round_id, change, reviewed.digest);
+  assert.notEqual(adjusted.base_node_hash, root.node_hash);
+  assert.equal(adjusted.sim_date, root.sim_date);
+  assert.equal(adjusted.turn, 1);
+  assert.equal(runtime.chronicle(host, adjusted.base_node_hash).amendment.after, 9);
+  assert.equal((await runtime.replay(host, "main")).at(-1).state_hash, reviewed.state_hash);
+  assert.equal(runtime.deliveryDrafts(host, "main").find(item => item.draft_id === outdated.draft_id).state, "stale");
+
+  const resumed = new CampaignRuntime(path, clock);
+  try {
+    resumed.lockRoundBase(host, prep.round_id);
+    const active = resumed.deliveryDrafts(host, "main").filter(item => item.state === "draft");
+    const war = active.find(item => item.seat_id === "war");
+    const rail = active.find(item => item.seat_id === "rail");
+    resumed.approveDeliveries(host, [draftRef(war), draftRef(rail)]);
+    const second = resumed.reviseDelivery(host, draftRef(war), "本席期初余额经核对");
+    assert.throws(() => resumed.deliver(host, [draftRef(war)]), { code: "ERR_STALE_DRAFT" });
+    assert.throws(() => resumed.deliver(host, [draftRef(second)]), { code: "ERR_STALE_DRAFT" });
+    assert.deepEqual(resumed.seatMessages(tokens.war), []);
+    resumed.approveDeliveries(host, [draftRef(second)]);
+    const barrier = new SharedArrayBuffer(8);
+    const send = { versions: [draftRef(second)] };
+    const [one, two] = await Promise.all([raceWrite(path, host, send, barrier), raceWrite(path, host, send, barrier)]);
+    assert.ok(one.messages?.length);
+    assert.deepEqual(two.messages, one.messages);
+    const [sent] = one.messages;
+    assert.deepEqual(resumed.deliver(host, [draftRef(second)]), [sent]);
+    assert.equal(resumed.seatMessages(tokens.war).length, 1);
+    assert.equal(resumed.getBriefing(tokens.war).views.accounts[0].value.inventory.fuel, 9);
+    assert.throws(() => resumed.openIntake(host, prep.round_id, cutoff), { code: "ERR_UNDELIVERED" });
+    assert.equal(resumed.roundStatus(tokens.war, "main").round, null);
+    assert.equal(resumed.seatMessage(tokens.war, sent.message_id, true).read_at, clock().toISOString());
+    assert.throws(() => resumed.seatMessage(tokens.rail, sent.message_id), { code: "ERR_SCOPE" });
+
+    const adjustedScope = ["accounts"];
+    resumed.restrictSeatViews(host, "rail", adjustedScope);
+    assert.throws(() => resumed.deliver(host, [draftRef(rail)]), { code: "ERR_STALE_DRAFT" });
+    const replacement = resumed.regenerateRoundDrafts(host, prep.round_id)
+      .find(item => item.seat_id === "rail" && item.state === "draft");
+    resumed.approveDeliveries(host, [draftRef(replacement)]);
+    resumed.deliver(host, [draftRef(replacement)]);
+    const intake = resumed.openIntake(host, prep.round_id, cutoff);
+    assert.throws(() => resumed.submit(tokens.export, order(intake, "export")), { code: "ERR_STALE_ROUND" });
+    abstain(resumed, tokens, intake, ["war", "rail"]);
+    assert.equal(resumed.freeze(host, "main").length, 2);
+  } finally { resumed.close(); }
+});
+
+test("发布、撤回与交接不自动披露，原收件箱保留并可核对更正", async t => {
+  const { runtime, host, tokens } = harness(t);
+  const input = simpleRound(runtime, host, "main", cutoff, tokens);
+  const viewBefore = runtime.roundStatus(tokens.war, "main");
+  const preview = await runtime.previewTurn(host, bundle(input, "separate-disclosure"));
+  const result = runtime.commitTurn(host, "main", preview.bundle_digest);
+  assert.deepEqual(runtime.roundStatus(tokens.war, "main"), viewBefore);
+  assert.throws(() => runtime.readReceipt(tokens.war, result.node_hash), { code: "ERR_SCOPE" });
+  assert.throws(() => runtime.atlasView(tokens.war, "main", result.node_hash), { code: "ERR_SCOPE" });
+  publishFixtureDrafts(runtime, host, "main", item => item.kind === "receipt" && item.seat_id === "war");
+  const [fact] = runtime.seatMessages(tokens.war).filter(item => item.kind === "receipt");
+  assert.equal(runtime.readReceipt(tokens.war, result.node_hash).node_hash, fact.base_node_hash);
+  assert.throws(() => runtime.readReceipt(tokens.rail, result.node_hash), { code: "ERR_SCOPE" });
+
+  runtime.undoTurn(host, "main");
+  assert.throws(() => runtime.submit(tokens.war, order(input.anchor, "war")), { code: "ERR_STALE_ROUND" });
+  assert.equal(runtime.roundStatus(tokens.war, "main").node_hash, result.node_hash);
+  assert.ok(runtime.deliveryDrafts(host, "main").some(item => item.payload.correction_of === fact.message_id));
+  assert.equal(runtime.seatMessages(tokens.war).some(item => item.kind === "correction"), false);
+  publishFixtureDrafts(runtime, host, "main", item => item.kind === "correction" && item.seat_id === "war");
+  assert.equal(runtime.seatMessages(tokens.war).find(item => item.kind === "correction").payload.correction_of, fact.message_id);
+  assert.equal(runtime.readReceipt(tokens.war, result.node_hash).node_hash, result.node_hash);
+
+  const fresh = runtime.prepareRound(host, "main", ["war"]);
+  assert.notEqual(fresh.round_id, input.anchor.round_id);
+  runtime.lockRoundBase(host, fresh.round_id);
+  publishFixtureDrafts(runtime, host, "main", item => item.kind === "briefing" && item.round_id === fresh.round_id);
+  runtime.cancelRoundPlan(host, fresh.round_id);
+  assert.equal(runtime.roundStatus(tokens.war, "main").round, null);
+  assert.ok(runtime.deliveryDrafts(host, "main").filter(item => item.kind === "correction").length > 1);
 });

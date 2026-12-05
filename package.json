@@ -13,7 +13,7 @@
     "scenario:three-nations:review": "tsc -b && node scenarios/three-nations/review.mjs",
     "scenario:europe:pilot": "tsc -b && node scenarios/europe-pilot/run.mjs",
     "scenario:benelux": "tsc -b && node scenarios/benelux-1936/serve.mjs",
-    "seats:decide": "tsc -b && node packages/runtime/dist/decision-agent-cli.js",
+    "seats:decide": "tsc -b && node packages/decision-agent/dist/cli.js",
     "gm:mcp": "tsc -b && node packages/runtime/dist/gm-mcp-cli.js",
     "map:import": "node packages/map-importer/dist/cli.js",
     "map:terrain": "node packages/map-importer/tools/terrain.mjs",

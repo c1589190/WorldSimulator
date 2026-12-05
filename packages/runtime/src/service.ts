@@ -1,17 +1,18 @@
 import {
-  canonicalizeJson, CommandGate, CommandRejection, ConservationError, copyWorld, simulateTurn, strategicCapacity,
-  type CanonicalWorldSnapshot, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type TurnOptions, type TurnPreview, type WorldCommand,
+  applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, copyWorld, simulateTurn, strategicCapacity,
+  type CanonicalWorldSnapshot, type InventoryAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type TurnOptions, type TurnPreview, type WorldCommand,
 } from "@worldsim/core";
 import type {
   AdjudicationInput, AtlasDecisionItem, AtlasSeat, AtlasTimeline, AtlasView, BriefingPacket, CampaignSettings, DecisionSubmission, FrozenSubmission, OperatorType, QueryView,
   FormalOffer, NarrativeReport, RoundAnchor, RoundStatus, ScenarioEvent, SeatArchive, SeatOperatorBinding, SeatReceipt, TimelineNode, TimelineSummary,
-  TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
+  DeliveryDraft, RoundPreparation, SeatMessage, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
 } from "./contracts.js";
 import { validateBundle } from "./adjudication.js";
 import { createMapProjection } from "./map-projection.js";
 import { capacityCatalog, capacitySnapshot } from "./ledger-projection.js";
 import { createBriefing, ErrorProjector, projectFacts, RuntimeError } from "./visibility.js";
 import { CampaignStore, digest, newToken, tokenHash, type Row } from "./store.js";
+import { Communications, audience as bindingAudience, type Audience, type DraftVersion } from "./communications.js";
 import { transportActivity } from "./transport-activity.js";
 
 const views: readonly QueryView[] = ["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"];
@@ -135,7 +136,8 @@ function validateSettings(settings: CampaignSettings, world: CanonicalWorldSnaps
 }
 
 function anchor(row: Row): RoundAnchor {
-  return { branch: String(row.branch), base_node_hash: String(row.base_hash), turn: Number(row.turn) };
+  return { branch: String(row.branch), base_node_hash: String(row.base_hash), turn: Number(row.turn),
+    ...(row.round_id === undefined ? {} : { round_id: String(row.round_id) }) };
 }
 
 function validateDecision(decision: DecisionSubmission): void {
@@ -149,16 +151,19 @@ function validateDecision(decision: DecisionSubmission): void {
     (decision.submission_status === "abstained") !== (decision.items.length === 0) ||
     (decision.rationale !== undefined && (typeof decision.rationale !== "string" || decision.rationale.length > 8000)) ||
     Object.keys(decision).some(key => !["seat_id", "submission_id", "branch", "turn", "base_node_hash",
-      "submission_status", "items", "rationale", "model_source"].includes(key))) throw new RuntimeError("ERR_INVALID_INPUT");
+      "submission_status", "items", "rationale", "model_source", "round_id"].includes(key))) throw new RuntimeError("ERR_INVALID_INPUT");
   const model = decision.model_source;
   if (model !== undefined) {
     if (!model || typeof model !== "object" ||
-      Object.keys(model).some(key => !["requested_model", "reported_model", "request_id"].includes(key))) {
+      Object.keys(model).some(key => !["requested_model", "reported_model", "request_id", "message_ids", "memory_version", "prompt_version"].includes(key))) {
       throw new RuntimeError("ERR_INVALID_INPUT");
     }
     requireId(model.requested_model);
     if (model.reported_model !== undefined) requireId(model.reported_model);
     if (model.request_id !== undefined) requireId(model.request_id);
+    if (model.message_ids !== undefined) uniqueIds(model.message_ids);
+    if (model.memory_version !== undefined) requireId(model.memory_version);
+    if (model.prompt_version !== undefined) requireId(model.prompt_version);
   }
   uniqueIds(decision.items.map(item => item?.item_id));
   for (const item of decision.items) {
@@ -184,11 +189,13 @@ function validateDecision(decision: DecisionSubmission): void {
 export class CampaignRuntime {
   readonly #store: CampaignStore;
   readonly #clock: () => Date;
+  readonly #communication: Communications;
 
   constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements) {
     validateMeasurements(legacyMeasurements);
     this.#store = new CampaignStore(path);
     this.#clock = clock;
+    this.#communication = new Communications(this.#store, () => this.#now());
   }
 
   close(): void { this.#store.close(); }
@@ -265,7 +272,7 @@ export class CampaignRuntime {
   credentialRole(token: string): "host" | "spectator" | "seat" {
     const root = this.#store.row("SELECT role FROM credentials WHERE token_hash=?", tokenHash(token));
     if (root?.role === "host" || root?.role === "spectator") return root.role;
-    this.#binding(token);
+    if (!this.#store.row("SELECT token_hash FROM participant_inbox_credentials WHERE token_hash=?", tokenHash(token))) this.#binding(token);
     return "seat";
   }
 
@@ -274,16 +281,20 @@ export class CampaignRuntime {
       const role = this.credentialRole(token);
       const binding = role === "seat" ? this.#binding(token) : undefined;
       if (binding && binding.branch !== branch) throw new RuntimeError("ERR_SCOPE");
-      const head = this.#store.row(`SELECT n.node_hash,n.world_tick,n.sim_date FROM timeline_nodes n
-        JOIN branches b ON b.head_hash=n.node_hash WHERE b.branch=?`, branch);
-      if (!head) throw new RuntimeError("ERR_SCOPE");
-      const round = this.#store.currentRound(branch);
-      const base = { branch, node_hash: String(head.node_hash), sim_date: String(head.sim_date), tick: Number(head.world_tick) };
-      if (!round) return { ...base, round: null };
+      const packet = binding ? this.#latestBriefing(binding, branch) : undefined;
+      const head = binding ? (packet ? this.#store.lookupNode(packet.base_node_hash) : undefined) : this.#mustHead(branch);
+      const cursor = binding ? this.#communication.inbox(bindingAudience(binding)).at(-1)?.sequence ?? 0 : undefined;
+      const base = { branch, audience: role, node_hash: head?.node_hash ?? "", sim_date: head?.sim_date ?? "",
+        tick: head?.snapshot.tick ?? 0, ...(cursor === undefined ? {} : { inbox_sequence: cursor, map_available: Boolean(packet?.map) }) };
+      const round = binding ? (packet?.round_id ? this.#store.row("SELECT * FROM rounds WHERE round_id=?", packet.round_id) : undefined)
+        : this.#store.currentRound(branch);
+      if (!round || (binding && !this.#notice(binding, String(round.round_id)))) return { ...base, round: null };
       const roundId = String(round.round_id);
       const sent = new Map(this.#store.rows("SELECT seat,decision_json FROM submissions WHERE round_id=?", roundId)
         .map(row => [String(row.seat), json<DecisionSubmission>(row, "decision_json").submission_status]));
-      const states = this.#store.settings().seats.filter(seat => seat.tier === 2 && (!binding || seat.seat_id === binding.seat))
+      const planned = this.#store.row("SELECT seats_json FROM round_preparations WHERE round_id=?", roundId);
+      const selected = planned ? json<Id[]>(planned, "seats_json") : [];
+      const states = this.#store.settings().seats.filter(seat => selected.includes(seat.seat_id) && (!binding || seat.seat_id === binding.seat))
         .map(seat => ({ seat_id: seat.seat_id, status: sent.get(seat.seat_id) ?? "pending" as const }));
       return { ...base, round: { ...anchor(round), deadline: String(round.deadline), frozen: round.frozen_at !== null, states } };
     });
@@ -300,7 +311,45 @@ export class CampaignRuntime {
       if (!this.#store.settings().seats.some(config => config.seat_id === seat && config.tier === 2)) {
         throw new RuntimeError("ERR_SCOPE");
       }
-      return this.#rotateSeat(branch, seat, operator, operatorType, this.#now());
+      const old = this.#communication.binding(branch, seat);
+      const result = this.#rotateSeat(branch, seat, operator, operatorType, this.#now());
+      const target = bindingAudience(this.#communication.binding(branch, seat)!);
+      this.#communication.invalidate("branch=? AND seat=? AND kind!='correction'", branch, seat);
+      if ((!old && branch !== "main") || (old && bindingAudience(old).participant !== target.participant)) {
+        const kind = old ? "handover" : "invitation";
+        const base = this.#mustHead(branch);
+        const inherited = old ? this.#communication.known(bindingAudience(old)).filter(({ message, scope }) =>
+          scope === this.#communication.scope(seat) && (message.kind === "briefing" || message.kind === "receipt") &&
+          this.#store.hasAncestor(base.node_hash, message.base_node_hash) &&
+          !this.#store.row("SELECT 1 AS present FROM withdrawals WHERE branch=? AND node_hash=?", branch, message.base_node_hash))
+          .map(({ message }) => ({ message_id: message.message_id, payload: message.payload })) :
+          this.#invitationHistory(branch, seat, operator, operatorType, base);
+        const previous = old ? this.#store.rows(`SELECT s.decision_json FROM submissions s
+          JOIN submission_participants p ON p.round_id=s.round_id AND p.seat=s.seat
+          JOIN rounds r ON r.round_id=s.round_id
+          WHERE r.branch=? AND p.participant=? AND r.base_hash=? ORDER BY r.turn DESC LIMIT 1`,
+        branch, bindingAudience(old).participant, base.node_hash).map(item => json<DecisionSubmission>(item, "decision_json")) : [];
+        this.#communication.add({ ...target, kind, base: base.node_hash,
+          payload: { ...(inherited.length ? { inherited } : {}), ...(previous.length ? { previous_decisions: previous } : {}) } });
+      }
+      const plan = this.#plan(branch);
+      if (plan?.state === "preparing" || plan?.state === "locked") this.#createRoundDrafts(this.#preparation(plan));
+      return result;
+    });
+  }
+
+  #invitationHistory(branch: Id, seat: Id, operator: Id, type: OperatorType, base: TimelineNode) {
+    const sourceBranches = this.#store.rows("SELECT DISTINCT branch FROM delivery_drafts WHERE seat=? AND branch!=?", seat, branch);
+    return sourceBranches.flatMap(({ branch: source }) => {
+      const from = String(source);
+      const participant = digest([from, seat, type, operator]);
+      const known = this.#communication.known({ branch: from, seat, participant });
+      const invalid = new Set(known.map(item => item.message.payload.correction_of));
+      return known.filter(({ message, scope }) => scope === this.#communication.scope(seat) &&
+        (message.kind === "briefing" || message.kind === "receipt") && message.payload.packet!.turn <= base.snapshot.tick &&
+        !invalid.has(message.message_id) && this.#store.hasAncestor(base.node_hash, message.base_node_hash) &&
+        !this.#store.row("SELECT 1 AS present FROM withdrawals WHERE branch=? AND node_hash=?", from, message.base_node_hash))
+        .map(({ message }) => ({ message_id: message.message_id, payload: message.payload }));
     });
   }
 
@@ -312,45 +361,296 @@ export class CampaignRuntime {
       ON CONFLICT(branch,seat) DO UPDATE SET operator_type=excluded.operator_type, operator_id=excluded.operator_id,
       token_hash=excluded.token_hash, session_epoch=excluded.session_epoch, bound_at=excluded.bound_at`,
       branch, seat, operatorType, operator, tokenHash(token), epoch, when);
+    const inboxToken = newToken();
+    const participant = bindingAudience(this.#communication.binding(branch, seat)!).participant;
+    this.#store.run("INSERT INTO participant_inbox_credentials VALUES(?,?,?,?)", tokenHash(inboxToken), branch, seat, participant);
     return {
-      branch, seat_id: seat, operator_type: operatorType, operator_id: operator,
+      branch, seat_id: seat, inbox_token: inboxToken, participant_id: participant, operator_type: operatorType, operator_id: operator,
       active_session_token: token, session_epoch: epoch, bound_at: when,
     };
   }
 
-  openRound(host: string, branch: Id, cutoff: string): RoundAnchor {
+  #plan(branch: Id): Row | undefined {
+    return this.#store.row(`SELECT * FROM round_preparations WHERE branch=?
+      AND state IN ('preparing','locked','accepting','frozen')`, branch);
+  }
+
+  #preparation(row: Row): RoundPreparation {
+    const base = this.#store.lookupNode(String(row.base_hash))!;
+    return { ...anchor({ ...row, turn: base.snapshot.tick + 1 }), round_id: String(row.round_id),
+      state: row.state as RoundPreparation["state"], seats: json(row, "seats_json"), sim_date: base.sim_date };
+  }
+
+  preparation(host: string, branch: Id): RoundPreparation | null {
+    this.#host(host);
+    const row = this.#plan(branch);
+    return row ? this.#preparation(row) : null;
+  }
+
+  #packet(base: TimelineNode, details: RoundAnchor, seatId: Id): BriefingPacket {
+    const settings = this.#store.settings();
+    const seat = settings.seats.find(item => item.seat_id === seatId)!;
+    const scope = settings.scopes.find(item => item.seat_id === seatId)!;
+    const depth = scope.intel_channels.reduce((max, channel) => Math.max(max, channel.delay_turns), 0);
+    const history = new Map<number, TimelineNode>();
+    for (const node of this.#store.ancestors(base.node_hash)) {
+      if (!history.has(node.snapshot.tick)) history.set(node.snapshot.tick, node);
+      if (base.snapshot.tick - node.snapshot.tick >= depth) break;
+    }
+    return createBriefing(details, "", [...history.values()], scope, seat);
+  }
+
+  #createRoundDrafts(plan: RoundPreparation): void {
+    const base = this.#store.lookupNode(plan.base_node_hash)!;
+    for (const seat of plan.seats) {
+      const binding = this.#communication.binding(plan.branch, seat);
+      if (!binding) continue;
+      const target = bindingAudience(binding);
+      const packet = this.#packet(base, { branch: plan.branch, turn: plan.turn,
+        round_id: plan.round_id, base_node_hash: base.node_hash }, seat);
+      const existing = this.#store.row(`SELECT 1 AS present FROM delivery_drafts WHERE round_id=? AND base_hash=?
+        AND seat=? AND participant=? AND scope_digest=? AND binding_epoch=? AND kind='briefing'
+        AND state IN ('draft','approved','delivered')`, plan.round_id, base.node_hash, seat, target.participant,
+      this.#communication.scope(seat), Number(binding.session_epoch));
+      if (!existing) {
+        this.#communication.add({ ...target, kind: "briefing", base: base.node_hash, round: plan.round_id, payload: { packet } });
+      }
+    }
+  }
+
+  prepareRound(host: string, branch: Id, seats?: readonly Id[], baseHash?: string): RoundPreparation {
     return this.#store.transaction(() => {
       this.#host(host);
       const base = this.#mustHead(branch);
-      const parsed = new Date(cutoff);
-      if (!Number.isFinite(parsed.valueOf()) || !/Z$/.test(cutoff)) throw new RuntimeError("ERR_INVALID_INPUT");
-      const deadline = parsed.toISOString();
-      const when = this.#now();
-      if (this.#store.currentRound(branch) || deadline <= when) throw new RuntimeError("ERR_WORKFLOW");
-      const epoch = Number(this.#store.row("SELECT epoch FROM branches WHERE branch=?", branch)!.epoch);
-      const result = { branch, turn: base.snapshot.tick + 1, base_node_hash: base.node_hash };
-      const roundId = digest([result, epoch]);
-      this.#store.run("INSERT INTO rounds VALUES(?, ?, ?, ?, ?, ?, NULL)", roundId, branch, base.node_hash, epoch, result.turn, deadline);
-      const settings = this.#store.settings();
-      const historicalDepth = settings.scopes.reduce((depth, scope) =>
-        scope.intel_channels.reduce((max, channel) => Math.max(max, channel.delay_turns), depth), 0);
-      const ancestors = this.#store.ancestors(base.node_hash, Math.min(historicalDepth, base.snapshot.tick) + 1);
-      for (const seat of settings.seats) {
-        if (seat.tier !== 2) continue;
-        const scope = settings.scopes.find(item => item.seat_id === seat.seat_id)!;
-        const packet = createBriefing(result, deadline, ancestors, scope, seat);
-        this.#store.run("INSERT INTO briefings VALUES(?, ?, ?, ?)", roundId, seat.seat_id, canonicalizeJson(packet), when);
-      }
+      if (baseHash !== undefined && baseHash !== base.node_hash) throw new RuntimeError("ERR_STALE_ROUND");
+      const active = this.#plan(branch);
+      if (active) throw new RuntimeError("ERR_WORKFLOW");
+      const configured = this.#store.settings().seats.filter(seat => seat.tier === 2).map(seat => seat.seat_id);
+      const selected = seats ?? configured;
+      uniqueIds(selected);
+      if (!selected.every(seat => configured.includes(seat))) throw new RuntimeError("ERR_SCOPE");
+      const id = digest(["preparation", branch, base.node_hash, newToken()]);
+      const epoch = this.#store.row("SELECT epoch FROM branches WHERE branch=?", branch)!.epoch;
+      this.#store.run("INSERT INTO round_preparations VALUES(?,?,?,?,'preparing',?,?)", id, branch, base.node_hash,
+        Number(epoch), canonicalizeJson(selected), this.#now());
+      const result = this.#preparation(this.#plan(branch)!);
+      this.#createRoundDrafts(result);
       return result;
     });
   }
 
+  lockRoundBase(host: string, roundId: Id): RoundPreparation {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const row = this.#store.row("SELECT * FROM round_preparations WHERE round_id=?", roundId);
+      if (!row || (row.state !== "preparing" && row.state !== "locked") ||
+        this.#mustHead(String(row.branch)).node_hash !== row.base_hash) throw new RuntimeError("ERR_STALE_ROUND");
+      this.#store.run("UPDATE round_preparations SET state='locked' WHERE round_id=?", roundId);
+      const result = this.#preparation({ ...row, state: "locked" });
+      this.#createRoundDrafts(result);
+      return result;
+    });
+  }
+
+  #voidPlan(row: Row): void {
+    const id = String(row.round_id);
+    this.#store.run("UPDATE round_preparations SET state='void' WHERE round_id=?", id);
+    this.#communication.invalidate("round_id=?", id);
+    for (const message of this.#communication.messages(String(row.branch))) {
+      if (message.round_id === id && message.kind === "briefing") this.#communication.correct(message);
+    }
+  }
+
+  cancelRoundPlan(host: string, roundId: Id): void {
+    this.#store.transaction(() => {
+      this.#host(host);
+      const row = this.#store.row("SELECT * FROM round_preparations WHERE round_id=?", roundId);
+      if (!row || row.state === "committed") throw new RuntimeError("ERR_STALE_ROUND");
+      if (row.state === "void") return;
+      this.#voidPlan(row);
+      this.#store.run("UPDATE branches SET epoch=epoch+1 WHERE branch=?", String(row.branch));
+    });
+  }
+
+  #amendment(roundId: string, change: InventoryAmendment) {
+    const plan = this.#store.row("SELECT * FROM round_preparations WHERE round_id=? AND state='preparing'", roundId);
+    if (!plan) throw new RuntimeError("ERR_STALE_ROUND");
+    const branch = String(plan.branch);
+    const base = this.#mustHead(branch);
+    if (base.node_hash !== plan.base_hash) throw new RuntimeError("ERR_STALE_ROUND");
+    let snapshot: CanonicalWorldSnapshot;
+    try { snapshot = applyOpeningAmendment(base.snapshot, change); }
+    catch (error) { throw new RuntimeError("ERR_INVALID_INPUT", error instanceof Error ? error.message : undefined); }
+    return { branch, base, snapshot, stateHash: digest(snapshot),
+      approval: digest(["inventory-amendment", roundId, base.node_hash, change, digest(snapshot)]) };
+  }
+
+  previewPreparationAmendment(host: string, roundId: Id, change: InventoryAmendment) {
+    this.#host(host);
+    const review = this.#amendment(roundId, change);
+    return { digest: review.approval, base_node_hash: review.base.node_hash, state_hash: review.stateHash,
+      turn: review.base.snapshot.tick, sim_date: review.base.sim_date, change };
+  }
+
+  commitPreparationAmendment(host: string, roundId: Id, change: InventoryAmendment, approval: string): RoundPreparation {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const prior = this.#store.row(`SELECT node_hash,branch FROM timeline_nodes WHERE bundle_digest=?
+        AND node_hash IN (SELECT node_hash FROM preparation_amendments)`, approval);
+      if (prior) {
+        const plan = this.#plan(String(prior.branch));
+        if (plan?.round_id === roundId && plan.base_hash === prior.node_hash) return this.#preparation(plan);
+        throw new RuntimeError("ERR_STALE_ROUND");
+      }
+      const review = this.#amendment(roundId, change);
+      if (approval !== review.approval) throw new RuntimeError("ERR_STALE_DRAFT");
+      const hash = digest([review.branch, review.base.node_hash, review.base.sim_date, review.stateHash, approval]);
+      this.#store.run(`INSERT INTO timeline_nodes(node_hash,branch,parent_hash,world_tick,sim_date,state_hash,snapshot_json,
+        bundle_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, hash, review.branch, review.base.node_hash, review.snapshot.tick,
+      review.base.sim_date, review.stateHash, canonicalizeJson(review.snapshot), approval, this.#now());
+      this.#store.run("INSERT INTO preparation_amendments VALUES(?,?)", hash, canonicalizeJson(change));
+      this.#store.run("UPDATE branches SET head_hash=? WHERE branch=?", hash, review.branch);
+      this.#store.run("UPDATE round_preparations SET base_hash=? WHERE round_id=?", hash, roundId);
+      this.#communication.invalidate("round_id=?", roundId);
+      const plan = this.#preparation(this.#plan(review.branch)!);
+      this.#createRoundDrafts(plan);
+      return plan;
+    });
+  }
+
+  restrictSeatViews(host: string, seat: Id, allowed: readonly QueryView[]): void {
+    this.#store.transaction(() => {
+      this.#host(host);
+      uniqueIds(allowed);
+      const settings = this.#store.settings();
+      const old = settings.scopes.find(scope => scope.seat_id === seat);
+      if (!old || !allowed.every(view => old.allowed_query_views.includes(view))) throw new RuntimeError("ERR_SCOPE");
+      const scopes = settings.scopes.map(scope => scope.seat_id === seat ? { ...scope, allowed_query_views: allowed } : scope);
+      this.#store.run("UPDATE campaign SET config_json=? WHERE singleton=1", canonicalizeJson({ ...settings, scopes }));
+      this.#communication.invalidate("seat=? AND kind!='correction'", seat);
+    });
+  }
+
+  deliveryDrafts(host: string, branch: Id): DeliveryDraft[] {
+    this.#host(host);
+    return this.#communication.list(branch);
+  }
+
+  deliveries(host: string, branch: Id): SeatMessage[] {
+    this.#host(host);
+    return this.#communication.messages(branch);
+  }
+
+  regenerateRoundDrafts(host: string, roundId: Id): DeliveryDraft[] {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const row = this.#store.row("SELECT * FROM round_preparations WHERE round_id=?", roundId);
+      if (!row || (row.state !== "preparing" && row.state !== "locked")) throw new RuntimeError("ERR_STALE_ROUND");
+      this.#communication.invalidate("round_id=? AND kind='briefing'", roundId);
+      const plan = this.#preparation(row);
+      this.#createRoundDrafts(plan);
+      return this.#communication.list(plan.branch).filter(draft => draft.round_id === roundId);
+    });
+  }
+
+  reviseDelivery(host: string, version: DraftVersion, note: string): DeliveryDraft {
+    return this.#store.transaction(() => { this.#host(host); return this.#communication.revise(version, note); });
+  }
+
+  cancelDelivery(host: string, version: DraftVersion): DeliveryDraft {
+    return this.#store.transaction(() => { this.#host(host); return this.#communication.cancel(version); });
+  }
+
+  approveDeliveries(host: string, versions: readonly DraftVersion[]): DeliveryDraft[] {
+    return this.#store.transaction(() => { this.#host(host); return versions.map(ref => this.#communication.approve(ref)); });
+  }
+
+  deliver(host: string, versions: readonly DraftVersion[]): SeatMessage[] {
+    return this.#store.transaction(() => { this.#host(host); return versions.map(ref => this.#communication.deliver(ref)); });
+  }
+
+  #inboxAudience(token: string): Audience {
+    const archived = this.#store.row("SELECT * FROM participant_inbox_credentials WHERE token_hash=?", tokenHash(token));
+    return bindingAudience(archived ?? this.#binding(token));
+  }
+
+  seatContext(token: string) {
+    return this.#withSeat(token, binding => {
+      const { branch, seat, participant } = bindingAudience(binding);
+      const credential = this.#store.row("SELECT token_hash FROM credentials WHERE role='host' ORDER BY token_hash LIMIT 1");
+      return { branch, seat_id: seat, participant_id: participant, operator_type: binding.operator_type,
+        campaign_id: digest(["campaign", credential?.token_hash]) };
+    });
+  }
+
+  seatMessages(token: string, after = 0): SeatMessage[] {
+    return this.#store.transaction(() => this.#communication.inbox(this.#inboxAudience(token), after));
+  }
+
+  seatMessage(token: string, id: Id, read = false): SeatMessage {
+    return this.#store.transaction(() => this.#communication.get(this.#inboxAudience(token), id, read));
+  }
+
+  openRound(host: string, _branch: Id, _cutoff: string): RoundAnchor {
+    this.#host(host);
+    throw new RuntimeError("ERR_REVIEW_REQUIRED");
+  }
+
+  #notice(binding: Row, roundId: string): SeatMessage | undefined {
+    const target = bindingAudience(binding);
+    const scope = this.#communication.scope(target.seat);
+    const matches = this.#communication.known(target);
+    const requiresInvitation = this.#store.row(`SELECT 1 AS present FROM delivery_drafts
+      WHERE branch=? AND seat=? AND participant=? AND kind IN ('invitation','handover')`, target.branch, target.seat, target.participant);
+    if (requiresInvitation && !matches.some(item => item.scope === scope &&
+      (item.message.kind === "invitation" || item.message.kind === "handover"))) return undefined;
+    const delivered = matches.find(item => item.scope === scope && item.message.kind === "briefing" &&
+      item.message.round_id === roundId)?.message;
+    if (!delivered) return undefined;
+    const version = this.#store.row("SELECT binding_epoch FROM delivery_drafts WHERE draft_id=? AND version=?",
+      delivered.draft_id, delivered.version);
+    return version?.binding_epoch === binding.session_epoch ? delivered : undefined;
+  }
+
+  openIntake(host: string, roundId: Id, cutoff: string): RoundAnchor {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const row = this.#store.row("SELECT * FROM round_preparations WHERE round_id=?", roundId);
+      if (!row || (row.state !== "locked" && row.state !== "accepting") ||
+        this.#mustHead(String(row.branch)).node_hash !== row.base_hash) throw new RuntimeError("ERR_STALE_ROUND");
+      const plan = this.#preparation(row);
+      const parsed = new Date(cutoff);
+      if (!Number.isFinite(parsed.valueOf()) || !/Z$/.test(cutoff)) throw new RuntimeError("ERR_INVALID_INPUT");
+      const deadline = parsed.toISOString();
+      if (row.state === "accepting") {
+        if (this.#store.currentRound(plan.branch)?.deadline !== deadline) throw new RuntimeError("ERR_WORKFLOW");
+        return anchor({ ...row, turn: plan.turn });
+      }
+      if (deadline <= this.#now()) throw new RuntimeError("ERR_WORKFLOW");
+      const missing: Id[] = [];
+      const notices: SeatMessage[] = [];
+      for (const seat of plan.seats) {
+        const binding = this.#communication.binding(plan.branch, seat);
+        const message = binding ? this.#notice(binding, roundId) : undefined;
+        if (message) notices.push(message);
+        else missing.push(seat);
+      }
+      if (missing.length) throw new RuntimeError("ERR_UNDELIVERED", missing.join("、"));
+      this.#store.run("INSERT INTO rounds VALUES(?,?,?,?,?,?,NULL)", roundId, plan.branch, plan.base_node_hash,
+        Number(row.epoch), plan.turn, deadline);
+      for (const notice of notices) {
+        this.#store.run("INSERT INTO briefings VALUES(?,?,?,?)", roundId, notice.seat_id,
+          canonicalizeJson(notice.payload.packet), notice.sent_at);
+      }
+      this.#store.run("UPDATE round_preparations SET state='accepting' WHERE round_id=?", roundId);
+      return anchor({ ...row, turn: plan.turn });
+    });
+  }
+
   #readBriefing(binding: Row): BriefingPacket {
-    const round = this.#store.currentRound(String(binding.branch));
-    if (!round) throw new RuntimeError("ERR_STALE_ROUND");
-    const record = this.#store.row("SELECT packet_json FROM briefings WHERE round_id=? AND seat=?", String(round.round_id), String(binding.seat));
-    if (!record) throw new RuntimeError("ERR_SCOPE");
-    return json(record, "packet_json");
+    const packet = this.#latestBriefing(binding, String(binding.branch));
+    if (!packet) throw new RuntimeError("ERR_SCOPE");
+    return packet;
   }
 
   getBriefing(token: string): BriefingPacket {
@@ -362,8 +662,10 @@ export class CampaignRuntime {
       requireId(requestId);
       const sender = String(binding.seat);
       const roundId = String(this.#receiving(String(binding.branch)).round_id);
+      if (!this.#notice(binding, roundId)) throw new RuntimeError("ERR_SCOPE");
       const offerId = digest([roundId, sender, requestId]);
-      if (sender === recipient || !this.#store.settings().seats.some(seat => seat.tier === 2 && seat.seat_id === recipient)) {
+      const other = this.#communication.binding(String(binding.branch), recipient);
+      if (sender === recipient || !other || !this.#notice(other, roundId)) {
         throw new RuntimeError("ERR_SCOPE");
       }
       if (typeof proposal !== "string" || !proposal.trim() || proposal.length > 8000) throw new RuntimeError("ERR_INVALID_INPUT");
@@ -381,6 +683,7 @@ export class CampaignRuntime {
     return this.#withSeat(token, binding => {
       if (response !== "accepted" && response !== "rejected") throw new RuntimeError("ERR_INVALID_INPUT");
       const roundId = String(this.#receiving(String(binding.branch)).round_id);
+      if (!this.#notice(binding, roundId)) throw new RuntimeError("ERR_SCOPE");
       const offer = this.#store.row("SELECT * FROM formal_responses WHERE round_id=? AND offer_id=? AND recipient=?",
         roundId, offerId, String(binding.seat));
       if (!offer) throw new RuntimeError("ERR_SCOPE");
@@ -392,9 +695,13 @@ export class CampaignRuntime {
   }
 
   getOffers(token: string): readonly FormalOffer[] {
-    return this.#withSeat(token, binding => this.#store.rows(
-      "SELECT * FROM formal_responses WHERE round_id=? AND (sender=? OR recipient=?) ORDER BY offer_id",
-      String(this.#round(String(binding.branch)).round_id), String(binding.seat), String(binding.seat)).map(formalOffer));
+    return this.#withSeat(token, binding => {
+      const roundId = String(this.#round(String(binding.branch)).round_id);
+      if (!this.#notice(binding, roundId)) throw new RuntimeError("ERR_SCOPE");
+      return this.#store.rows(
+        "SELECT * FROM formal_responses WHERE round_id=? AND (sender=? OR recipient=?) ORDER BY offer_id",
+        roundId, String(binding.seat), String(binding.seat)).map(formalOffer);
+    });
   }
 
   registerScenarioEvent(host: string, branch: Id, eventId: Id, event: ScenarioEvent): void {
@@ -452,14 +759,17 @@ export class CampaignRuntime {
   }
 
   #latestBriefing(binding: Row, branch: Id): BriefingPacket | undefined {
-    if (this.#store.currentRound(branch)) return this.#readBriefing(binding);
-    const row = this.#store.archivedBriefings(this.#mustHead(branch).node_hash, String(binding.seat), 1)[0];
-    return row ? json(row, "packet_json") : undefined;
+    return this.#visibleBriefings(binding, branch)[0];
   }
 
-  #visibleBriefings(binding: Row, branch: Id, head: TimelineNode): BriefingPacket[] {
-    const saved = this.#store.archivedBriefings(head.node_hash, String(binding.seat)).map(row => json<BriefingPacket>(row, "packet_json"));
-    return this.#store.currentRound(branch) ? [this.#readBriefing(binding), ...saved] : saved;
+  #visibleBriefings(binding: Row, _branch: Id): BriefingPacket[] {
+    const target = bindingAudience(binding);
+    const currentScope = this.#communication.scope(target.seat);
+    const known = this.#communication.known(target);
+    const corrected = new Set(known.map(item => item.message.payload.correction_of));
+    return known.filter(({ message, scope }) => scope === currentScope && !corrected.has(message.message_id))
+      .flatMap(({ message }) => message.payload.packet ? [message.payload.packet] : [])
+      .sort((left, right) => right.turn - left.turn);
   }
 
   #branchBinding(token: string, branch: Id): Row {
@@ -473,12 +783,13 @@ export class CampaignRuntime {
       const role = this.credentialRole(token);
       const binding = role === "seat" ? this.#branchBinding(token, branch) : undefined;
       const head = this.#mustHead(branch);
-      const visible = binding ? new Set(this.#visibleBriefings(binding, branch, head).filter(packet => packet.map)
-        .map(packet => packet.base_node_hash)) : undefined;
-      const nodes = this.#store.lineage(head.node_hash).filter(node => !visible || visible.has(node.node_hash));
+      const packets = binding ? this.#visibleBriefings(binding, branch).filter(packet => packet.map).reverse() : undefined;
+      const nodes = packets ? [...new Map(packets.map(packet => [packet.base_node_hash, {
+        node_hash: packet.base_node_hash, branch, sim_date: packet.sim_date, tick: packet.map!.as_of_turn,
+      }])).values()] : this.#store.lineage(head.node_hash);
       const branches = binding ? [branch] : this.#store.rows("SELECT branch FROM branches ORDER BY branch='main' DESC,branch")
         .map(row => String(row.branch));
-      return { branch, branches, head_node_hash: nodes.at(-1)?.node_hash ?? head.node_hash, nodes };
+      return { branch, branches, head_node_hash: nodes.at(-1)?.node_hash ?? "", nodes };
     });
   }
 
@@ -487,7 +798,7 @@ export class CampaignRuntime {
     if (role !== "seat") return { node: nodeHash === undefined ? this.#mustHead(branch) : this.#readAncestor(branch, nodeHash), role };
     const binding = this.#branchBinding(token, branch);
     const packet = nodeHash === undefined ? this.#latestBriefing(binding, branch) :
-      this.#visibleBriefings(binding, branch, this.#mustHead(branch)).find(item => item.base_node_hash === nodeHash);
+      this.#visibleBriefings(binding, branch).find(item => item.base_node_hash === nodeHash);
     const scope = this.#store.settings().scopes.find(item => item.seat_id === binding.seat);
     const node = packet && this.#store.lookupNode(packet.base_node_hash);
     if (!node || !scope || !packet) throw new RuntimeError("ERR_SCOPE");
@@ -501,10 +812,15 @@ export class CampaignRuntime {
       if (!projection) throw new RuntimeError("ERR_SCOPE");
       const tick = node.snapshot.tick;
       const selected = { node_hash: node.node_hash, branch: node.branch, sim_date: node.sim_date, tick };
-      const current = this.#store.currentRound(branch);
-      const activeRound = role !== "spectator" && current?.base_hash === node.node_hash ? current : undefined;
+      const binding = role === "seat" ? this.#branchBinding(token, branch) : undefined;
+      const current = binding ? (packet?.round_id ?
+        this.#store.row("SELECT * FROM rounds WHERE round_id=?", packet.round_id) : undefined) : this.#store.currentRound(branch);
+      const notices = binding ? this.#communication.inbox(bindingAudience(binding)) : undefined;
+      const wasAnnounced = !binding || (current && this.#notice(binding, String(current.round_id)));
+      const activeRound = role !== "spectator" && wasAnnounced && current?.base_hash === node.node_hash ? current : undefined;
       const archived = this.#store.row("SELECT bundle_json,replay_input_json FROM timeline_nodes WHERE node_hash=?", node.node_hash);
-      const archive = archived?.bundle_json ? json<ArchivedDecisions>(archived, "bundle_json") : undefined;
+      const canReadResult = !notices || notices.some(message => message.kind === "receipt" && message.base_node_hash === node.node_hash);
+      const archive = canReadResult && archived?.bundle_json ? json<ArchivedDecisions>(archived, "bundle_json") : undefined;
       const decisions = archive?.submissions.map(item => item.decision) ?? [];
       const visibleSeats = this.#store.settings().seats.filter(seat => seat.tier === 2 && (role !== "seat" || seat.seat_id === packet?.seat_id));
       const archivedSeats = archived?.replay_input_json ? json<TurnOptions>(archived, "replay_input_json").authority?.seats : undefined;
@@ -526,7 +842,7 @@ export class CampaignRuntime {
         }))].sort();
         const operator = role !== "spectator" && archivedSeats && Object.hasOwn(archivedSeats, seat.seat_id)
           ? archivedSeats[seat.seat_id]?.operator_id : undefined;
-        const receipt = role !== "spectator" ? this.#store.row(
+        const receipt = canReadResult && role !== "spectator" ? this.#store.row(
           "SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?", node.node_hash, seatAudience(seat.seat_id)) : undefined;
         const seatFacts = receipt ? json<SeatReceipt>(receipt, "receipt_json").facts : undefined;
         return { seat_id: seat.seat_id, countries, status: decision?.submission_status ?? "inactive",
@@ -603,10 +919,22 @@ export class CampaignRuntime {
       if (role === "seat") {
         const binding = this.#binding(token);
         if (binding.branch !== branch || binding.seat !== seat) throw new RuntimeError("ERR_SCOPE");
+        const messages = this.#communication.inbox(bindingAudience(binding));
+        const briefings = new Map(messages.filter(message => message.kind === "briefing")
+          .map(message => [message.round_id, message]));
+        const rounds = messages.filter(message => message.kind === "receipt").flatMap(message => {
+          const briefing = briefings.get(message.round_id);
+          return briefing?.payload.packet && message.payload.receipt ? [{ briefing: briefing.payload.packet,
+            delivery: { status: "delivered" as const, sent_at: briefing.sent_at, read_at: briefing.read_at, message_id: briefing.message_id },
+            receipt: message.payload.receipt,
+            narratives: messages.flatMap(item => item.payload.narrative?.node_hash === message.base_node_hash ? [item.payload.narrative] : []) }] : [];
+        });
+        return { branch, seat_id: seat, head_node_hash: this.#latestBriefing(binding, branch)?.base_node_hash ?? "", rounds };
       } else if (role !== "host") throw new RuntimeError("ERR_SCOPE");
       if (!this.#store.settings().seats.some(item => item.seat_id === seat && item.tier === 2)) throw new RuntimeError("ERR_SCOPE");
       const head = this.#mustHead(branch);
       const audience = seatAudience(seat);
+      const messages = this.#communication.messages(branch).filter(message => message.kind === "briefing" && message.seat_id === seat);
       const rounds = this.#store.archivedBriefings(head.node_hash, seat).reverse().flatMap(row => {
         const hash = String(row.node_hash);
         const fact = this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?", hash, audience);
@@ -615,9 +943,24 @@ export class CampaignRuntime {
           WHERE node_hash=? AND audience=? ORDER BY version`, hash, audience).map(report => ({
           node_hash: hash, version: Number(report.version), text_markdown: String(report.text_markdown), created_at: String(report.created_at),
         }));
-        return [{ briefing: json<BriefingPacket>(row, "packet_json"), receipt: json<SeatReceipt>(fact, "receipt_json"), narratives }];
+        const sent = messages.find(message => message.round_id === row.round_id);
+        const delivery = sent ? { status: "delivered" as const, sent_at: sent.sent_at, read_at: sent.read_at, message_id: sent.message_id } :
+          { status: "legacy_issued" as const, sent_at: String(row.issued_at), read_at: null };
+        return [{ briefing: json<BriefingPacket>(row, "packet_json"), delivery, receipt: json<SeatReceipt>(fact, "receipt_json"), narratives }];
       });
       return { branch, seat_id: seat, head_node_hash: head.node_hash, rounds };
+    });
+  }
+
+  ownSubmission(token: string, roundId: Id): { submission_id: Id; content_hash: string } | null {
+    return this.#store.transaction(() => {
+      const target = this.#inboxAudience(token);
+      const row = this.#store.row(`SELECT s.submission_id,s.content_hash FROM submissions s
+        JOIN submission_participants p ON p.round_id=s.round_id AND p.seat=s.seat
+        JOIN rounds r ON r.round_id=s.round_id
+        WHERE s.round_id=? AND s.seat=? AND p.participant=? AND r.branch=?`,
+      roundId, target.seat, target.participant, target.branch);
+      return row ? { submission_id: String(row.submission_id), content_hash: String(row.content_hash) } : null;
     });
   }
 
@@ -625,22 +968,28 @@ export class CampaignRuntime {
     return this.#withSeat(token, binding => {
       validateDecision(decision);
       if (binding.seat !== decision.seat_id || binding.branch !== decision.branch) throw new RuntimeError("ERR_SCOPE");
-      if (decision.model_source && binding.operator_type !== "ai_agent") throw new RuntimeError("ERR_SCOPE");
+      if (decision.model_source && binding.operator_type === "human") throw new RuntimeError("ERR_SCOPE");
       const round = this.#store.currentRound(decision.branch);
-      if (!round || round.base_hash !== decision.base_node_hash || round.turn !== decision.turn) {
+      if (!round || round.round_id !== decision.round_id || round.base_hash !== decision.base_node_hash || round.turn !== decision.turn ||
+        !this.#notice(binding, String(round.round_id))) {
         throw new RuntimeError("ERR_STALE_ROUND");
       }
+      if (decision.model_source?.message_ids?.some(id =>
+        !this.#communication.inbox(bindingAudience(binding)).some(message => message.message_id === id))) throw new RuntimeError("ERR_SCOPE");
       const now = this.#now();
-      if (round.frozen_at !== null || now >= String(round.deadline)) throw new RuntimeError("ERR_FROZEN");
       const roundId = String(round.round_id);
       const contentHash = digest(clone(decision));
       const prior = this.#store.row("SELECT content_hash FROM submissions WHERE round_id=? AND seat=?", roundId, decision.seat_id);
       if (prior) {
-        if (prior.content_hash === contentHash) return contentHash;
+        const author = this.#store.row("SELECT participant FROM submission_participants WHERE round_id=? AND seat=?",
+          roundId, decision.seat_id);
+        if (author?.participant === bindingAudience(binding).participant && prior.content_hash === contentHash) return contentHash;
         throw new RuntimeError("ERR_WORKFLOW");
       }
+      if (round.frozen_at !== null || now >= String(round.deadline)) throw new RuntimeError("ERR_FROZEN");
       this.#store.run("INSERT INTO submissions VALUES(?, ?, ?, ?, ?, NULL)", roundId, decision.seat_id,
         decision.submission_id, canonicalizeJson(decision), contentHash);
+      this.#store.run("INSERT INTO submission_participants VALUES(?,?,?)", roundId, decision.seat_id, bindingAudience(binding).participant);
       return contentHash;
     });
   }
@@ -653,7 +1002,8 @@ export class CampaignRuntime {
       const roundId = String(round.round_id);
       if (round.frozen_at !== null) return this.#frozen(round);
       const already = new Set(this.#store.rows("SELECT seat FROM submissions WHERE round_id=?", roundId).map(row => row.seat));
-      const absent = this.#store.settings().seats.filter(seat => seat.tier === 2 && !already.has(seat.seat_id));
+      const selected = json<Id[]>(this.#store.row("SELECT seats_json FROM round_preparations WHERE round_id=?", roundId)!, "seats_json");
+      const absent = this.#store.settings().seats.filter(seat => selected.includes(seat.seat_id) && !already.has(seat.seat_id));
       const now = this.#now();
       if (absent.length > 0 && now < String(round.deadline)) throw new RuntimeError("ERR_WORKFLOW");
       if (!closeDeferred && absent.some(seat => seat.offline_behavior === "defer")) throw new RuntimeError("ERR_WORKFLOW");
@@ -673,6 +1023,7 @@ export class CampaignRuntime {
       }
       this.#store.run("UPDATE submissions SET frozen_at=? WHERE round_id=? AND frozen_at IS NULL", now, roundId);
       this.#store.run("UPDATE rounds SET frozen_at=? WHERE round_id=? AND frozen_at IS NULL", now, roundId);
+      this.#store.run("UPDATE round_preparations SET state='frozen' WHERE round_id=?", roundId);
       return this.#frozen({ ...round, frozen_at: now });
     });
   }
@@ -750,7 +1101,7 @@ export class CampaignRuntime {
         const bundle = clone(request);
         requireId(bundle.branch);
         const round = this.#round(bundle.branch);
-        if (round.base_hash !== bundle.base_node_hash || round.turn !== bundle.turn) throw new RuntimeError("ERR_STALE_ROUND");
+        if (round.round_id !== bundle.round_id || round.base_hash !== bundle.base_node_hash || round.turn !== bundle.turn) throw new RuntimeError("ERR_STALE_ROUND");
         const roundId = String(round.round_id);
         const context = this.#commandContext(bundle.branch, roundId);
         validateBundle(bundle, this.#frozen(round), this.#briefings(roundId), this.#offers(roundId),
@@ -833,9 +1184,20 @@ export class CampaignRuntime {
           facts: projectFacts(preview.receipts, commandIds),
         };
         this.#store.run("INSERT INTO factual_receipts VALUES(?, ?, ?)", nodeHash, seatAudience(seat), canonicalizeJson(receipt));
+        const binding = this.#communication.binding(branch, seat);
+        const briefed = binding ? this.#notice(binding, roundId) : undefined;
+        const handover = binding && this.#communication.inbox(bindingAudience(binding)).some(message =>
+          message.kind === "handover" && message.base_node_hash === head.node_hash);
+        if (binding && (briefed || handover)) {
+          const node = this.#store.lookupNode(nodeHash)!;
+          this.#communication.add({ ...bindingAudience(binding), kind: "receipt", base: nodeHash, round: roundId,
+            payload: { receipt, decisions: decisionItems(submission.decision, { bundle, submissions }, preview.receipts, receipt.facts),
+              packet: this.#packet(node, { branch, base_node_hash: nodeHash, turn: node.snapshot.tick }, seat) } });
+        }
       }
       if (this.#store.run("UPDATE branches SET head_hash=? WHERE branch=? AND head_hash=? AND epoch=?",
         nodeHash, branch, head.node_hash, Number(round.epoch)) !== 1) throw new RuntimeError("ERR_STALE_ROUND");
+      this.#store.run("UPDATE round_preparations SET state='committed' WHERE round_id=?", roundId);
       return this.#store.lookupNode(nodeHash)!;
     });
   }
@@ -847,18 +1209,20 @@ export class CampaignRuntime {
 
   readReceipt(token: string, nodeHash: string): SeatReceipt {
     return this.#withSeat(token, binding => {
-      this.#readAncestor(String(binding.branch), nodeHash);
-      const row = this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?",
-        nodeHash, seatAudience(binding.seat));
-      if (!row) throw new RuntimeError("ERR_SCOPE");
-      return json(row, "receipt_json");
+      const item = this.#communication.inbox(bindingAudience(binding)).find(message =>
+        message.kind === "receipt" && message.base_node_hash === nodeHash);
+      const inherited = this.#communication.inbox(bindingAudience(binding))
+        .flatMap(message => message.payload.inherited ?? []).find(entry => entry.payload.receipt?.node_hash === nodeHash);
+      const receipt = item?.payload.receipt ?? inherited?.payload.receipt;
+      if (!receipt) throw new RuntimeError("ERR_SCOPE");
+      return receipt;
     });
   }
 
   history(token: string): readonly BriefingPacket[] {
-    return this.#withSeat(token, binding => this.#store
-      .archivedBriefings(this.#mustHead(String(binding.branch)).node_hash, String(binding.seat))
-      .map(row => json<BriefingPacket>(row, "packet_json")));
+    return this.#withSeat(token, binding => this.#communication.inbox(bindingAudience(binding))
+      .reverse().flatMap(message => message.kind === "briefing" ? [message.payload.packet!] :
+        message.payload.inherited?.flatMap(item => item.payload.packet?.round_id ? [item.payload.packet] : []) ?? []));
   }
 
   undoTurn(host: string, branch: Id): TimelineNode {
@@ -866,13 +1230,15 @@ export class CampaignRuntime {
       this.#host(host);
       const head = this.#mustHead(branch);
       if (head.parent_node_hash === null) throw new RuntimeError("ERR_WORKFLOW");
+      const plan = this.#plan(branch);
+      if (plan) this.#voidPlan(plan);
+      for (const message of this.#communication.messages(branch)) {
+        if (message.base_node_hash === head.node_hash && message.kind !== "correction") this.#communication.correct(message);
+      }
+      this.#communication.invalidate("branch=? AND base_hash=? AND kind!='correction'", branch, head.node_hash);
       this.#store.run("UPDATE branches SET head_hash=?, epoch=epoch+1 WHERE branch=?", head.parent_node_hash, branch);
       const epoch = Number(this.#store.row("SELECT epoch FROM branches WHERE branch=?", branch)!.epoch);
       this.#store.run("INSERT INTO withdrawals VALUES(?, ?, ?, ?)", branch, head.node_hash, epoch, this.#now());
-      for (const row of this.#store.rows("SELECT seat FROM seat_operator_bindings WHERE branch=?", branch)) {
-        this.#store.run(`UPDATE seat_operator_bindings SET session_epoch=session_epoch+1, token_hash=?, bound_at=?
-          WHERE branch=? AND seat=?`, tokenHash(newToken()), this.#now(), branch, String(row.seat));
-      }
       return this.#mustHead(branch);
     });
   }
@@ -904,13 +1270,22 @@ export class CampaignRuntime {
       this.#host(host);
       return this.#store.ancestors(this.#mustHead(branch).node_hash).reverse().map(node => ({
         node, archived: this.#store.row("SELECT replay_input_json,preview_json FROM timeline_nodes WHERE node_hash=?", node.node_hash)!,
+        amendment: this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", node.node_hash),
       }));
     });
     const opening = stages[0]!.node;
     let snapshot = opening.snapshot;
     if (digest(snapshot) !== opening.state_hash) throw new Error("期初快照摘要不一致");
     const result = [{ node_hash: opening.node_hash, state_hash: opening.state_hash }];
-    for (const { node, archived } of stages.slice(1)) {
+    for (const { node, archived, amendment } of stages.slice(1)) {
+      if (amendment) {
+        snapshot = applyOpeningAmendment(snapshot, json(amendment, "amendment_json"));
+        if (digest(snapshot) !== node.state_hash || canonicalizeJson(snapshot) !== canonicalizeJson(node.snapshot)) {
+          throw new Error("期初修订重放摘要不一致 " + node.node_hash);
+        }
+        result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
+        continue;
+      }
       const replayed = await simulateTurn(snapshot, json<TurnOptions>(archived, "replay_input_json"));
       if (replayed.state_hash !== node.state_hash || canonicalizeJson(replayed) !== archived.preview_json ||
         canonicalizeJson(replayed.snapshot) !== canonicalizeJson(node.snapshot)) throw new Error("离线重放与节点不一致 " + node.node_hash);
@@ -926,7 +1301,8 @@ export class CampaignRuntime {
       const node = this.#store.row("SELECT bundle_json,created_at FROM timeline_nodes WHERE node_hash=?", nodeHash);
       if (!node) throw new RuntimeError("ERR_SCOPE");
       const facts = this.#store.rows("SELECT audience,receipt_json FROM factual_receipts WHERE node_hash=? ORDER BY audience", nodeHash);
-      return { node_hash: nodeHash, created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,
+      const amended = this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", nodeHash);
+      return { node_hash: nodeHash, ...(amended ? { amendment: json(amended, "amendment_json") } : {}), created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,
         receipts: Object.fromEntries(facts.map(row => [String(row.audience), json(row, "receipt_json")])),
         narratives: this.#store.rows("SELECT * FROM narrative_reports WHERE node_hash=? ORDER BY audience,version", nodeHash),
         withdrawals: this.#store.rows("SELECT branch,epoch,withdrawn_at FROM withdrawals WHERE node_hash=? ORDER BY branch,epoch", nodeHash) };
@@ -956,17 +1332,26 @@ export class CampaignRuntime {
       const version = Number(last?.version ?? 0) + 1;
       const now = this.#now();
       this.#store.run("INSERT INTO narrative_reports VALUES(?, ?, ?, ?, ?)", nodeHash, audience, version, text, now);
-      return { node_hash: nodeHash, version, text_markdown: text, created_at: now };
+      const report = { node_hash: nodeHash, version, text_markdown: text, created_at: now };
+      if (seat !== undefined) {
+        const node = this.#store.lookupNode(nodeHash)!;
+        const binding = this.#communication.binding(node.branch, seat);
+        const informed = binding && this.#store.row(`SELECT 1 AS known FROM delivery_drafts WHERE branch=? AND seat=?
+          AND participant=? AND base_hash=? AND kind='receipt' AND state IN ('draft','approved','delivered')`,
+        node.branch, seat, bindingAudience(binding).participant, nodeHash);
+        if (binding && informed) this.#communication.add({ ...bindingAudience(binding), base: nodeHash,
+          kind: "narrative", payload: { narrative: report } });
+      }
+      return report;
     });
   }
 
   readNarrative(token: string, nodeHash: string, version: number): NarrativeReport {
     return this.#withSeat(token, binding => {
-      this.#readAncestor(String(binding.branch), nodeHash);
-      const row = this.#store.row("SELECT * FROM narrative_reports WHERE node_hash=? AND audience=? AND version=?",
-        nodeHash, seatAudience(binding.seat), version);
-      if (!row) throw new RuntimeError("ERR_SCOPE");
-      return { node_hash: nodeHash, version, text_markdown: String(row.text_markdown), created_at: String(row.created_at) };
+      const report = this.#communication.inbox(bindingAudience(binding)).find(message => message.kind === "narrative" &&
+        message.base_node_hash === nodeHash && message.payload.narrative?.version === version)?.payload.narrative;
+      if (!report) throw new RuntimeError("ERR_SCOPE");
+      return report;
     });
   }
 }

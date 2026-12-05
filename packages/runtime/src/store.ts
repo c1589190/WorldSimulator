@@ -99,6 +99,40 @@ export class CampaignStore {
         text_markdown TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(node_hash, audience, version),
         FOREIGN KEY(node_hash, audience) REFERENCES factual_receipts(node_hash, audience)
       );
+      CREATE TABLE IF NOT EXISTS round_preparations (
+        round_id TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch),
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), epoch INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('preparing','locked','accepting','frozen','committed','void')),
+        seats_json TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS one_round_preparation ON round_preparations(branch)
+        WHERE state IN ('preparing','locked','accepting','frozen');
+      CREATE TABLE IF NOT EXISTS delivery_drafts (
+        draft_id TEXT NOT NULL, version INTEGER NOT NULL, branch TEXT NOT NULL REFERENCES branches(branch),
+        seat TEXT NOT NULL, participant TEXT NOT NULL, scope_digest TEXT NOT NULL, binding_epoch INTEGER NOT NULL,
+        kind TEXT NOT NULL, base_hash TEXT NOT NULL, round_id TEXT, payload_json TEXT NOT NULL,
+        digest TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('draft','approved','delivered','stale','cancelled')),
+        created_at TEXT NOT NULL, approved_at TEXT, PRIMARY KEY(draft_id,version)
+      );
+      CREATE TABLE IF NOT EXISTS deliveries (
+        sequence INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE, draft_id TEXT NOT NULL, version INTEGER NOT NULL,
+        sent_at TEXT NOT NULL, read_at TEXT, UNIQUE(draft_id,version),
+        FOREIGN KEY(draft_id,version) REFERENCES delivery_drafts(draft_id,version)
+      );
+      CREATE INDEX IF NOT EXISTS delivery_audience ON delivery_drafts(branch, seat, participant);
+      CREATE TABLE IF NOT EXISTS participant_inbox_credentials (
+        token_hash TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch),
+        seat TEXT NOT NULL, participant TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS submission_participants (
+        round_id TEXT NOT NULL, seat TEXT NOT NULL, participant TEXT NOT NULL, PRIMARY KEY(round_id,seat),
+        FOREIGN KEY(round_id,seat) REFERENCES submissions(round_id,seat)
+      );
+      CREATE TABLE IF NOT EXISTS preparation_amendments (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), amendment_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS workflow_migrations (version INTEGER PRIMARY KEY);
+      INSERT OR IGNORE INTO workflow_migrations VALUES (1);
       CREATE TRIGGER IF NOT EXISTS timeline_no_update BEFORE UPDATE ON timeline_nodes
         BEGIN SELECT RAISE(ABORT, 'timeline node is immutable'); END;
       CREATE TRIGGER IF NOT EXISTS timeline_no_delete BEFORE DELETE ON timeline_nodes
@@ -197,13 +231,14 @@ export class CampaignStore {
     return this.rows(`WITH RECURSIVE lineage(hash, depth) AS (
       SELECT ?, 0 UNION ALL
       SELECT n.parent_hash, l.depth+1 FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash WHERE n.parent_hash IS NOT NULL
-    ) SELECT b.packet_json,n.node_hash FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash
+    ) SELECT b.packet_json,b.issued_at,b.round_id,n.node_hash FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash
       JOIN briefings b ON b.round_id=json_extract(n.bundle_json, '$.round_id') AND b.seat=?
       ORDER BY l.depth LIMIT ?`, head, seat, limit);
   }
 
   currentRound(branch: Id): Row | undefined {
     return this.row(`SELECT r.* FROM rounds r JOIN branches b
-      ON b.branch=r.branch AND b.head_hash=r.base_hash AND b.epoch=r.epoch WHERE b.branch=?`, branch);
+      ON b.branch=r.branch AND b.head_hash=r.base_hash AND b.epoch=r.epoch
+      JOIN round_preparations p ON p.round_id=r.round_id AND p.state IN ('accepting','frozen') WHERE b.branch=?`, branch);
   }
 }

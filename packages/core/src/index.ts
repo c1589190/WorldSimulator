@@ -6,5 +6,6 @@ export { CommandGate, CommandRejection, type CommandReceipt, type CommandContext
 export { ConservationError } from "./audit.js";
 export { simulateTurn, type TurnOptions, type TurnPreview } from "./turn.js";
 export { strategicCapacity, type CapacityReport } from "./capacity.js";
+export { applyOpeningAmendment, type InventoryAmendment } from "./opening-amendment.js";
 export type { EconomyPolicies, ReservePolicy, ExpansionPolicy } from "./policies.js";
 export { passageAvailable, passageBlocker, type LogisticsResult, type PassageBlocker } from "./logistics.js";

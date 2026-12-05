@@ -121,7 +121,7 @@
         </div>
         <div class="round-actions">
           <label id="round-deadline-field">收单截止 <input id="round-deadline" type="datetime-local"></label>
-          <button type="button" id="open-round">开轮</button>
+          <button type="button" id="open-round">开放交单</button>
           <button type="button" id="freeze-round" hidden>冻结收件</button>
           <button type="button" id="undo-turn">撤回上一轮</button>
         </div>
@@ -149,6 +149,7 @@
           </div>
         </div>
       </section>
+        <section id="decision-workflow" class="work-panel" aria-label="整备与收件" hidden></section>
       </aside>
       <aside class="map-window work-window ledger-window" id="ledger-window" aria-labelledby="ledger-window-title" hidden>
         <header class="window-bar"><h2 id="ledger-window-title">账簿</h2><button type="button" data-close-window aria-label="关闭账簿">×</button></header>

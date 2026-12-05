@@ -380,7 +380,10 @@ function attach(map: MapSubstrate) {
     changeSurface();
     tabButtons.forEach(button => { button.disabled = !next; });
     ledger.disabled = !next;
-    adjudication.hidden = projection?.audience !== "host";
+    const role = projection?.audience ?? live?.status?.audience;
+    adjudication.hidden = role !== "host" && role !== "seat";
+    adjudication.textContent = role === "seat" ? "收件箱" : "主持";
+    byId("adjudication-window-title").textContent = adjudication.textContent;
     if (next && !framed && ids.length) {
       view.frameProvinces(ids.map(Number));
       framed = true;
@@ -425,6 +428,14 @@ function attach(map: MapSubstrate) {
 
   async function refresh(session: SceneSession): Promise<void> {
     const serial = ++session.reads;
+    if (session.status?.audience === "seat" && (!session.status.node_hash || session.status.map_available === false)) {
+      session.panels ??= mountDashboard(session.client, "seat", () => {});
+      session.panels.update(session.status);
+      drawScene(null);
+      connStatus.textContent = session.status.node_hash ? "席位 · 无地图查阅权限" : "席位 · 等待 GM 投递";
+      adjudication.disabled = false;
+      return;
+    }
     const picture = await session.client.call<AtlasView>("query_atlas", {
       branch: session.client.branch, ...(session.selected ? { node_hash: session.selected } : {}),
     });
@@ -434,12 +445,12 @@ function attach(map: MapSubstrate) {
     session.panels.inspect(picture.node.node_hash);
     if (session.status) session.panels.update(session.status);
     timeline(session.timeline, picture.node.node_hash);
-    adjudication.disabled = Boolean(session.selected);
-    if (session.selected) windows.hide("adjudication-window");
+    adjudication.disabled = picture.map.audience === "host" && Boolean(session.selected);
+    if (adjudication.disabled) windows.hide("adjudication-window");
     connStatus.textContent = `${audiences[picture.map.audience]} · ${picture.node.sim_date} · T${picture.node.tick}`;
   }
 
-  const revision = (status: RoundStatus) => JSON.stringify([status.node_hash, status.round?.turn, status.round?.frozen, status.round?.states]);
+  const revision = (status: RoundStatus) => JSON.stringify([status.node_hash, status.map_available, status.inbox_sequence, status.round?.round_id, status.round?.frozen, status.round?.states]);
   async function readLatest(session: SceneSession, status: RoundStatus) {
     if (live !== session || session.status && revision(session.status) === revision(status)) return;
     const lineChanged = session.status?.node_hash !== status.node_hash || session.status?.round?.turn !== status.round?.turn;

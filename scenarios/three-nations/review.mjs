@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CampaignRuntime } from "@worldsim/runtime";
 import { firstRoundBundle, priorities, submitFirstRoundExamples } from "./first-round.mjs";
+import { openReviewedFixture } from "../reviewed-fixture.mjs";
 import { preparePilot } from "./workflow.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { dir: { type: "string" } } });
@@ -43,7 +44,7 @@ async function main() {
       const { host, seats, baseline_hash } = await preparePilot(runtime);
       await writeFile(credentialPath, JSON.stringify({ host, seats, baseline_hash }) + "\n", { flag: "wx", mode: 0o600 });
       const cutoff = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-      const round = runtime.openRound(host, branch, cutoff);
+      const round = openReviewedFixture(runtime, host, branch, cutoff);
       print({ directory, baseline_hash, round, seats: Object.keys(seats), deadline: cutoff });
     } finally {
       runtime.close();

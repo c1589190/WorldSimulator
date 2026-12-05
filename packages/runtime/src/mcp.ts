@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { invokeOperation, operations, type Role } from "./operations.js";
 import type { CampaignRuntime } from "./service.js";
-import { ErrorProjector } from "./visibility.js";
+import { ErrorProjector, RuntimeError } from "./visibility.js";
 
 type Credentials = { readonly role: Role; readonly token: string } | { readonly role: "seat" };
 
@@ -20,7 +20,7 @@ export function createMcpServer(runtime: CampaignRuntime, credentials: Credentia
         const result = await invokeOperation(runtime, token, name, input);
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (error) {
-        const projected = ErrorProjector.project(error);
+        const projected = credentials.role === "host" && error instanceof RuntimeError ? error : ErrorProjector.project(error);
         return { isError: true, content: [{ type: "text", text: JSON.stringify({ code: projected.code, message: projected.message }) }] };
       }
     });

@@ -38,9 +38,9 @@ export function firstRoundOrder(anchor, seat) {
 
 export function submitFirstRoundExamples(runtime, credentials) {
   for (const [seat, token] of Object.entries(credentials)) {
-    const { branch, turn, base_node_hash } = runtime.getBriefing(token);
+    const { branch, turn, base_node_hash, round_id } = runtime.getBriefing(token);
     if (turn !== 5) throw new Error("四席示例单用于从 T4 开始的首轮");
-    runtime.submit(token, firstRoundOrder({ branch, turn, base_node_hash }, seat));
+    runtime.submit(token, firstRoundOrder({ branch, turn, base_node_hash, round_id }, seat));
   }
 }
 

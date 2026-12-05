@@ -7,7 +7,8 @@ import { digest } from "./store.js";
 import { createMapProjection } from "./map-projection.js";
 
 export type ErrorCode =
-  | "ERR_AUTHENTICATION" | "ERR_SCOPE" | "ERR_STALE_ROUND" | "ERR_FROZEN" | "ERR_WORKFLOW" | "ERR_INVALID_INPUT";
+  | "ERR_AUTHENTICATION" | "ERR_SCOPE" | "ERR_STALE_ROUND" | "ERR_FROZEN" | "ERR_WORKFLOW" | "ERR_INVALID_INPUT"
+  | "ERR_STALE_DRAFT" | "ERR_REVIEW_REQUIRED" | "ERR_UNDELIVERED";
 
 const publicMessages: Readonly<Record<ErrorCode, string>> = {
   ERR_AUTHENTICATION: "会话无效或已结束",
@@ -16,11 +17,14 @@ const publicMessages: Readonly<Record<ErrorCode, string>> = {
   ERR_FROZEN: "收单窗口已截止",
   ERR_WORKFLOW: "当前请求无法完成",
   ERR_INVALID_INPUT: "输入不符合收单契约",
+  ERR_STALE_DRAFT: "草稿版本、基点或授权已失效，请重新起草审阅",
+  ERR_REVIEW_REQUIRED: "请先整备期初、确认并投递简报，再使用 gm_open_intake 受理",
+  ERR_UNDELIVERED: "部分受理席缺少有效实发简报或邀请",
 };
 
 export class RuntimeError extends Error {
-  constructor(readonly code: ErrorCode) {
-    super(publicMessages[code]);
+  constructor(readonly code: ErrorCode, detail?: string) {
+    super(detail ? publicMessages[code] + "：" + detail : publicMessages[code]);
     this.name = "RuntimeError";
   }
 }

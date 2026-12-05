@@ -1,3 +1,4 @@
+import { openReviewedFixture, publishFixtureDrafts } from "../reviewed-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -78,7 +79,7 @@ function compileTurn(world, branch, tick, orders) {
 
 async function runTurn(runtime, host, branch, credentials, orders, restore = false) {
   const base = runtime.worldView(host, branch);
-  const openingRound = runtime.openRound(host, branch, new Date(Date.now() + 3600_000).toISOString());
+  const openingRound = openReviewedFixture(runtime, host, branch, new Date(Date.now() + 3600_000).toISOString());
   const { commands, rulings, tag } = compileTurn(base.snapshot, branch, openingRound.turn, orders);
   if (restore) {
     const id = tag + "/truce";
@@ -93,11 +94,11 @@ async function runTurn(runtime, host, branch, credentials, orders, restore = fal
       authority_basis: "剧本预设停火安排", evidence: "法国分队撤离后交还转运省实控", command_ids: [id] });
   }
   for (const [seat, token] of Object.entries(credentials)) {
-    const { branch, turn, base_node_hash } = runtime.getBriefing(token);
+    const { branch, turn, base_node_hash, round_id } = runtime.getBriefing(token);
     const items = orders.filter(order => order.seat === seat).map(order => ({
       item_id: order.id, raw_order: order.raw, ...(order.mode ? { mode_hint: order.mode } : {}),
     }));
-    runtime.submit(token, { branch, turn, base_node_hash, seat_id: seat, submission_id: tag + "/" + seat,
+    runtime.submit(token, { branch, turn, base_node_hash, round_id, seat_id: seat, submission_id: tag + "/" + seat,
       submission_status: items.length ? "submitted" : "abstained", items });
   }
   runtime.freeze(host, branch);
@@ -111,6 +112,7 @@ async function runTurn(runtime, host, branch, credentials, orders, restore = fal
   assert.equal(Object.keys(checks).length, 11);
   assert.ok(maximumError < 1e-9);
   const node = runtime.commitTurn(host, branch, preview.bundle_digest);
+  publishFixtureDrafts(runtime, host, branch);
   const facts = Object.fromEntries(Object.entries(credentials).map(([seat, token]) => [seat, runtime.readReceipt(token, node.node_hash)]));
   const transport = node.snapshot.transport_links[ids.link];
   const control = node.snapshot.overlay.province_controls[model.relay];
@@ -122,6 +124,7 @@ async function runTurn(runtime, host, branch, credentials, orders, restore = fal
     const content = receipt.facts.map(row => `- ${row.cmd_id} · ${row.status} · 实发 ${row.applied_qty}`).join("\n");
     runtime.saveNarrative(host, node.node_hash, `# 第 ${tick} 季 · ${seat}\n\n${content || "本席按既有安排推进。"}`, seat);
   }
+  publishFixtureDrafts(runtime, host, branch);
   return { node, stats };
 }
 

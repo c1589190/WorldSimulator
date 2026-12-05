@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -5,7 +9,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { newWorld } from "@worldsim/core";
 import { actor, node, zone } from "../../core/test/fixtures.mjs";
-import { runDecisionAgents } from "../dist/decision-agents.js";
+import { runDecisionAgents } from "../../decision-agent/dist/decision-agents.js";
 import { CampaignRuntime, createRuntimeServer, RuntimeMcpClient, runtimeMcpUrl } from "../dist/index.js";
 
 async function listen(server) {
@@ -15,6 +19,9 @@ async function listen(server) {
 }
 
 test("五个模型席各持独立简报，单席失败可补跑且原单不重写", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "worldsim-agent-memory-"));
+  const memoryPath = join(directory, "agent.sqlite");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
   const ids = ["FR", "BE", "NL", "DE", "GB"];
   const opening = newWorld();
   const runtime = new CampaignRuntime(":memory:");
@@ -47,7 +54,13 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
     const binding = await gm.call("bind_seat", { branch: "main", seat_id: id, operator_id: "agent/" + id, operator_type: "ai_agent" });
     seats.push({ id, token: binding.active_session_token });
   }
-  const anchor = await gm.call("open_round", { branch: "main", deadline: new Date(Date.now() + 90_000).toISOString() });
+  const plan = await gm.call("gm_prepare_round", { branch: "main" });
+  await gm.call("gm_lock_round_base", { round_id: plan.round_id });
+  const drafts = await gm.call("gm_list_delivery_drafts", { branch: "main" });
+  const versions = drafts.map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+  await gm.call("gm_approve_delivery", { versions });
+  await gm.call("gm_deliver", { versions });
+  const anchor = await gm.call("gm_open_intake", { round_id: plan.round_id, deadline: new Date(Date.now() + 90_000).toISOString() });
   seatClient = new RuntimeMcpClient(runtimeMcpUrl(base), seats[0].token, "isolated-seat");
   await seatClient.connect();
   assert.ok((await gm.list()).tools.some(tool => tool.name === "commit_turn"));
@@ -78,13 +91,14 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
     }
     const content = failBritain && id === "GB" ? "invalid JSON" : JSON.stringify({
       submission_status: "submitted", items: [{ item_id: "hold", raw_order: "维持本席现有安排" }],
+      memory: { pending: ["跟进本席安排/" + id] },
     });
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify({ id: "model-" + id, model: "gpt-6.1-terra", choices: [{ message: { content } }] }));
   });
   t.after(() => new Promise(resolve => provider.close(resolve)));
   const options = { runtime: base, branch: "main", baseUrl: await listen(provider), apiKey: "relay-test-key",
-    model: "gpt-6.1-terra", timeoutMs: 10_000, concurrency: 5 };
+    model: "gpt-6.1-terra", timeoutMs: 10_000, concurrency: 5, memoryPath };
   const first = await runDecisionAgents(options, seats);
   assert.equal(peak, 5);
   assert.deepEqual(first.map(item => item.status), ["submitted", "submitted", "submitted", "submitted", "failed"]);
@@ -127,5 +141,26 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
   assert.equal(chronicle.archive.submissions.length, 5);
   const replay = await gm.call("verify_replay", { branch: "main" });
   assert.equal(replay.at(-1).state_hash, published.state_hash);
+  const privateStore = new DatabaseSync(memoryPath);
+  privateStore.exec("UPDATE attempts SET content_hash=NULL");
+  privateStore.close();
+  const preparedNext = await gm.call("gm_prepare_round", { branch: "main" });
+  await gm.call("gm_lock_round_base", { round_id: preparedNext.round_id });
+  const outgoing = (await gm.call("gm_list_delivery_drafts", { branch: "main" })).filter(item => item.state === "draft");
+  const pending = outgoing.map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+  await gm.call("gm_approve_delivery", { versions: pending });
+  await gm.call("gm_deliver", { versions: pending });
+  await gm.call("gm_open_intake", { round_id: preparedNext.round_id, deadline: new Date(Date.now() + 90_000).toISOString() });
+  const firstCount = calls.length;
+  const restarted = await runDecisionAgents({ ...options, model: "replacement-model" }, seats);
+  assert.ok(restarted.every(item => item.status === "submitted"));
+  const secondCalls = calls.slice(firstCount);
+  assert.equal(secondCalls.length, 5);
+  for (const { id, context, model } of secondCalls) {
+    assert.equal(model, "replacement-model");
+    assert.equal(context.prior.length, 1);
+    assert.deepEqual(context.prior[0].notes.pending, ["跟进本席安排/" + id]);
+    assert.equal(context.facts[0].node_hash, published.node_hash);
+  }
   assert.deepEqual(new Set(paths), new Set(["/mcp"]));
 });

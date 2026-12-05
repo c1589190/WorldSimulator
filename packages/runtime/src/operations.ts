@@ -1,3 +1,4 @@
+import { decisionIntentSchema } from "./decision-intent.js";
 import { z } from "zod";
 import type { ScenarioEvent, TurnBundle, TurnRules } from "./contracts.js";
 import type { CampaignRuntime } from "./service.js";
@@ -6,23 +7,12 @@ import { RuntimeError } from "./visibility.js";
 const id = z.string().min(1).max(160);
 const branch = id.default("main");
 const hash = z.string().regex(/^sha256:[0-9a-f]{64}$/u);
-const anchor = { branch, base_node_hash: hash, turn: z.number().int().nonnegative() };
+const anchor = { branch, base_node_hash: hash, turn: z.number().int().nonnegative(), round_id: id.optional() };
 const record = z.record(z.string(), z.unknown());
-export const decisionIntentSchema = z.strictObject({
-  submission_status: z.enum(["submitted", "abstained"]),
-  rationale: z.string().max(8000).optional(),
-  items: z.array(z.strictObject({
-    item_id: id, raw_order: z.string().min(1).max(8000), mode_hint: z.enum(["strict", "best_effort"]).optional(),
-    conditional: z.strictObject({
-      trigger_basis: z.enum(["known_intel", "formal_response", "objective_event"]),
-      condition_target: id, eval_point: z.enum(["on_freeze", "pre_stage1", "post_stage4"]),
-      default_if_unresolved: id,
-    }).optional(),
-  })).max(200),
-});
 const decision = decisionIntentSchema.extend({
   ...anchor, seat_id: id, submission_id: id,
-  model_source: z.strictObject({ requested_model: id, reported_model: id.optional(), request_id: id.optional() }).optional(),
+  model_source: z.strictObject({ requested_model: id, reported_model: id.optional(), request_id: id.optional(),
+    message_ids: z.array(id).max(100).optional(), memory_version: id.optional(), prompt_version: id.optional() }).optional(),
 });
 const bundle = z.strictObject({
   ...anchor, bundle_id: id, rules_version: id, gm_mode: z.enum(["human", "llm", "hybrid"]),
@@ -62,6 +52,11 @@ const atBranch = z.strictObject({ branch });
 const atlasPosition = z.strictObject({ branch, node_hash: hash.optional() });
 const atNode = z.strictObject({ node_hash: hash });
 const noArgs = z.strictObject({});
+const atRound = z.strictObject({ round_id: id });
+const draftVersion = z.strictObject({ draft_id: id, version: z.number().int().positive(), digest: hash });
+const draftSelection = z.strictObject({ versions: z.array(draftVersion).min(1).max(100) });
+const amendment = z.strictObject({ kind: z.literal("inventory"), actor_id: id, good_id: id,
+  before: z.number().nonnegative(), after: z.number().nonnegative(), source: z.string().min(1).max(8000), reason: z.string().min(1).max(8000) });
 
 export const operations: Readonly<Record<string, Operation>> = {
   round_status: operation(all, "读取当前分支和收单状态", true, atBranch, (r, t, a) => r.roundStatus(t, a.branch)),
@@ -79,8 +74,34 @@ export const operations: Readonly<Record<string, Operation>> = {
     branch, seat_id: id, operator_id: id, operator_type: z.enum(["human", "ai_agent", "caretaker"]),
   }), (r, t, a) => r.bindSeat(t, a.branch, a.seat_id, a.operator_id, a.operator_type)),
   grant_spectator: operation(gm, "颁发只读旁观令牌", false, noArgs, (r, t) => ({ token: r.grantSpectator(t) })),
-  open_round: operation(gm, "设置截止时间并归档各席实发简报", false,
+  open_round: operation(gm, "旧开轮入口，提示升级到整备与确认投递", false,
     z.strictObject({ branch, deadline: z.iso.datetime() }), (r, t, a) => r.openRound(t, a.branch, a.deadline)),
+  gm_restrict_seat_views: operation(gm, "收紧席位的结构化查询授权", false, z.strictObject({
+    seat_id: id, allowed: z.array(z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"])),
+  }), (r, t, a) => { r.restrictSeatViews(t, a.seat_id, a.allowed); return { seat_id: a.seat_id }; }),
+  gm_get_preparation: operation(gm, "查看当前整备方案", true, atBranch, (r, t, a) => r.preparation(t, a.branch)),
+  gm_prepare_round: operation(gm, "整备期初并生成分席草稿", false, atBranch.extend({ seat_ids: z.array(id).optional(),
+    base_node_hash: hash.optional() }), (r, t, a) => r.prepareRound(t, a.branch, a.seat_ids, a.base_node_hash)),
+  gm_lock_round_base: operation(gm, "锁定已整备的期初", false, atRound, (r, t, a) => r.lockRoundBase(t, a.round_id)),
+  gm_cancel_round_plan: operation(gm, "作废受理方案并起草已发简报的纠正", false, atRound, (r, t, a) => {
+    r.cancelRoundPlan(t, a.round_id);
+    return { round_id: a.round_id };
+  }),
+  gm_preview_preparation_amendment: operation(gm, "预览期初库存更正", true,
+    atRound.extend({ change: amendment }), (r, t, a) => r.previewPreparationAmendment(t, a.round_id, a.change)),
+  gm_commit_preparation_amendment: operation(gm, "审签期初库存更正", false,
+    atRound.extend({ change: amendment, digest: hash }), (r, t, a) => r.commitPreparationAmendment(t, a.round_id, a.change, a.digest)),
+  gm_list_delivery_drafts: operation(gm, "查看草稿和审签版本", true, atBranch, (r, t, a) => r.deliveryDrafts(t, a.branch)),
+  gm_list_deliveries: operation(gm, "查看实际投递与读件", true, atBranch, (r, t, a) => r.deliveries(t, a.branch)),
+  gm_regenerate_round_drafts: operation(gm, "重新按当前期初与权限生成简报", false, atRound,
+    (r, t, a) => r.regenerateRoundDrafts(t, a.round_id)),
+  gm_revise_delivery_draft: operation(gm, "修改 GM 说明并保留原草稿版本", false,
+    z.strictObject({ version: draftVersion, note: z.string().max(16000) }), (r, t, a) => r.reviseDelivery(t, a.version, a.note)),
+  gm_cancel_delivery_draft: operation(gm, "取消指定待发版本", false, draftVersion, (r, t, a) => r.cancelDelivery(t, a)),
+  gm_approve_delivery: operation(gm, "确认明确列出的草稿版本", false, draftSelection, (r, t, a) => r.approveDeliveries(t, a.versions)),
+  gm_deliver: operation(gm, "将已确认版本正式发送到决策人收件箱", false, draftSelection, (r, t, a) => r.deliver(t, a.versions)),
+  gm_open_intake: operation(gm, "核对投递后开放受理并设置截止", false,
+    atRound.extend({ deadline: z.iso.datetime() }), (r, t, a) => r.openIntake(t, a.round_id, a.deadline)),
   freeze_round: operation(gm, "冻结截止收件与各席提交摘要", false,
     z.strictObject({ branch, close_deferred: z.boolean().optional() }), (r, t, a) => r.freeze(t, a.branch, a.close_deferred)),
   get_frozen_submissions: operation(gm, "读取冻结提交、真实发放简报及裁定证据", true, atBranch,
@@ -104,15 +125,23 @@ export const operations: Readonly<Record<string, Operation>> = {
   render_reports: operation(gm, "将已结算节点的主持或分席战报文本存为新版本", false,
     z.strictObject({ node_hash: hash, seat_id: id.optional(), text_markdown: z.string().min(1) }),
     (r, t, a) => r.saveNarrative(t, a.node_hash, a.text_markdown, a.seat_id)),
-  undo_turn: operation(gm, "撤回分支头并使该分支原席位会话失效", false, atBranch, (r, t, a) => r.undoTurn(t, a.branch)),
+  undo_turn: operation(gm, "撤回分支头，使原单锚点失效，并起草纠正通知", false, atBranch, (r, t, a) => r.undoTurn(t, a.branch)),
   fork_branch: operation(gm, "从历史节点建立独立分支", false, z.strictObject({ branch: id, from_node: hash }),
     (r, t, a) => r.forkBranch(t, a.branch, a.from_node)),
   list_timeline: operation(gm, "列出主持可用于分叉的历史节点", true, noArgs, (r, t) => r.timeline(t)),
   seat_get_briefing: operation(seat, "领取本席已归档的实发简报", true, noArgs, (r, t) => r.getBriefing(t)),
+  seat_context: operation(seat, "获取独立的决策上下文标识", true, noArgs, (r, t) => r.seatContext(t)),
+  seat_list_messages: operation(seat, "领取本席正式收件增量", true, z.strictObject({ after: z.number().int().nonnegative().optional() }),
+    (r, t, a) => r.seatMessages(t, a.after)),
+  seat_get_message: operation(seat, "查看本人的一份实发原文", true, z.strictObject({ message_id: id }),
+    (r, t, a) => r.seatMessage(t, a.message_id)),
+  seat_mark_message_read: operation(seat, "确认读件", false, z.strictObject({ message_id: id }),
+    (r, t, a) => r.seatMessage(t, a.message_id, true)),
   seat_query_scoped: operation(seat, "在本席冻结视角内查账", true, z.strictObject({
     view: z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map"]),
     id: id.optional(),
   }), (r, t, a) => r.queryView(t, a.view, a.id)),
+  seat_get_submission: operation(seat, "核对本参与者的已提交原单", true, atRound, (r, t, a) => r.ownSubmission(t, a.round_id)),
   seat_submit_decision: operation(seat, "提交一份绑定简报锚点的决策单", false, z.strictObject({ decision }),
     (r, t, a) => ({ content_hash: r.submit(t, a.decision as Parameters<CampaignRuntime["submit"]>[1]) })),
   seat_list_offers: operation(seat, "读取本席参与的正式提议与答复", true, noArgs, (r, t) => r.getOffers(t)),

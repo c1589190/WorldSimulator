@@ -1,3 +1,4 @@
+import { openReviewedFixture } from "../reviewed-fixture.mjs";
 import { canonicalStateHash, copyWorld, simulateTurn } from "@worldsim/core";
 import { loadThreeNations, threeNationsTurn } from "./scenario.mjs";
 
@@ -79,7 +80,7 @@ export async function preparePilot(runtime) {
   for (let tick = 1; tick <= 4; tick++) {
     baseline = (await simulateTurn(baseline, threeNationsTurn(baseline))).snapshot;
     const { authority: registers, commands, ...rules } = threeNationsTurn(head.snapshot);
-    const round = runtime.openRound(host, "main", deadline);
+    const round = openReviewedFixture(runtime, host, "main", deadline);
     for (const [id, event] of Object.entries(registers.scenario_events)) runtime.registerScenarioEvent(host, "main", id, event);
     for (const [id, token] of Object.entries(credentials)) runtime.submit(token, seatOrder(round, id));
     runtime.freeze(host, "main");

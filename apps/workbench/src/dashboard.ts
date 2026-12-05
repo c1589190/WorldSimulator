@@ -1,3 +1,4 @@
+import { mountDecisionWorkflow } from "./decision-workflow.js";
 import type { CapacityReport, CanonicalWorldSnapshot, WorldCommand } from "@worldsim/core";
 import { countryName, text } from "./atlas-windows.js";
 import type {
@@ -67,6 +68,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   const listen = (node: HTMLElement, type: string, handler: () => unknown) =>
     node.addEventListener(type, handler, { signal: subscription.signal });
   const isHost = audience === "host";
+  const workflow = audience === "spectator" ? undefined : mountDecisionWorkflow(client, isHost);
   const turnStatus = byId("turn-status");
   const seatStates = byId("seat-states");
   const deadlineField = byId("round-deadline-field");
@@ -113,7 +115,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     freeze.hidden = !activeRound || activeRound.frozen;
     review.hidden = !activeRound?.frozen;
     start.disabled = freeze.disabled = busy || !status;
-    undo.disabled = busy || !status || status.tick === 0;
+    undo.disabled = busy || !status || !status.node_hash;
     fork.disabled = busy || !forkNode.value || !forkName.value.trim();
     simulate.disabled = busy || !activeRound?.frozen;
     publish.disabled = busy || !digest;
@@ -229,7 +231,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     if (isActive()) turnStatus.textContent = error instanceof Error ? error.message : "无法读取收单状态";
   });
   listen(start, "click", () => run(async () => {
-    await client.call("open_round", { branch: client.branch, deadline: new Date(deadline.value).toISOString() });
+    await workflow?.intake(new Date(deadline.value).toISOString());
     await withStatus(client.call("round_status"));
   }));
   listen(freeze, "click", () => run(async () => {
@@ -239,7 +241,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   listen(undo, "click", () => run(async () => {
     await client.call("undo_turn");
     await withStatus(client.call("round_status"));
-    if (isActive()) turnStatus.textContent = "已撤回，席位需重新绑定。";
+    if (isActive()) turnStatus.textContent = "已撤回。请在整备与投递区审阅纠正草稿。";
   }));
   listen(forkName, "input", toggle);
   listen(fork, "click", () => run(async () => {
@@ -317,6 +319,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   function update(next: RoundStatus) {
     if (!isActive()) return;
     status = next;
+    workflow?.update(next);
     const key = `${next.node_hash}/${next.round?.turn ?? ""}/${next.round?.frozen ?? ""}`;
     refreshLedger();
     if (!isHost) return;
@@ -366,6 +369,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     },
     close() {
       subscription.abort();
+      workflow?.close();
       turn.hidden = ledger.hidden = true;
       reset();
       for (const element of [country, good, seat]) element.replaceChildren();

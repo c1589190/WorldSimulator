@@ -1,0 +1,11 @@
+{
+  "name": "@worldsim/decision-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/decision-agents.js",
+  "dependencies": {
+    "@worldsim/runtime": "0.1.0",
+    "zod": "4.6.7"
+  }
+}

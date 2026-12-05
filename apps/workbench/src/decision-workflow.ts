@@ -1,0 +1,234 @@
+import type { DeliveryDraft, RoundPreparation, RoundStatus, SeatMessage } from "@worldsim/runtime";
+import type { InventoryAmendment } from "@worldsim/core";
+import { text } from "./atlas-windows.js";
+import type { RuntimeClient } from "./runtime-client.js";
+
+const kindNames = { briefing: "行动简报", receipt: "结算回执", correction: "纠正通知", invitation: "分支邀请",
+  handover: "席位交接", narrative: "战报" };
+const states = { draft: "待审", approved: "已确认", delivered: "已投递", stale: "已失效", cancelled: "已撤稿" };
+const roundLabels = { preparing: "期初整备中", locked: "期初已锁定", accepting: "受理中",
+  frozen: "已冻结", committed: "已结算", void: "已作废" };
+
+function button(label: string, action: () => void): HTMLButtonElement {
+  const element = text("button", label) as HTMLButtonElement;
+  element.type = "button";
+  element.addEventListener("click", action);
+  return element;
+}
+
+function field(label: string, type = "text", initial = "") {
+  const wrapper = text("label", label);
+  const input = document.createElement("input");
+  input.type = type;
+  input.value = initial;
+  input.required = true;
+  if (type === "number") input.step = "any";
+  wrapper.append(input);
+  return { wrapper, input };
+}
+
+function showPayload(entry: DeliveryDraft) {
+  const details = document.createElement("details");
+  details.append(text("summary", "查看正文与来源"));
+  if (entry.payload.note) details.append(text("p", entry.payload.note));
+  const { packet, receipt, decisions, previous_decisions, correction_of, inherited, narrative } = entry.payload;
+  if (packet) {
+    details.append(text("p", `T${packet.turn} · ${packet.sim_date} · ${packet.scope_id} · ${packet.base_node_hash.slice(7, 19)}`),
+      text("pre", JSON.stringify({ 账面资料: packet.views, 情报: packet.intel }, null, 2)));
+  }
+  if (receipt) details.append(text("pre", JSON.stringify({ 回执: receipt, 裁定: decisions }, null, 2)));
+  if (previous_decisions?.length) details.append(text("pre", JSON.stringify({ 交接原单: previous_decisions }, null, 2)));
+  if (narrative) details.append(text("pre", narrative.text_markdown));
+  if (correction_of) details.append(text("p", `前件作废，消息号 ${correction_of}`));
+  if (inherited?.length) details.append(text("pre", JSON.stringify(inherited.map(item => ({
+    消息号: item.message_id, 正文: item.payload.note, 回执: item.payload.receipt,
+    简报: item.payload.packet && { 期次: item.payload.packet.turn, 账面资料: item.payload.packet.views, 情报: item.payload.packet.intel },
+  })), null, 2)));
+  return details;
+}
+
+export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean) {
+  const region = document.querySelector<HTMLElement>("#decision-workflow")!;
+  region.hidden = false;
+  const feedback = text("output", "");
+  feedback.setAttribute("role", "status");
+  const content = document.createElement("div");
+  region.replaceChildren(button("刷新", () => { void refresh(true); }), feedback, content);
+  let active = true;
+  let busy = false;
+  let serialized = "";
+  let plan: RoundPreparation | null = null;
+  let status: RoundStatus | undefined;
+
+  function action(work: () => Promise<unknown>) {
+    if (!active || busy) return;
+    busy = true;
+    feedback.textContent = "";
+    void work().then(() => refresh(true)).catch(error => {
+      if (active) feedback.textContent = error instanceof Error ? error.message : "操作失败";
+    }).finally(() => { busy = false; });
+  }
+
+  function amendment(work: RoundPreparation) {
+    const form = document.createElement("details");
+    form.append(text("summary", "预览期初库存更正"));
+    const actor = field("账本主体编号");
+    const good = field("商品编号");
+    const before = field("原数值", "number");
+    const after = field("更正后数值", "number");
+    const source = field("资料来源");
+    const reason = field("更正理由");
+    const diff = document.createElement("div");
+    const read = (): InventoryAmendment => {
+      if ([actor, good, before, after, source, reason].some(item => !item.input.value.trim())) throw new Error("请填写所有更正字段。");
+      return { kind: "inventory", actor_id: actor.input.value, good_id: good.input.value,
+        before: before.input.valueAsNumber, after: after.input.valueAsNumber, source: source.input.value, reason: reason.input.value };
+    };
+    let ticket: { change: InventoryAmendment; digest: string } | undefined;
+    const commit = button("审签更正", () => action(async () => {
+      if (!ticket || JSON.stringify(ticket.change) !== JSON.stringify(read())) throw new Error("字段已修改，请重新预览。");
+      await client.call("gm_commit_preparation_amendment", { round_id: work.round_id, ...ticket });
+    }));
+    commit.hidden = true;
+    const preview = button("预览", () => {
+      if (!active || busy) return;
+      ticket = undefined;
+      commit.hidden = true;
+      const request = async () => {
+        const change = read();
+        const result = await client.call<{ digest: string; sim_date: string }>("gm_preview_preparation_amendment",
+          { round_id: work.round_id, change });
+        if (!active) return;
+        ticket = { change, digest: result.digest };
+        diff.replaceChildren(text("p", `${result.sim_date} · ${change.actor_id} / ${change.good_id} · ${change.before} → ${change.after}`));
+        commit.hidden = false;
+      };
+      void request().catch(error => { if (active) diff.textContent = error instanceof Error ? error.message : "预览失败"; });
+    });
+    form.append(...[actor, good, before, after, source, reason].map(item => item.wrapper), preview, diff, commit);
+    return form;
+  }
+
+  function renderDraft(item: DeliveryDraft, history: DeliveryDraft[], sent: SeatMessage[]) {
+    const card = document.createElement("section");
+    card.className = "delivery-card";
+    const delivery = sent.find(value => value.draft_id === item.draft_id && value.version === item.version);
+    const version = { draft_id: item.draft_id, version: item.version, digest: item.digest };
+    card.append(text("h3", `${item.seat_id} · ${kindNames[item.kind]} · 第 ${item.version} 版 · ${states[item.state]}`));
+    if (delivery) card.append(text("p", `实发 ${new Date(delivery.sent_at).toLocaleString()} · ${delivery.read_at ? "已读" : "未读"}`));
+    card.append(showPayload(item));
+    const previous = history.find(value => value.draft_id === item.draft_id && value.version === item.version - 1);
+    if (previous) {
+      const comparison = document.createElement("details");
+      comparison.append(text("summary", "上一版内容"), showPayload(previous));
+      card.append(comparison);
+    }
+    if (item.state === "draft" || item.state === "approved") {
+      const note = document.createElement("textarea");
+      note.setAttribute("aria-label", "主持说明");
+      note.placeholder = "补充说明";
+      note.value = item.payload.note ?? "";
+      card.append(note, button("保存新版", () => action(() => client.call("gm_revise_delivery_draft", { version, note: note.value }))),
+        item.state === "draft" ?
+          button("确认该版本", () => action(() => client.call("gm_approve_delivery", { versions: [version] }))) :
+          button("正式投递", () => action(() => client.call("gm_deliver", { versions: [version] }))),
+        button("撤稿", () => action(() => client.call("gm_cancel_delivery_draft", version))));
+    }
+    return card;
+  }
+
+  function renderHost(work: RoundPreparation | null, drafts: DeliveryDraft[], deliveries: SeatMessage[]) {
+    const tools = document.createElement("div");
+    tools.className = "round-actions";
+    if (!work) {
+      const list = field("受理席位编号（可留空）");
+      tools.append(list.wrapper, button("整备下一轮", () => action(() => {
+        const ids = list.input.value.split(/[、,\s]+/u).filter(Boolean);
+        return client.call("gm_prepare_round", { branch: client.branch, ...(ids.length ? { seat_ids: ids } : {}) });
+      })));
+    } else {
+      const arg = { round_id: work.round_id };
+      tools.append(text("p", `T${work.turn} · ${roundLabels[work.state]} · ${work.sim_date} · ${work.base_node_hash.slice(7, 19)}`));
+      if (work.state === "preparing") tools.append(amendment(work),
+        button("锁定期初", () => action(() => client.call("gm_lock_round_base", arg))));
+      if (work.state === "preparing" || work.state === "locked") tools.append(
+        button("重新生成草稿", () => action(() => client.call("gm_regenerate_round_drafts", arg))));
+      if (work.state === "preparing" || work.state === "locked" || work.state === "accepting") {
+        tools.append(button("作废受理方案", () => action(() => client.call("gm_cancel_round_plan", arg))));
+      }
+    }
+    content.replaceChildren(tools);
+    const latest = new Map(drafts.map(item => [item.draft_id, item]));
+    if (latest.size) {
+      const queue = document.createElement("div");
+      queue.className = "delivery-queue";
+      queue.append(...[...latest.values()].reverse().map(item => renderDraft(item, drafts, deliveries)));
+      content.append(queue);
+    }
+  }
+
+  function renderSeat(messages: SeatMessage[]) {
+    const round = status?.round;
+    const self = round?.states[0];
+    const state = !round ? "等待 GM 投递及开放受理" : round.frozen ? "已冻结" :
+      self?.status === "pending" ? `收单截止 ${new Date(round.deadline).toLocaleString()}` : "已交单";
+    content.replaceChildren(text("p", state));
+    if (round?.round_id && !round.frozen && self?.status === "pending") {
+      const order = document.createElement("textarea");
+      order.setAttribute("aria-label", "决策原文");
+      order.placeholder = "每行写一条拟采取的行动";
+      const submit = (takeAction: boolean) => action(async () => {
+        const items = takeAction ? order.value.split("\n").map(value => value.trim()).filter(Boolean)
+          .map((raw_order, index) => ({ raw_order, item_id: "item-" + (index + 1) })) : [];
+        if (takeAction && !items.length) throw new Error("请填写拟采取的行动。");
+        await client.call("seat_submit_decision", { decision: {
+          branch: round.branch, round_id: round.round_id, turn: round.turn, base_node_hash: round.base_node_hash,
+          seat_id: self.seat_id, submission_id: self.seat_id + "/workbench", submission_status: takeAction ? "submitted" : "abstained", items,
+        } });
+      });
+      content.append(order, button("交单", () => submit(true)), button("弃权", () => submit(false)));
+    }
+    const corrections = new Set(messages.map(item => item.payload.correction_of));
+    for (const entry of [...messages].reverse()) {
+      const card = document.createElement("section");
+      card.className = "delivery-card";
+      const corrected = corrections.has(entry.message_id) ? " · 已纠正" : "";
+      card.append(text("h3", `${kindNames[entry.kind]} · ${entry.read_at ? "已读" : "未读"}${corrected}`), showPayload(entry));
+      if (!entry.read_at) card.append(button("标为已读", () => action(() => client.call("seat_mark_message_read", { message_id: entry.message_id }))));
+      content.append(card);
+    }
+  }
+
+  async function refresh(force = false) {
+    try {
+      if (isHost) {
+        const [work, drafts, deliveries] = await Promise.all([client.call<RoundPreparation | null>("gm_get_preparation"),
+          client.call<DeliveryDraft[]>("gm_list_delivery_drafts"), client.call<SeatMessage[]>("gm_list_deliveries")]);
+        if (!active) return;
+        plan = work;
+        const key = JSON.stringify([work, drafts.map(item => [item.digest, item.state]), deliveries.map(item => item.read_at)]);
+        if (force || key !== serialized) renderHost(work, drafts, deliveries);
+        serialized = key;
+      } else {
+        const messages = await client.call<SeatMessage[]>("seat_list_messages", {});
+        if (!active) return;
+        const key = JSON.stringify([status?.round, messages.map(item => [item.message_id, item.read_at])]);
+        if (force || key !== serialized) renderSeat(messages);
+        serialized = key;
+      }
+    } catch (error) {
+      if (active) feedback.textContent = error instanceof Error ? error.message : "通信记录读取失败";
+    }
+  }
+
+  void refresh();
+  return {
+    update(next: RoundStatus) { status = next; void refresh(); },
+    async intake(deadline: string) {
+      if (!plan || plan.state !== "locked") throw new Error("请先在整备区锁定期初，确认并投递受理席简报。");
+      await client.call("gm_open_intake", { round_id: plan.round_id, deadline });
+      await refresh(true);
+    },
+    close() { active = false; region.hidden = true; region.replaceChildren(); },
+  };
+}

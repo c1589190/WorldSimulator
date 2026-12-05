@@ -1,3 +1,4 @@
+import { openReviewedFixture, publishFixtureDrafts } from "../../../scenarios/reviewed-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ test("三国 T4 四席剧本回放两季、人机契约交班、离线恢复与�
   const human = setup.seats;
   const t4 = runtime.worldView(host, "main");
   assert.equal(t4.snapshot.tick, 4);
-  runtime.openRound(host, "main", setup.deadline);
+  openReviewedFixture(runtime, host, "main", setup.deadline);
   const warBrief = runtime.getBriefing(human[seats.war]);
   const treasury = warBrief.views.accounts.find(entry => entry.id === state).value;
   assert.equal(warBrief.intel.find(entry => entry.channel_id === "ore-passage").as_of_turn, 3);
@@ -86,7 +87,7 @@ test("三国 T4 四席剧本回放两季、人机契约交班、离线恢复与�
 
   const agents = Object.fromEntries(Object.keys(human).map(id => [id,
     runtime.bindSeat(host, "main", id, "agent/" + id, "ai_agent").active_session_token]));
-  const turn6 = runtime.openRound(host, "main", setup.deadline);
+  const turn6 = openReviewedFixture(runtime, host, "main", setup.deadline);
   assert.throws(() => runtime.submit(human[seats.war], seatOrder(turn6, seats.war)), { code: "ERR_AUTHENTICATION" });
   const aiPacket = runtime.getBriefing(agents[seats.war]);
   assert.ok(runtime.history(agents[seats.war]).some(old => old.briefing_id === warBrief.briefing_id));
@@ -123,11 +124,12 @@ test("三国 T4 四席剧本回放两季、人机契约交班、离线恢复与�
   const t6 = runtime.commitTurn(host, "main", pre6.bundle_digest);
   assert.ok(t6.snapshot.transport_links[oreLine].in_transit.some(batch => batch.status === "stranded" && batch.qty === 22));
   assert.ok(pre6.preview.logistics.arrivals.some(batch => batch.qty === 12 && batch.good_id === "fuel"));
-  const t7 = runtime.openRound(host, "main", setup.deadline);
+  const t7 = openReviewedFixture(runtime, host, "main", setup.deadline);
   assert.equal(t7.turn, 7);
   assert.equal(runtime.getBriefing(agents[seats.war]).intel.find(entry => entry.channel_id === "ore-passage").value, false);
 
   const report = runtime.saveNarrative(host, t6.node_hash, "## 本席结算\n继续核对在途批次", seats.war);
+  publishFixtureDrafts(runtime, host, "main");
   const resumed = new CampaignRuntime(dbPath);
   try {
     assert.deepEqual(resumed.worldView(host, "main"), t6);
@@ -137,7 +139,7 @@ test("三国 T4 四席剧本回放两季、人机契约交班、离线恢复与�
     assert.equal(resumed.chronicle(host, t6.node_hash).archive.bundle.gm_mode, "llm");
     resumed.forkBranch(host, "alternative", t5.node_hash);
     const alt = resumed.bindSeat(host, "alternative", seats.war, "agent/fork", "ai_agent").active_session_token;
-    assert.ok(resumed.history(alt).some(packet => packet.briefing_id === warBrief.briefing_id));
+    assert.equal(resumed.history(alt).length, 0);
     assert.throws(() => resumed.readReceipt(alt, t6.node_hash), { code: "ERR_SCOPE" });
   } finally { resumed.close(); }
 });

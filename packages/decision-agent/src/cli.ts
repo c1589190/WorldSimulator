@@ -10,6 +10,7 @@ const { values } = parseArgs({ options: {
   "branch": { type: "string", default: "main" },
   "concurrency": { type: "string", default: "5" },
   "timeout-ms": { type: "string", default: "120000" },
+  "memory": { type: "string", default: ".local/decision-agent.sqlite" },
   "dry-run": { type: "boolean", default: false },
   "help": { type: "boolean", short: "h" },
 } });
@@ -17,7 +18,7 @@ const { values } = parseArgs({ options: {
 if (values.help) {
   process.stdout.write(
     "npm run seats:decide -- --seats <席位凭证 JSON> [--profiles <角色 JSON>] [--runtime <MCP 地址>] " +
-    "[--branch <分支>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] [--dry-run]\n" +
+    "[--branch <分支>] [--memory <独立 SQLite>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] [--dry-run]\n" +
     "模型通过 WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_MODEL、WORLDSIM_LLM_KEY_FILE 或 WORLDSIM_LLM_API_KEY 配置。\n",
   );
 } else {
@@ -43,7 +44,7 @@ async function run() {
     }
     const apiKey = keyFile ? (await readFile(keyFile, "utf8")).trim() : process.env.WORLDSIM_LLM_API_KEY!.trim();
     const results = await runDecisionAgents({
-      runtime: values.runtime, branch: values.branch, baseUrl, apiKey,
+      runtime: values.runtime, branch: values.branch, baseUrl, apiKey, memoryPath: values.memory,
       model: process.env.WORLDSIM_LLM_MODEL ?? "gpt-6.1-terra",
       timeoutMs: Number(values["timeout-ms"]), concurrency: Number(values.concurrency), dryRun: values["dry-run"],
     }, Object.entries(seatData.data).map(([id, token]) => ({ id, token, ...profileData.data[id] })));

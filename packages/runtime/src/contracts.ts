@@ -56,11 +56,14 @@ export interface SeatOperatorBinding {
   readonly operator_type: OperatorType;
   readonly operator_id: Id;
   readonly active_session_token: string;
+  readonly inbox_token: string;
+  readonly participant_id: Id;
   readonly session_epoch: number;
   readonly bound_at: string;
 }
 
 export interface RoundAnchor {
+  readonly round_id?: Id;
   readonly branch: Id;
   readonly turn: number;
   readonly base_node_hash: string;
@@ -193,6 +196,55 @@ export interface DecisionModelSource {
   readonly requested_model: string;
   readonly reported_model?: string;
   readonly request_id?: string;
+  readonly message_ids?: readonly Id[];
+  readonly memory_version?: string;
+  readonly prompt_version?: string;
+}
+
+export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative";
+
+export interface DeliveryPayload {
+  readonly note?: string;
+  readonly packet?: BriefingPacket;
+  readonly receipt?: SeatReceipt;
+  readonly decisions?: readonly AtlasDecisionItem[];
+  readonly previous_decisions?: readonly DecisionSubmission[];
+  readonly correction_of?: Id;
+  readonly narrative?: NarrativeReport;
+  readonly inherited?: readonly { readonly message_id: Id; readonly payload: DeliveryPayload }[];
+}
+
+export interface DeliveryDraft {
+  readonly draft_id: Id;
+  readonly version: number;
+  readonly branch: Id;
+  readonly seat_id: Id;
+  readonly participant_id: Id;
+  readonly kind: DeliveryKind;
+  readonly base_node_hash: string;
+  readonly round_id: Id | null;
+  readonly payload: DeliveryPayload;
+  readonly digest: string;
+  readonly state: "draft" | "approved" | "delivered" | "stale" | "cancelled";
+  readonly created_at: string;
+  readonly approved_at: string | null;
+}
+
+export interface SeatMessage extends DeliveryDraft {
+  readonly message_id: Id;
+  readonly sequence: number;
+  readonly sent_at: string;
+  readonly read_at: string | null;
+}
+
+export interface RoundPreparation {
+  readonly round_id: Id;
+  readonly branch: Id;
+  readonly base_node_hash: string;
+  readonly turn: number;
+  readonly sim_date: string;
+  readonly state: "preparing" | "locked" | "accepting" | "frozen" | "committed" | "void";
+  readonly seats: readonly Id[];
 }
 
 export interface FrozenSubmission {
@@ -269,6 +321,9 @@ export interface NarrativeReport {
 }
 
 export interface RoundStatus {
+  readonly audience?: "host" | "seat" | "spectator";
+  readonly inbox_sequence?: number;
+  readonly map_available?: boolean;
   readonly branch: Id;
   readonly node_hash: string;
   readonly sim_date: string;
@@ -346,6 +401,8 @@ export interface SeatArchive {
   readonly head_node_hash: string;
   readonly rounds: readonly {
     readonly briefing: BriefingPacket;
+    readonly delivery?: { readonly status: "delivered" | "legacy_issued"; readonly sent_at: string;
+      readonly read_at: string | null; readonly message_id?: Id };
     readonly receipt: SeatReceipt;
     readonly narratives: readonly NarrativeReport[];
   }[];
