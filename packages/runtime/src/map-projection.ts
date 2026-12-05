@@ -1,4 +1,5 @@
 import { passageBlocker, type CanonicalWorldSnapshot, type Id } from "@worldsim/core";
+import { currenciesAt } from "./currency-view.js";
 import type { IntelEntry, MapBatch, MapLink, TimelineNode, VisibilityScope, WorkbenchMap } from "./contracts.js";
 
 type SeatMap = { readonly scope: VisibilityScope; readonly intel: readonly IntelEntry[]; readonly ancestors: readonly TimelineNode[] };
@@ -78,7 +79,7 @@ export function createMapProjection(
     const canSeePrices = !seat || actorMarkets.has(zone.id);
     if (canSeePrices) for (const id of Object.keys(zone.prices)) goods.add(id);
     return [[zone.id, { id: zone.id, name: zone.name, currency: zone.currency, country_id: zone.country_id, ...(canSeePrices ? {
-      prices: zone.prices, exchange_rate: zone.exchange_rate,
+      prices: zone.prices, ...(world.monetary ? (world.monetary.rates[zone.currency] ? { exchange_rate: world.monetary.rates[zone.currency]!.rate } : {}) : { exchange_rate: zone.exchange_rate }),
     } : {}) }]];
   }));
 
@@ -91,6 +92,7 @@ export function createMapProjection(
   });
   for (const link of links) for (const batch of link.batches) goods.add(batch.good_id);
   return {
+    ...(world.monetary && !seat ? { monetary: currenciesAt(world)! } : {}),
     audience, sim_date: node.sim_date, as_of_turn: world.tick, substrate_id: world.overlay?.substrate_id ?? null,
     provinces, regions, markets, forces, links,
     goods: Object.fromEntries([...goods].sort().map(id => [id, world.commodities[id]?.name ?? id])),

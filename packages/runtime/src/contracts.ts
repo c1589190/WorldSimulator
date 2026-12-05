@@ -1,4 +1,4 @@
-import type { CanonicalWorldSnapshot, CommandContext, CommandReceipt, Id, MapTopology, PassageBlocker, ProvinceControl, StatRegion,
+import type { CanonicalWorldSnapshot, CommandContext, CommandReceipt, CurrencyPayment, Id, IncomePeriod, MonetarySystem, MapTopology, PassageBlocker, ProvinceControl, StatRegion,
   PoliticalMatter, TurnOptions, TurnPreview, WorldCommand } from "@worldsim/core";
 
 export type QueryView = "accounts" | "forces" | "logistics" | "mandates" | "intel" | "sna" | "map" | "capacity";
@@ -109,8 +109,63 @@ export interface PoliticalIdentity {
   readonly case_id?: Id;
 }
 
+export interface PopulationWork {
+  readonly unit_id: Id;
+  readonly activity: string;
+  readonly requested: number;
+  readonly approved: number;
+  readonly hours: number;
+}
+
+export interface PopulationRow {
+  readonly id: Id;
+  readonly name: string;
+  readonly country_id: Id;
+  readonly market_zone_id: Id;
+  readonly market: string;
+  readonly currency: Id | null;
+  readonly population: number;
+  readonly youth: number;
+  readonly working_age: number;
+  readonly elderly_disabled: number;
+  readonly military: number;
+  readonly employed: number | null;
+  readonly cash: number;
+  readonly income: IncomePeriod | null;
+  readonly economic_class: string | null;
+  readonly stratum: string | null;
+  readonly subsistence: number | null;
+  readonly cash_endurance: number | null;
+  readonly source?: string;
+  readonly work: readonly PopulationWork[];
+}
+
+export interface PopulationView {
+  readonly date: string;
+  readonly tick: number;
+  readonly rows: readonly PopulationRow[];
+  readonly previous?: Omit<PopulationView, "previous">;
+}
+
+export interface WorkbenchCurrency {
+  readonly reference: Id;
+  readonly currencies: Readonly<MonetarySystem["currencies"]>;
+  readonly rates: Readonly<MonetarySystem["rates"]>;
+}
+
+export interface TradeSettlement {
+  readonly batch_id: Id;
+  readonly good_id: Id;
+  readonly qty: number;
+  readonly from_country: Id;
+  readonly to_country: Id;
+  readonly payments: readonly (Omit<CurrencyPayment, "recipient_id"> & { readonly recipient_id?: Id })[];
+}
+
 export interface BriefingPacket extends RoundAnchor {
   readonly government?: GovernmentDisclosure;
+  readonly population?: readonly PopulationRow[];
+  readonly monetary?: WorkbenchCurrency;
   readonly political_identity?: PoliticalIdentity;
   readonly briefing_id: string;
   readonly seat_id: Id;
@@ -173,6 +228,7 @@ export interface MapForce {
 }
 
 export interface WorkbenchMap {
+  readonly monetary?: WorkbenchCurrency;
   readonly audience: "host" | "spectator" | "seat";
   readonly sim_date: string;
   readonly as_of_turn: number;
@@ -279,6 +335,7 @@ export interface SeatMessage extends DeliveryDraft {
 }
 
 export interface RoundPreparation {
+  readonly monetary?: WorkbenchCurrency;
   readonly round_id: Id;
   readonly branch: Id;
   readonly base_node_hash: string;
@@ -348,6 +405,7 @@ export interface FormalOffer {
 }
 
 export interface SeatReceipt {
+  readonly settlements?: readonly TradeSettlement[];
   readonly node_hash: string;
   readonly turn: number;
   readonly submission_status: DecisionSubmission["submission_status"];
@@ -430,6 +488,11 @@ export interface AdjudicationInput {
 }
 
 export interface WorkbenchLedger {
+  readonly monetary?: WorkbenchCurrency;
+  readonly settlements?: readonly TradeSettlement[];
+  readonly trade_constraints?: readonly { country_id: Id; market: string; good_id: Id; reason: string }[];
+  readonly audience?: "host" | "spectator" | "seat";
+  readonly currencies_by_country?: Readonly<Record<Id, readonly Id[]>>;
   readonly turn: number;
   readonly rows: CanonicalWorldSnapshot["sna_actor_logs"];
   readonly actors: Readonly<Record<Id, { readonly name: string; readonly country_id: Id }>>;

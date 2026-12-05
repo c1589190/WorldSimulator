@@ -1,5 +1,5 @@
 import type { DeliveryDraft, RoundPreparation, RoundStatus, SeatMessage } from "@worldsim/runtime";
-import type { InventoryAmendment } from "@worldsim/core";
+import type { OpeningAmendment } from "@worldsim/core";
 import { text } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
@@ -43,7 +43,7 @@ function showPayload(entry: DeliveryDraft) {
     text("p", "结束 " + (authority.lost.map(grant => grant.target.id).join("、") || "无")));
   if (packet) {
     details.append(text("p", `T${packet.turn} · ${packet.sim_date} · ${packet.scope_id} · ${packet.base_node_hash.slice(7, 19)}`),
-      text("pre", JSON.stringify({ 账面资料: packet.views, 情报: packet.intel }, null, 2)));
+      text("pre", JSON.stringify({ 账面资料: packet.views, ...(packet.monetary ? { 汇率: packet.monetary } : {}), 情报: packet.intel }, null, 2)));
   }
   if (receipt) details.append(text("pre", JSON.stringify({ 回执: receipt, 裁定: decisions }, null, 2)));
   if (previous_decisions?.length) details.append(text("pre", JSON.stringify({ 交接原单: previous_decisions }, null, 2)));
@@ -78,22 +78,29 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
     }).finally(() => { busy = false; });
   }
 
-  function amendment(work: RoundPreparation) {
+  function amendment(work: RoundPreparation, fx = false) {
     const form = document.createElement("details");
-    form.append(text("summary", "预览期初库存更正"));
-    const actor = field("账本主体编号");
-    const good = field("商品编号");
-    const before = field("原数值", "number");
+    form.append(text("summary", fx ? "预览期初汇率变更" : "预览期初库存更正"));
+    const actor = field(fx ? "币种代码" : "账本主体编号");
+    const good = field(fx ? "生效日期" : "商品编号", fx ? "date" : "text");
+    if (fx) good.input.value = work.sim_date;
+    const before = field(fx ? "原报价（首次登记留空）" : "原数值", "number");
+    if (fx) actor.input.addEventListener("input", () => {
+      before.input.value = String(work.monetary?.rates[actor.input.value.toUpperCase()]?.rate ?? "");
+    });
     const after = field("更正后数值", "number");
     const source = field("资料来源");
     const reason = field("更正理由");
     const diff = document.createElement("div");
-    const read = (): InventoryAmendment => {
-      if ([actor, good, before, after, source, reason].some(item => !item.input.value.trim())) throw new Error("请填写所有更正字段。");
+    const read = (): OpeningAmendment => {
+      if ([actor, good, after, source, reason, ...(fx ? [] : [before])].some(item => !item.input.value.trim())) throw new Error("请填写所有更正字段。");
+      if (fx) return { kind: "exchange_rate", currency: actor.input.value.trim().toUpperCase(), effective_date: good.input.value,
+        before: before.input.value ? before.input.valueAsNumber : null, after: after.input.valueAsNumber,
+        source: source.input.value, reason: reason.input.value };
       return { kind: "inventory", actor_id: actor.input.value, good_id: good.input.value,
         before: before.input.valueAsNumber, after: after.input.valueAsNumber, source: source.input.value, reason: reason.input.value };
     };
-    let ticket: { change: InventoryAmendment; digest: string } | undefined;
+    let ticket: { change: OpeningAmendment; digest: string } | undefined;
     const commit = button("审签更正", () => action(async () => {
       if (!ticket || JSON.stringify(ticket.change) !== JSON.stringify(read())) throw new Error("字段已修改，请重新预览。");
       await client.call("gm_commit_preparation_amendment", { round_id: work.round_id, ...ticket });
@@ -109,7 +116,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
           { round_id: work.round_id, change });
         if (!active) return;
         ticket = { change, digest: result.digest };
-        diff.replaceChildren(text("p", `${result.sim_date} · ${change.actor_id} / ${change.good_id} · ${change.before} → ${change.after}`));
+        diff.replaceChildren(text("p", `${result.sim_date} · ${change.kind === "inventory" ? change.actor_id + " / " + change.good_id : change.currency + " → " + work.monetary?.reference} · ${change.before ?? "首次登记"} → ${change.after}`));
         commit.hidden = false;
       };
       void request().catch(error => { if (active) diff.textContent = error instanceof Error ? error.message : "预览失败"; });
@@ -158,7 +165,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
     } else {
       const arg = { round_id: work.round_id };
       tools.append(text("p", `T${work.turn} · ${roundLabels[work.state]} · ${work.sim_date} · ${work.base_node_hash.slice(7, 19)}`));
-      if (work.state === "preparing") tools.append(amendment(work),
+      if (work.state === "preparing") tools.append(amendment(work), ...(work.monetary ? [amendment(work, true)] : []),
         button("锁定期初", () => action(() => client.call("gm_lock_round_base", arg))));
       if (work.state === "preparing" || work.state === "locked") tools.append(
         button("重新生成草稿", () => action(() => client.call("gm_regenerate_round_drafts", arg))));

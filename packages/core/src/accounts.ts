@@ -2,6 +2,7 @@ import type { Actor, Amounts, Id } from "./domain.js";
 import { liquidMoney, poolLoans } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { UnitProduction } from "./production.js";
+import { exchange } from "./monetary.js";
 import { referencePrice } from "./rounds.js";
 import type { JsonObject, WorldState } from "./snapshot.js";
 import { addAmount, amount, orderedKeys, orderedValues, sumAmounts } from "./state.js";
@@ -33,9 +34,10 @@ export function recordAccounts(
       transfersByUnit.set(unitId, (transfersByUnit.get(unitId) ?? 0) + event.qty);
     }
     if (event.payer !== null && event.payee !== null) {
-      const category = sam[event.category] ?? {};
+      const categoryId = event.currency ? event.category + "/" + event.currency : event.category;
+      const category = sam[categoryId] ?? {};
       addAmount(category, JSON.stringify([event.payer, event.payee]), event.qty);
-      sam[event.category] = category;
+      sam[categoryId] = category;
     }
   }
 
@@ -46,6 +48,7 @@ export function recordAccounts(
     const operatingResidual = meta.market_output_value - meta.intermediate_value - meta.wages_accrued - meta.depreciation;
     const selfEmployed = world.actors[meta.operator]?.actor_type === "pop";
     return {
+      ...(world.monetary ? { currency: world.actors[meta.operator]!.currency!, constant_price_currency: world.monetary.reference_currency } : {}),
       tick: world.tick, unit_id: meta.id, operator_id: meta.operator, market_zone_id: meta.zone,
       actual_scale: meta.scale, installed_scale: meta.installed_scale, bottleneck: meta.bottleneck,
       output_qty: meta.outputs, output_current_price: meta.market_output_value, output_constant_price: meta.constant_price_output,
@@ -58,6 +61,12 @@ export function recordAccounts(
     };
   });
 
+  const priorRates = new Map<Id, number>();
+  if (world.monetary) for (const row of opening.sna_actor_logs) {
+    if (typeof row.actor_id === "string" && row.tick === opening.tick && typeof row.reporting_rate === "number") {
+      priorRates.set(row.actor_id, row.reporting_rate);
+    }
+  }
   const actors: JsonObject[] = orderedValues(world.actors).map(actor => {
     const original = opening.actors[actor.id];
     const stocks = { ...actor.inventory };
@@ -82,7 +91,14 @@ export function recordAccounts(
       .reduce((sum, claim) => sum + valueOfClaim(claim.asset, claim.arrears), 0);
     const netWorth = liquidMoney(actor) + closingValue + loanAssets + fundValue + receivables -
       sumAmounts(actor.loans) - depositLiabilities - payables;
+    const reference = world.monetary?.reference_currency;
+    const rate = reference && actor.currency ? exchange(world, 1, actor.currency, reference) : undefined;
+    const oldRate = reference && actor.currency ? (priorRates.get(actor.id) ?? exchange(opening, 1, actor.currency, reference)) : undefined;
     return {
+      ...(reference ? { currency: actor.currency!, reporting_currency: reference, reporting_rate: rate ?? null,
+        reporting_cash: rate === undefined ? null : actor.cash * rate,
+        reporting_net_worth: rate === undefined ? null : netWorth * rate,
+        opening_cash_fx_revaluation: rate === undefined || oldRate === undefined ? null : (original?.cash ?? 0) * (rate - oldRate) } : {}),
       tick: world.tick, actor_id: actor.id, country_id: actor.country_id, actor_type: actor.actor_type,
       opening_liquid: original ? liquidMoney(original) : 0, closing_liquid: liquidMoney(actor),
       cash: actor.cash, deposits: sumAmounts(actor.deposits), loans_payable: sumAmounts(actor.loans),

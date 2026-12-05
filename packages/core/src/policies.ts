@@ -1,3 +1,4 @@
+import { openingPrice, priceFloor } from "./monetary.js";
 import { effectiveMandates } from "./authority.js";
 import { CommandGate, executeCommand, type ApplyPhase, type WorldCommand } from "./commands.js";
 import type { Amounts, Id, Mandate, Pop } from "./domain.js";
@@ -81,7 +82,7 @@ export function releaseAdaptiveReserves(
     const localPop = orderedValues(world.actors).filter((actor): actor is Pop => actor.actor_type === "pop" && actor.market_zone_id === holder.market_zone_id);
     const people = localPop.reduce((sum, pop) => sum + population(pop), 0);
     const satisfaction = people > 0 ? localPop.reduce((sum, pop) => sum + population(pop) * pop.l1_satisfaction, 0) / people : 1;
-    const priceRatio = referencePrice(world, holder.market_zone_id, rule.good_id) / Math.max(0.05, good.base_price);
+    const priceRatio = referencePrice(world, holder.market_zone_id, rule.good_id) / Math.max(priceFloor(world, holder.market_zone_id), openingPrice(world, holder.market_zone_id, good));
     if (priceRatio < rule.trigger_price_ratio && satisfaction >= rule.trigger_satisfaction) continue;
     const qty = Math.min(rule.maximum_release, amount(holder.isolated_reserves, rule.good_id) * rule.share);
     if (qty <= QUANTITY_EPSILON) continue;

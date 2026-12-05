@@ -1,4 +1,5 @@
 import { SKILL_ORDER, type Amounts, type Id } from "./domain.js";
+import { validateMonetary } from "./monetary.js";
 import type { WorldState } from "./snapshot.js";
 import { finiteQuantity, orderedKeys, orderedValues, requireEntry } from "./state.js";
 
@@ -26,6 +27,7 @@ export function validateOpening(world: WorldState): void {
       if (!id || records[id]?.id !== id) throw new Error(`${table}键与全局编号不一致 ${id}`);
     }
   }
+  validateMonetary(world);
   const store = (stock: Amounts, context: string) => {
     counts(stock, context);
     for (const id of orderedKeys(stock)) {

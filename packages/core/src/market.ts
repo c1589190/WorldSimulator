@@ -1,5 +1,6 @@
 import { effectiveMandates, effectivePriceCap } from "./authority.js";
 import type { Actor, Commodity, Id } from "./domain.js";
+import { openingPrice, priceFloor } from "./monetary.js";
 import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { compareIds, type WorldState } from "./snapshot.js";
@@ -60,7 +61,7 @@ interface PriceQuote {
 
 function quote(
   buyers: readonly BuyIntent[], supply: number, base: number, previous: number,
-  cap: number | undefined, signalStockout: boolean,
+  cap: number | undefined, signalStockout: boolean, floor: number,
 ): PriceQuote {
   const active = buyers.filter(buyer => buyer.desired_qty > 0 && buyer.budget > 0 && buyer.max_price > 0);
   const ceiling = cap ?? Infinity;
@@ -75,7 +76,7 @@ function quote(
   if (cap !== undefined && totalDemand(active, cap) > supply) return { price: cap, tiered: true };
   if (totalDemand(active, past) === supply) return { price: past, tiered: false };
 
-  const lower = Math.min(Math.max(0.4 * base, 0.05), ceiling);
+  const lower = Math.min(Math.max(0.4 * base, floor), ceiling);
   const upper = Math.max(lower, Math.min(12 * base, willingness, Math.max(previous * 2.5, 4 * base), ceiling));
   const lowerDemand = totalDemand(active, lower);
   if (lowerDemand <= supply) {
@@ -163,7 +164,7 @@ export function clearPool(
     const buyer = requireEntry(world.actors, intent.buyer_id, "买方");
     if (buyer.market_zone_id !== zoneId) throw new Error(`买方不在出清市场区 ${buyer.id}`);
     const remaining = budgetByActor.get(buyer.id) ?? spendableMoney(buyer);
-    const budget = canBuy(world, buyer, good) ? Math.max(0, Math.min(remaining, intent.budget)) : 0;
+    const budget = (!world.monetary || buyer.currency === zone.currency) && canBuy(world, buyer, good) ? Math.max(0, Math.min(remaining, intent.budget)) : 0;
     budgetByActor.set(buyer.id, remaining - budget);
     buyers.push({ ...intent, budget });
   }
@@ -176,12 +177,13 @@ export function clearPool(
   const sellers = [...offered.entries()].sort(([a], [b]) => compareIds(a, b)).map(([id, qty]) => {
     const seller = requireEntry(world.actors, id, "卖方");
     if (seller.market_zone_id !== zoneId) throw new Error(`卖方不在出清市场区 ${id}`);
-    return { seller, qty: Math.min(qty, offerLimit(seller, goodId)) };
+    return { seller, qty: world.monetary && seller.currency !== zone.currency ? 0 : Math.min(qty, offerLimit(seller, goodId)) };
   }).filter(offer => offer.qty > 0);
   const supply = sellers.reduce((sum, seller) => sum + seller.qty, 0);
-  const base = Math.max(0.05, good.base_price);
-  const previous = Math.max(0.05, lookup(zone.prices, goodId) ?? base);
-  const { price, tiered } = quote(buyers, supply, base, previous, effectivePriceCap(world, zoneId, goodId), signalStockout);
+  const floor = priceFloor(world, zoneId);
+  const base = Math.max(floor, openingPrice(world, zoneId, good));
+  const previous = Math.max(floor, lookup(zone.prices, goodId) ?? base);
+  const { price, tiered } = quote(buyers, supply, base, previous, effectivePriceCap(world, zoneId, goodId), signalStockout, floor);
   const demand = buyers.map(buyer => atPrice(buyer, price));
   const tierDemand = new Map<number, number>();
   for (const [index, buyer] of buyers.entries()) {

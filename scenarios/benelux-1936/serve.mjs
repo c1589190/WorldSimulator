@@ -9,10 +9,12 @@ const { values } = parseArgs({ options: {
   map: { type: "string", default: "local_maps/compiled/europe/substrate.json" },
   history: { type: "string", default: "../WorldSimulator_old/runtime/scenario-1936/dsh-research" },
   port: { type: "string", default: "4142" },
+  currencies: { type: "boolean", default: false },
+  "population-demo": { type: "boolean", default: false },
 } });
 const port = Number(values.port);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("运行时端口无效");
-const { world, settings, profiles, estate } = await openBenelux(values.map, values.history);
+const { world, settings, profiles, estate } = await openBenelux(values.map, values.history, { populationDemo: values["population-demo"], currencies: values.currencies });
 const directory = resolve(values.dir);
 await mkdir(dirname(directory), { recursive: true });
 await mkdir(directory, { mode: 0o700 });

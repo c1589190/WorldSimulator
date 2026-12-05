@@ -113,6 +113,7 @@ export interface Recipe {
 }
 
 interface ActorAccount {
+  currency?: Id;
   id: Id;
   name: string;
   country_id: Id;
@@ -135,6 +136,7 @@ export interface IncomePeriod {
 }
 
 export interface Pop extends ActorAccount {
+  cohort_source?: string;
   actor_type: "pop";
   urban_rural: LocationKind;
   youth: number;

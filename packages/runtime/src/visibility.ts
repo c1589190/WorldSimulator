@@ -4,6 +4,8 @@ import type {
   DecisionSeat,
 } from "./contracts.js";
 import { digest } from "./store.js";
+import { currenciesAt } from "./currency-view.js";
+import { populationRows } from "./population.js";
 import { createMapProjection } from "./map-projection.js";
 
 export type ErrorCode =
@@ -78,6 +80,7 @@ function projectedViews(
       const actor = own(world.actors, id);
       if (!actor) return [];
       return [{ id, value: {
+        ...(world.monetary ? { currency: actor.currency! } : {}),
         id, name: actor.name, actor_type: actor.actor_type, market_zone_id: actor.market_zone_id,
         cash: actor.cash, inventory: actor.inventory, isolated_reserves: actor.isolated_reserves,
         deposits: actor.deposits, loans: actor.loans,
@@ -135,7 +138,11 @@ export function createBriefing(
       }) : [];
   const map = scope.allowed_query_views.includes("map")
     ? createMapProjection(base, "seat", { scope, intel, ancestors }) : undefined;
-  const payload = { ...anchor, seat_id: scope.seat_id, scope_id: scope.scope_id, sim_date: base.sim_date, deadline,
+  const owners = new Set(scope.owned_actor_ids);
+  const population = scope.allowed_query_views.includes("sna") && owners.size
+    ? populationRows(base.snapshot, id => owners.has(id)) : [];
+  const money = scope.allowed_query_views.some(view => ["accounts", "map", "logistics"].includes(view)) ? currenciesAt(base.snapshot) : undefined;
+  const payload = { ...anchor, ...(money ? { monetary: money } : {}), ...(population.length ? { population } : {}), seat_id: scope.seat_id, scope_id: scope.scope_id, sim_date: base.sim_date, deadline,
     views, intel, ...(map === undefined ? {} : { map }) };
   return { ...payload, briefing_id: digest(payload) };
 }

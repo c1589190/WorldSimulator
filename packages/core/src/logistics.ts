@@ -3,6 +3,8 @@ import type { Actor, Commodity, Id, Mandate, TransitBatch, TransportLink } from 
 import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { canBuy, compareIntents, debitSale, offerLimit, type BuyIntent, type SellOffer } from "./market.js";
+import { exchange, linkFees, openingPrice, priceFloor } from "./monetary.js";
+import { payableQuantity, settlePayments, shippingPayments, shippingReserveDemand, type CurrencyPayment, type Payment } from "./settlement.js";
 import { compareIds, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
 import { addAmount, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
 
@@ -33,7 +35,7 @@ export interface LogisticsDiagnostic {
   exported: number;
   arrived: number;
   effective_demand: number;
-  unshipped_reason: "no_effective_demand" | "passage_or_capacity" | "price_or_priority" | null;
+  unshipped_reason: "no_effective_demand" | "passage_or_capacity" | "price_or_priority" | "fx_liquidity" | "buyer_budget" | "missing_quote" | null;
 }
 
 export interface LogisticsResult {
@@ -41,6 +43,7 @@ export interface LogisticsResult {
   readonly arrivals: TransitBatch[];
   readonly diagnostics: LogisticsDiagnostic[];
   readonly route_flows?: RouteFlow[];
+  readonly settlements?: { batch_id: Id; payments: CurrencyPayment[] }[];
 }
 
 interface RouteFlow {
@@ -123,13 +126,18 @@ function compareRoute(a: Route, b: Route): number {
 }
 
 export function cheapestRoutes(
-  world: WorldState, origin: Id, remaining: ReadonlyMap<Id, number>, minimumLoad = 0,
+  world: WorldState, origin: Id, remaining: ReadonlyMap<Id, number>, minimumLoad = 0, payer?: Actor,
 ): Route[] {
   const outgoing = new Map<Id, TransportLink[]>();
   for (const link of orderedValues(world.transport_links)) {
     if ((remaining.get(link.id) ?? 0) <= minimumLoad || !winningPassage(world, link)) continue;
     finiteQuantity(link.unit_freight_cost, "单位运费");
     finiteQuantity(link.unit_tariff, "单位关税");
+    if (world.monetary && !Number.isFinite(linkFees(world, link, payer))) continue;
+    if (world.monetary && payer) {
+      const reserves = shippingReserveDemand(world, payer, link);
+      if (!reserves || [...reserves].some(([id, fee]) => fee > 0 && spendableMoney(world.actors[id]!) <= QUANTITY_EPSILON)) continue;
+    }
     const group = outgoing.get(link.from_zone_id) ?? [];
     group.push(link);
     outgoing.set(link.from_zone_id, group);
@@ -145,7 +153,7 @@ export function cheapestRoutes(
       const next: Route = {
         zone: link.to_zone_id,
         ended_with_delay: link.transit_delay > 0,
-        cost: current.cost + link.unit_freight_cost + link.unit_tariff,
+        cost: world.monetary ? current.cost + linkFees(world, link, payer) : current.cost + link.unit_freight_cost + link.unit_tariff,
         links: [...current.links, link.id],
       };
       const at = key(next.zone, next.ended_with_delay);
@@ -168,11 +176,13 @@ interface Candidate {
   readonly originPrice: number;
   readonly rank: number;
   readonly score: number;
+  readonly score_currency?: Id;
   readonly corridor: string;
+  readonly payment?: readonly Payment[];
 }
 
 function compareCandidates(a: Candidate, b: Candidate): number {
-  return a.rank - b.rank || b.score - a.score ||
+  return a.rank - b.rank || compareIds(a.score_currency ?? "", b.score_currency ?? "") || b.score - a.score ||
     compareIntents(a.bid.request, b.bid.request) || compareIds(a.offer.seller.id, b.offer.seller.id) ||
     compareIds(a.offer.request.good_id, b.offer.request.good_id) || compareRoute(a.route, b.route);
 }
@@ -185,12 +195,13 @@ export class SeasonLogistics {
   readonly #result: LogisticsResult;
   readonly #zoneGoods = new Map<string, LogisticsDiagnostic>();
   #nextBatch = 1;
+  readonly #blocked = new Map<Id, LogisticsDiagnostic["unshipped_reason"]>();
 
   constructor(world: WorldState, journal: Journal, policy: LogisticsPolicy, recordRouteFlows = false) {
     this.#world = world;
     this.#journal = journal;
     this.#policy = policy;
-    this.#result = { arrivals: [], dispatches: [], diagnostics: [], ...(recordRouteFlows ? { route_flows: [] } : {}) };
+    this.#result = { arrivals: [], dispatches: [], diagnostics: [], ...(world.monetary ? { settlements: [] } : {}), ...(recordRouteFlows ? { route_flows: [] } : {}) };
     this.#remaining = new Map();
     for (const link of orderedValues(world.transport_links)) {
       finiteQuantity(link.phys_capacity, "通道运力");
@@ -281,15 +292,24 @@ export class SeasonLogistics {
       target_zone: buyer.market_zone_id, eta_tick: world.tick + last.transit_delay,
       status: last.transit_delay > 0 ? "in_transit" : "arrived",
     };
-    const payment = transferMoney(world, buyer, seller, qty * originPrice, "market_trade", this.#journal, batch.batch_id);
-    if (qty * originPrice - payment > QUANTITY_EPSILON) throw new Error(`物流货款与扣款不符 ${batch.batch_id}`);
-    seller.tick_operating_income += payment;
+    let cost = qty * (originPrice + route.cost);
+    if (candidate.payment) {
+      const settled = settlePayments(world, buyer, candidate.payment, qty, this.#journal, batch.batch_id);
+      this.#result.settlements!.push({ batch_id: batch.batch_id, payments: settled.payments });
+      cost = settled.cost;
+    } else {
+      const payment = transferMoney(world, buyer, seller, qty * originPrice, "market_trade", this.#journal, batch.batch_id);
+      if (qty * originPrice - payment > QUANTITY_EPSILON) throw new Error(`物流货款与扣款不符 ${batch.batch_id}`);
+      seller.tick_operating_income += payment;
+    }
     debitSale(seller, good.id, qty);
     for (const link of path) {
-      this.#fee(buyer, requireEntry(world.actors, link.carrier_org_id, "承运人"),
-        qty * link.unit_freight_cost, "freight", batch.batch_id);
-      if (link.unit_tariff) this.#fee(buyer, requireEntry(world.actors, link.customs_org_id!, "海关"),
-        qty * link.unit_tariff, "tariff", batch.batch_id);
+      if (!candidate.payment) {
+        this.#fee(buyer, requireEntry(world.actors, link.carrier_org_id, "承运人"),
+          qty * link.unit_freight_cost, "freight", batch.batch_id);
+        if (link.unit_tariff) this.#fee(buyer, requireEntry(world.actors, link.customs_org_id!, "海关"),
+          qty * link.unit_tariff, "tariff", batch.batch_id);
+      }
       this.#consumeCapacity(link, good, qty);
     }
     this.#result.dispatches.push(batch);
@@ -308,7 +328,7 @@ export class SeasonLogistics {
     });
     offer.remaining -= qty;
     bid.remaining -= qty;
-    bid.budget = Math.max(0, bid.budget - qty * (originPrice + route.cost));
+    bid.budget = Math.max(0, bid.budget - cost);
   }
 
   transferStock(
@@ -322,7 +342,7 @@ export class SeasonLogistics {
     while (remaining > QUANTITY_EPSILON) {
       const available = sender[bucket][goodId] ?? 0;
       if (available <= QUANTITY_EPSILON) break;
-      const paths = cheapestRoutes(world, sender.market_zone_id, this.#remaining, QUANTITY_EPSILON * good.unit_transport_load);
+      const paths = cheapestRoutes(world, sender.market_zone_id, this.#remaining, QUANTITY_EPSILON * good.unit_transport_load, sender);
       const route = paths.find(path => path.zone === receiver.market_zone_id);
       if (!route) break;
       const path = route.links.map(id => requireEntry(world.transport_links, id, "调拨线路"));
@@ -330,8 +350,10 @@ export class SeasonLogistics {
       const payable = path.reduce((sum, link) => sum +
         (sender.id !== link.carrier_org_id ? link.unit_freight_cost : 0) +
         (sender.id !== link.customs_org_id ? link.unit_tariff : 0), 0);
-      const qty = Math.min(remaining, available, load / good.unit_transport_load,
-        payable > 0 ? spendableMoney(sender) / payable : remaining);
+      const payments = world.monetary ? shippingPayments(world, sender, path) : undefined;
+      const qty = payments
+        ? payableQuantity(world, sender, payments, Math.min(remaining, available, load / good.unit_transport_load), spendableMoney(sender)).qty
+        : Math.min(remaining, available, load / good.unit_transport_load, payable > 0 ? spendableMoney(sender) / payable : remaining);
       if (qty <= QUANTITY_EPSILON) break;
       for (const link of path) {
         requireEntry(world.actors, link.carrier_org_id, "承运人");
@@ -346,12 +368,18 @@ export class SeasonLogistics {
         eta_tick: world.tick + last.transit_delay, status: route.ended_with_delay ? "in_transit" : "arrived",
         destination_bucket: target,
       };
+      if (payments) {
+        const settled = settlePayments(world, sender, payments, qty, this.#journal, batch.batch_id);
+        this.#result.settlements!.push({ batch_id: batch.batch_id, payments: settled.payments });
+      }
       addAmount(sender[bucket], goodId, -qty);
       for (const link of path) {
-        this.#fee(sender, requireEntry(world.actors, link.carrier_org_id, "承运人"),
-          qty * link.unit_freight_cost, "freight", batch.batch_id);
-        if (link.unit_tariff) this.#fee(sender, requireEntry(world.actors, link.customs_org_id!, "海关"),
-          qty * link.unit_tariff, "tariff", batch.batch_id);
+        if (!payments) {
+          this.#fee(sender, requireEntry(world.actors, link.carrier_org_id, "承运人"),
+            qty * link.unit_freight_cost, "freight", batch.batch_id);
+          if (link.unit_tariff) this.#fee(sender, requireEntry(world.actors, link.customs_org_id!, "海关"),
+            qty * link.unit_tariff, "tariff", batch.batch_id);
+        }
         this.#consumeCapacity(link, good, qty);
       }
       if (route.ended_with_delay) last.in_transit.push(batch);
@@ -377,9 +405,20 @@ export class SeasonLogistics {
     const good = requireEntry(world.commodities, offer.request.good_id, "商品");
     const origin = requireEntry(world.market_zones, offer.seller.market_zone_id, "起运市场区");
     const target = requireEntry(world.market_zones, bid.buyer.market_zone_id, "目标市场区");
-    const originPrice = Math.max(0.05, lookup(origin.prices, good.id) ?? good.base_price);
-    const targetPrice = Math.max(0.05, lookup(target.prices, good.id) ?? good.base_price);
+    const localPrice = Math.max(priceFloor(world, origin.id), lookup(origin.prices, good.id) ?? openingPrice(world, origin.id, good));
+    const targetPrice = Math.max(priceFloor(world, target.id), lookup(target.prices, good.id) ?? openingPrice(world, target.id, good));
     const cap = effectivePriceCap(world, target.id, good.id) ?? Infinity;
+    const terms = world.monetary?.invoices?.filter(item => item.from_zone === origin.id && item.to_zone === target.id);
+    const invoice = terms?.find(item => item.good_id === good.id) ?? terms?.find(item => !item.good_id);
+    const invoiceCurrency = invoice?.currency ?? origin.currency;
+    const quote = invoice?.unit_price ?? exchange(world, localPrice, origin.currency, invoiceCurrency);
+    const originPrice = world.monetary && quote !== undefined
+      ? exchange(world, quote, invoiceCurrency, target.currency) : world.monetary ? undefined : localPrice;
+    const block = JSON.stringify([origin.id, good.id]);
+    if (originPrice === undefined || quote === undefined) {
+      this.#blocked.set(block, "missing_quote");
+      return undefined;
+    }
     const price = originPrice + route.cost;
     const authorizedPriority = route.links.map(id => winningPassage(world, world.transport_links[id]!)!);
     const foodPriority = this.#policy === "mandated_food_priority" && good.tier === "L1" &&
@@ -394,20 +433,31 @@ export class SeasonLogistics {
     const corridor = JSON.stringify([offer.seller.id, target.id, good.id]);
     const convergenceLimit = offer.request.qty * Math.min(1, 0.25 + 0.45 * margin / originPrice);
     const maxLoad = Math.min(...route.links.map(id => this.#remaining.get(id)!));
-    const qty = Math.min(
+    let qty = Math.min(
       offer.remaining, offerLimit(offer.seller, good.id), bid.remaining,
       Math.min(bid.budget, spendableMoney(bid.buyer)) / price, maxLoad / good.unit_transport_load,
       Math.max(0, convergenceLimit - (used.get(corridor) ?? 0)),
     );
+    let payment: Payment[] | undefined;
+    if (world.monetary) {
+      payment = [{ recipient: offer.seller, category: "market_trade", currency: invoiceCurrency, perUnit: quote },
+        ...shippingPayments(world, bid.buyer, route.links.map(id => world.transport_links[id]!))];
+      const payable = payableQuantity(world, bid.buyer, payment, qty, bid.budget);
+      qty = payable.qty;
+      if (qty <= QUANTITY_EPSILON && payable.reason) this.#blocked.set(block, payable.reason);
+    }
     if (qty <= QUANTITY_EPSILON) return undefined;
     const rank = Math.max(...authorizedPriority.map(pass => pass.params.transport_priority ?? 0));
-    return { offer, bid, route, quantity: qty, originPrice, score: margin / good.unit_transport_load,
+    const reportingMargin = world.monetary ? exchange(world, margin, target.currency, world.monetary.reference_currency) : margin;
+    return { offer, bid, route, quantity: qty, originPrice, score: (reportingMargin ?? margin) / good.unit_transport_load,
+      ...(reportingMargin === undefined ? { score_currency: target.currency } : {}), ...(payment ? { payment } : {}),
       rank: foodPriority ? Math.min(-1, rank) : rank, corridor };
   }
 
   clear(offers: readonly FreightOffer[], bids: readonly FreightBid[]): LogisticsResult {
     const world = this.#world;
     const seen = new Set<string>();
+    this.#blocked.clear();
     const stock: AvailableOffer[] = offers.map(request => {
       finiteQuantity(request.qty, "出口供给");
       finiteQuantity(request.committed_local ?? 0, "本地预留");
@@ -431,9 +481,9 @@ export class SeasonLogistics {
       for (const qty of [request.desired_qty, request.budget, request.max_price]) finiteQuantity(qty, "运输需求");
       const buyer = requireEntry(world.actors, request.buyer_id, "进口方");
       const good = requireEntry(world.commodities, request.good_id, "商品");
-      const price = world.market_zones[buyer.market_zone_id]?.prices[good.id] ?? good.base_price;
-      const qty = canBuy(world, buyer, good) && good.trade_access === "public" && request.max_price > 0
-        ? Math.min(request.desired_qty, request.budget / Math.min(Math.max(0.05, price), request.max_price)) : 0;
+      const price = world.market_zones[buyer.market_zone_id]?.prices[good.id] ?? openingPrice(world, buyer.market_zone_id, good);
+      const qty = (!world.monetary || buyer.currency === world.market_zones[buyer.market_zone_id]?.currency) && canBuy(world, buyer, good) && good.trade_access === "public" && request.max_price > 0
+        ? Math.min(request.desired_qty, request.budget / Math.min(Math.max(priceFloor(world, buyer.market_zone_id), price), request.max_price)) : 0;
       this.#diagnostic(buyer.market_zone_id, good.id).effective_demand += qty;
       return { request, buyer, remaining: qty, budget: request.budget };
     });
@@ -443,16 +493,16 @@ export class SeasonLogistics {
       const routes = new Map<Id, Route[]>();
       let best: Candidate | undefined;
       for (const offer of stock) {
-        if (offer.remaining <= QUANTITY_EPSILON) continue;
+        if (offer.remaining <= QUANTITY_EPSILON || (world.monetary && offer.seller.currency !== world.market_zones[offer.seller.market_zone_id]?.currency)) continue;
         const origin = offer.seller.market_zone_id;
-        const paths = routes.get(origin) ?? cheapestRoutes(world, origin, this.#remaining, QUANTITY_EPSILON);
-        routes.set(origin, paths);
-        for (const route of paths) {
-          for (const buyer of buyers) {
-            if (
-              buyer.request.good_id !== offer.request.good_id || buyer.buyer.market_zone_id !== route.zone ||
-              buyer.remaining <= QUANTITY_EPSILON
-            ) continue;
+        for (const buyer of buyers) {
+          if (buyer.request.good_id !== offer.request.good_id || buyer.remaining <= QUANTITY_EPSILON) continue;
+          const payer = world.monetary ? buyer.buyer : undefined;
+          const key = payer ? JSON.stringify([origin, payer.id]) : origin;
+          const paths = routes.get(key) ?? cheapestRoutes(world, origin, this.#remaining, QUANTITY_EPSILON, payer);
+          routes.set(key, paths);
+          for (const route of paths) {
+            if (buyer.buyer.market_zone_id !== route.zone) continue;
             const candidate = this.#candidate(offer, buyer, route, used);
             if (candidate && (!best || compareCandidates(candidate, best) < 0)) best = candidate;
           }
@@ -467,8 +517,8 @@ export class SeasonLogistics {
       if (line.sellable - line.exported <= QUANTITY_EPSILON) continue;
       const demand = buyers.some(bid => bid.request.good_id === line.good_id &&
         bid.buyer.market_zone_id !== line.zone_id && bid.remaining > QUANTITY_EPSILON);
-      line.unshipped_reason = !demand ? "no_effective_demand" :
-        cheapestRoutes(world, line.zone_id, this.#remaining, QUANTITY_EPSILON).length ? "price_or_priority" : "passage_or_capacity";
+      line.unshipped_reason = !demand ? "no_effective_demand" : this.#blocked.get(JSON.stringify([line.zone_id, line.good_id])) ??
+        (cheapestRoutes(world, line.zone_id, this.#remaining, QUANTITY_EPSILON).length ? "price_or_priority" : "passage_or_capacity");
     }
     this.#result.diagnostics.sort((a, b) => compareIds(a.zone_id, b.zone_id) || compareIds(a.good_id, b.good_id));
     return this.#result;

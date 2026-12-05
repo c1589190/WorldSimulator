@@ -27,7 +27,7 @@ function absorbLoss(world: WorldState, pool: CreditPool, journal: Journal) {
     changeDeposit(pool, holder, -debit);
     if (holder.actor_type === "credit_pool") holder.capital_equity -= debit;
     pool.capital_equity += debit;
-    moneyEntry(journal, "deposit_haircut", id, null, debit, pool.id);
+    moneyEntry(journal, "deposit_haircut", id, null, debit, pool.id, -debit, debit, world.monetary ? holder.currency : undefined);
   }
   record(world, pool.id, null, "DepositHaircut", "信用池坏账损失按存款占比分摊", { amount: uncovered });
 }

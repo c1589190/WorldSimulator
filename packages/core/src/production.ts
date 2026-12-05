@@ -6,6 +6,7 @@ import {
 import { originateLoan, requirePool, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { requirePop, resetAllocations } from "./manpower.js";
+import { openingPrice } from "./monetary.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import {
   addAmount, amount, comparePriority, orderedKeys, orderedValues, QUANTITY_EPSILON,
@@ -251,7 +252,7 @@ export function produce(
         if (qty <= 0) continue;
         addAmount(operator.inventory, good, -qty);
         setAmount(inputs, good, qty);
-        intermediateValue += qty * (zone.prices[good] ?? requireEntry(world.commodities, good, "投入品").base_price);
+        intermediateValue += qty * (zone.prices[good] ?? openingPrice(world, zone.id, requireEntry(world.commodities, good, "投入品")));
         journal.push({ type: "flow", category: "input", good, from_zone: operator.market_zone_id,
           to_zone: null, qty, reference: unit.id });
       }
@@ -260,7 +261,7 @@ export function produce(
         const qty = amount(recipe.flow_outputs, id) * scale * climate;
         if (qty <= 0) continue;
         setAmount(outputs, id, qty);
-        currentValue += qty * (zone.prices[id] ?? good.base_price);
+        currentValue += qty * (zone.prices[id] ?? openingPrice(world, zone.id, good));
         realValue += qty * good.base_price;
         if (good.kind === "service") {
           services.push({ unit: unit.id, good: id, qty, embodied_inputs: inputs });

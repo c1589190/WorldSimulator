@@ -1,5 +1,6 @@
 import type { Actor, CreditPool, Id, LoanRecord, ResolutionRule } from "./domain.js";
 import { moneyEntry, type Journal, type MoneyCategory } from "./ledger.js";
+import { actorCurrency, sameCurrency } from "./monetary.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import {
   addAmount, amount, finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount, sumAmounts,
@@ -43,6 +44,7 @@ export function transferMoney(
 ): number {
   finiteQuantity(requested, "支付量");
   if (payer.id === payee.id || requested === 0) return 0;
+  if (!sameCurrency(world, payer, payee)) throw new Error("该支付需要同币账户或显式换汇");
   const creditAsEquity = category !== "loan_repayment";
   let remaining = requested;
   let paid = 0;
@@ -74,13 +76,14 @@ export function transferMoney(
 
   if (creditAsEquity) equitize(payer, -paid);
   if (creditAsEquity) equitize(payee, paid);
-  moneyEntry(journal, category, payer.id, payee.id, paid, reference, -paid, paid - internal);
+  moneyEntry(journal, category, payer.id, payee.id, paid, reference, -paid, paid - internal, actorCurrency(world, payer));
   return paid;
 }
 
 export function depositCash(actor: Actor, pool: CreditPool, requested: number, journal?: Journal): number {
   finiteQuantity(requested, "存款量");
   if (actor.id === pool.id) return 0;
+  if ((actor.currency || pool.currency) && actor.currency !== pool.currency) throw new Error("仅支持本币存款");
   const cash = actor.actor_type === "credit_pool" && actor.reserve_ratio >= 1
     ? Math.max(0, actor.cash - sumAmounts(actor.deposits_in))
     : actor.cash;
@@ -88,7 +91,7 @@ export function depositCash(actor: Actor, pool: CreditPool, requested: number, j
   actor.cash -= qty;
   pool.cash += qty;
   changeDeposit(pool, actor, qty);
-  moneyEntry(journal, "deposit_placement", actor.id, pool.id, qty, pool.id, 0, qty);
+  moneyEntry(journal, "deposit_placement", actor.id, pool.id, qty, pool.id, 0, qty, actor.currency);
   return qty;
 }
 
@@ -126,6 +129,7 @@ export function originateLoan(
 ): LoanRecord | null {
   finiteQuantity(request, "申请贷款额");
   if (borrower.id === pool.id) return null;
+  if (!sameCurrency(world, pool, borrower)) throw new Error("仅支持本币贷款");
   const workingCapital = terms.workingCapital ?? false;
   const loan = {
     loan_id: `LN-${pool.id}-${String(pool.next_loan_seq).padStart(4, "0")}`,
@@ -159,7 +163,7 @@ export function originateLoan(
   pool.next_loan_seq++;
   pool.loans_out[loan.loan_id] = loan;
   syncBorrower(pool, borrower);
-  moneyEntry(journal, "loan_origination", pool.reserve_ratio >= 1 ? pool.id : null, borrower.id, qty, loan.loan_id);
+  moneyEntry(journal, "loan_origination", pool.reserve_ratio >= 1 ? pool.id : null, borrower.id, qty, loan.loan_id, -qty, qty, actorCurrency(world, borrower));
   return loan;
 }
 
@@ -201,7 +205,7 @@ export function serviceLoans(world: WorldState, journal: Journal): void {
       pool.capital_equity -= qty;
       depositor.tick_claim_income += qty;
       equitize(depositor, qty);
-      moneyEntry(journal, "deposit_interest", null, id, qty, pool.id);
+      moneyEntry(journal, "deposit_interest", null, id, qty, pool.id, -qty, qty, actorCurrency(world, depositor));
     }
   }
 }

@@ -2,12 +2,12 @@ import type { Id } from "./domain.js";
 
 export type MoneyCategory =
   | "wage" | "claim" | "property_income" | "readiness_subsidy" | "tax" | "market_trade" | "freight" | "tariff"
-  | "loan_origination" | "loan_interest" | "loan_repayment" | "deposit_interest"
+  | "fx" | "loan_origination" | "loan_interest" | "loan_repayment" | "deposit_interest"
   | "deposit_haircut" | "deposit_placement" | "transfer" | "tuition" | "capital_spending" | "procurement";
 
 export type LedgerEntry =
   | { readonly type: "money"; readonly category: MoneyCategory; readonly payer: Id | null; readonly payee: Id | null;
-      readonly qty: number; readonly reference: Id | null;
+      readonly qty: number; readonly reference: Id | null; readonly currency?: Id;
       readonly payer_liquid_delta: number; readonly payee_liquid_delta: number }
   | { readonly type: "flow"; readonly category: "production" | "input" | "consumption" | "shipment" | "receipt" |
       "transfer" | "reserve" | "spoilage" | "salvage" | "service";
@@ -21,8 +21,8 @@ export type Journal = LedgerEntry[];
 
 export function moneyEntry(
   journal: Journal | undefined, category: MoneyCategory, payer: Id | null, payee: Id | null,
-  qty: number, reference: Id | null = null, payerDelta = -qty, payeeDelta = qty,
+  qty: number, reference: Id | null = null, payerDelta = -qty, payeeDelta = qty, currency?: Id,
 ): void {
-  if (qty > 0) journal?.push({ type: "money", category, payer, payee, qty, reference,
+  if (qty > 0) journal?.push({ type: "money", category, payer, payee, qty, reference, ...(currency ? { currency } : {}),
     payer_liquid_delta: payer === null ? 0 : payerDelta, payee_liquid_delta: payee === null ? 0 : payeeDelta });
 }

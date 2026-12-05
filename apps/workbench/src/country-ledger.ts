@@ -4,6 +4,13 @@ import { amount, text } from "./atlas-windows.js";
 import { action, grid, options } from "./political-forms.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
+const exchangeQuote = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
+
+const restrictions: Record<string, string> = {
+  no_effective_demand: "无有效需求", passage_or_capacity: "通行或运力约束", price_or_priority: "价格或优先级",
+  fx_liquidity: "清算外汇不足", buyer_budget: "买家预算不足", missing_quote: "缺少汇率报价",
+};
+
 const columns = [
   ["cash", "现金"], ["inventory_value", "库存价值"], ["loans_payable", "借款余额"], ["wage_income", "工资收入"],
   ["operating_income", "经营收入"], ["claim_income", "索取收入"], ["net_worth", "净值"],
@@ -14,14 +21,35 @@ export function mountCountryLedger(root: HTMLElement, client: RuntimeClient) {
   let revision = 0;
 
   function show(country: string, node: string, ledger: WorkbenchLedger) {
-    const detail = text("p", ledger.currency ? `金额以 ${ledger.currency} 计` : "记账币种未登记", "country-muted");
+    const currency = ledger.currencies_by_country?.[country]?.join("、") ?? ledger.currency;
+    const detail = text("p", currency ? `金额以 ${currency} 计` : "记账币种未登记", "country-muted");
     const accounts = ledger.rows.flatMap(row => {
       if (typeof row.actor_id !== "string" || ledger.actors[row.actor_id]?.country_id !== country) return [];
-      return [[ledger.actors[row.actor_id]!.name, ...columns.map(([id]) =>
+      return [[ledger.actors[row.actor_id]!.name, ...(ledger.monetary ? [String(row.currency ?? "—")] : []), ...columns.map(([id]) =>
         typeof row[id] === "number" ? amount.format(row[id] as number) : "—")]];
     });
     root.replaceChildren(text("h3", "本国账簿"), detail,
-      accounts.length ? grid(["账户", ...columns.map(([, label]) => label)], accounts) : text("p", "此节点暂无本国可见账表。"));
+      accounts.length ? grid(["账户", ...(ledger.monetary ? ["币种"] : []), ...columns.map(([, label]) => label)], accounts) : text("p", "此节点暂无本国可见账表。"));
+    if (ledger.monetary) {
+      const reference = ledger.monetary.reference;
+      root.append(text("h3", "货币与汇率"),
+        grid(["币种", "每单位折算 " + reference, "生效日期", "来源"], Object.entries(ledger.monetary.rates).map(([code, quote]) =>
+          [code, exchangeQuote.format(quote.rate), quote.effective_date, quote.source])));
+      const goods = new Map(ledger.goods.map(good => [good.id, good.name]));
+      const settlements = (ledger.settlements ?? []).filter(row => [row.from_country, row.to_country].includes(country));
+      if (settlements.length) {
+        root.append(text("h3", "当期跨币支付"),
+          grid(["批次", "商品", "结算用途", "合同金额", "付款", "收款"], settlements.flatMap(row =>
+            row.payments.filter(payment => payment.conversions.length).map(payment =>
+              [row.batch_id, goods.get(row.good_id) ?? row.good_id, ({ market_trade: "货款", freight: "运费", tariff: "关税" })[payment.category as "market_trade"] ?? payment.category,
+                amount.format(payment.invoice_amount) + " " + payment.invoice_currency,
+                amount.format(payment.paid) + " " + payment.payer_currency,
+                amount.format(payment.received) + " " + payment.recipient_currency]))));
+      }
+      const constraints = (ledger.trade_constraints ?? []).filter(row => row.country_id === country);
+      if (constraints.length) root.append(text("h3", "交易受限"), grid(["市场区", "商品", "原因"],
+        constraints.map(row => [row.market, goods.get(row.good_id) ?? row.good_id, restrictions[row.reason] ?? row.reason])));
+    }
     if (!ledger.countries.includes(country) || !ledger.goods.length) return;
     const selector = options("商品", ledger.goods.map(good => [good.id, good.name]));
     const result = text("div");

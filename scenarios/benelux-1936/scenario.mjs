@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { newWorld } from "@worldsim/core";
 import { coverage, history, sources } from "./history.mjs";
+import { configureBeneluxMoney } from "./currencies.mjs";
+import { addBelgianCohorts } from "./population.mjs";
 
 const prices = { grain: 12, coal: 3, iron: 4, steel: 24, fuel: 16 };
 const goodNames = { grain: "口粮折算品", coal: "煤炭", iron: "铁矿石", steel: "钢材", fuel: "燃油" };
@@ -185,7 +187,7 @@ function buildTrade(world, map) {
   return [...new Set([...edges.values()].map(entry => entry.rail.id))];
 }
 
-export async function openBenelux(substrateFile, historicalRoot) {
+export async function openBenelux(substrateFile, historicalRoot, { populationDemo = false, currencies = false } = {}) {
   const bytes = await readFile(substrateFile);
   const map = JSON.parse(bytes);
   const provinces = new Map(map.provinces.map(item => [item.id, item]));
@@ -203,6 +205,14 @@ export async function openBenelux(substrateFile, historicalRoot) {
   }
   buildCountries(world, settings, profiles);
   const rails = buildTrade(world, map);
+  if (populationDemo) addBelgianCohorts(world, settings);
+  if (currencies) {
+    configureBeneluxMoney(world, settings);
+    for (const [seat, profile] of Object.entries(profiles)) {
+      const code = world.actors[settings.scopes.find(scope => scope.seat_id === seat).owned_actor_ids[0]].currency;
+      profile.objective = profile.objective.replace("金额以校准币计", "金额以 " + code + " 计");
+    }
+  }
   settings.topology = { provinces: [...territory.keys()].map(id => {
     const { kind, neighbor_ids } = provinces.get(id);
     return { id, kind, neighbor_ids };

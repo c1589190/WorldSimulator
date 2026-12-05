@@ -273,7 +273,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
             require(item.treasury && location.country_id === country, "jurisdiction/" + item.id, "财政账户地块必须位于本国");
             if (!lookup(world.actors, item.treasury)) world.actors[item.treasury] = {
               id: item.treasury, name: item.name + "财政账户", country_id: country, node_id: location.id,
-              market_zone_id: location.market_zone_id, actor_type: "organization", org_kind: "government",
+              market_zone_id: location.market_zone_id, ...(world.monetary ? { currency: world.market_zones[location.market_zone_id]!.currency } : {}), actor_type: "organization", org_kind: "government",
               cash: 0, inventory: {}, isolated_reserves: {}, deposits: {}, loans: {},
               tick_claim_income: 0, tick_operating_income: 0, tick_wage_income: 0, preferred_credit_pool_id: null,
               reserve_spoilage_rate: 0, tax_rate: 0,

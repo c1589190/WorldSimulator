@@ -59,8 +59,13 @@ const noArgs = z.strictObject({});
 const atRound = z.strictObject({ round_id: id });
 const draftVersion = z.strictObject({ draft_id: id, version: z.number().int().positive(), digest: hash });
 const draftSelection = z.strictObject({ versions: z.array(draftVersion).min(1).max(100) });
-const amendment = z.strictObject({ kind: z.literal("inventory"), actor_id: id, good_id: id,
+const inventoryAmendment = z.strictObject({ kind: z.literal("inventory"), actor_id: id, good_id: id,
   before: z.number().nonnegative(), after: z.number().nonnegative(), source: z.string().min(1).max(8000), reason: z.string().min(1).max(8000) });
+
+const amendment = z.discriminatedUnion("kind", [inventoryAmendment, z.strictObject({
+  kind: z.literal("exchange_rate"), currency: id, before: z.number().positive().nullable(), after: z.number().positive(),
+  effective_date: z.iso.date(), source: z.string().trim().min(1).max(8000), reason: z.string().trim().min(1).max(8000),
+})]);
 
 const govPosition = z.strictObject({ branch, country: id.optional(), node_hash: hash.optional(), date: z.iso.date().optional() });
 const govRef = z.strictObject({ draft_id: id, version: z.number().int().positive() });
@@ -72,6 +77,8 @@ export const operations: Readonly<Record<string, Operation>> = {
   query_atlas: operation(all, "按节点读取获准的地图与决策席", true, atlasPosition, (r, t, a) => r.atlasView(t, a.branch, a.node_hash)),
   query_ledger: operation(all, "读取本视角的 SNA 账表和可查询产能目录", true, atlasPosition,
     (r, t, a) => r.ledgerView(t, a.branch, a.node_hash)),
+  query_population: operation(all, "按节点查看人口分组与季度经济状态", true, atlasPosition.extend({ country_id: id }),
+    (r, t, a) => r.populationView(t, a.branch, a.country_id, a.node_hash)),
   query_capacity: operation(all, "读取获准的四口径产能统计", true, atlasPosition.extend({ country_id: id, good_id: id }),
     (r, t, a) => r.capacityView(t, a.branch, a.country_id, a.good_id, a.node_hash)),
   export_seat_archive: operation(["host", "seat"], "导出本分支的获准席位简报、事实回执和战报原文", true,
@@ -131,9 +138,9 @@ export const operations: Readonly<Record<string, Operation>> = {
     r.cancelRoundPlan(t, a.round_id);
     return { round_id: a.round_id };
   }),
-  gm_preview_preparation_amendment: operation(gm, "预览期初库存更正", true,
+  gm_preview_preparation_amendment: operation(gm, "预览期初库存或汇率变更", true,
     atRound.extend({ change: amendment }), (r, t, a) => r.previewPreparationAmendment(t, a.round_id, a.change)),
-  gm_commit_preparation_amendment: operation(gm, "审签期初库存更正", false,
+  gm_commit_preparation_amendment: operation(gm, "审签期初库存或汇率变更", false,
     atRound.extend({ change: amendment, digest: hash }), (r, t, a) => r.commitPreparationAmendment(t, a.round_id, a.change, a.digest)),
   gm_list_delivery_drafts: operation(gm, "查看草稿和审签版本", true, atBranch, (r, t, a) => r.deliveryDrafts(t, a.branch)),
   gm_list_deliveries: operation(gm, "查看实际投递与读件", true, atBranch, (r, t, a) => r.deliveries(t, a.branch)),

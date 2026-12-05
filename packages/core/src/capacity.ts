@@ -1,6 +1,8 @@
 import { effectiveMandates } from "./authority.js";
 import { SKILL_ORDER, type FundAsset, type Id, type ProductionUnit, type Recipe } from "./domain.js";
 import { spendableMoney } from "./finance.js";
+import { shippingReserveDemand } from "./settlement.js";
+import { linkFees } from "./monetary.js";
 import { instantaneousLinks } from "./logistics.js";
 import { usableFunds } from "./production.js";
 import { inputRetention } from "./rounds.js";
@@ -223,12 +225,21 @@ function lookupCapacity(
           if (!connected.has(link.from_zone_id) || link.from_zone_id === link.to_zone_id) continue;
           const from = balance(link.from_zone_id);
           const to = balance(link.to_zone_id);
+          const fee = linkFees(world, link, actor);
+          if (!Number.isFinite(fee)) continue;
           problem.limit(from, 0);
           problem.limit(to, 0);
-          const fee = (actor.id === link.carrier_org_id ? 0 : link.unit_freight_cost) +
-            (actor.id === link.customs_org_id ? 0 : link.unit_tariff);
-          problem.add(new Map([[from, 1], [to, -1], [id("rail", link.id), world.commodities[input]!.unit_transport_load],
-            [cash, fee]]), 0);
+          const terms = new Map([[from, 1], [to, -1], [id("rail", link.id), world.commodities[input]!.unit_transport_load], [cash, fee]]);
+          if (world.monetary) {
+            const reserves = shippingReserveDemand(world, actor, link);
+            if (!reserves) continue;
+            for (const [reserve, rate] of reserves) {
+              const budget = id("clearing", reserve);
+              problem.limit(budget, spendableMoney(world.actors[reserve]!));
+              terms.set(budget, rate);
+            }
+          }
+          problem.add(terms, 0);
         }
       }
     }

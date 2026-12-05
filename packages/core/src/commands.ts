@@ -6,6 +6,7 @@ import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { SeasonLogistics } from "./logistics.js";
 import { applyRecruitment, planRecruitment, requirePop } from "./manpower.js";
+import { sameCurrency } from "./monetary.js";
 import { cancelProject } from "./projects.js";
 import { canonicalizeJson, type JsonObject, type WorldState } from "./snapshot.js";
 import type { MapTopology } from "./spatial.js";
@@ -211,6 +212,11 @@ export class CommandGate {
       !grant || !isEffective(grant, world.tick) || grant.principal_id !== claim.principal_id ||
       grant.agent_id !== claim.actor_id || grant.target_ref !== claim.target_id || grant.action !== action
     ) reject(command, "unauthorized", "行动权源、动作或客体不匹配");
+    if (world.monetary && command.op_type === "TransferMoney") {
+      const payer = lookup(world.actors, claim.target_id);
+      const payee = lookup(world.actors, command.payload.recipient);
+      if (payer && payee && !sameCurrency(world, payer, payee)) reject(command, "invalid_input", "跨币拨款须使用专门清算契约");
+    }
     if (command.op_type === "TransferMoney" && grant.id.startsWith("allocation/")) {
       const obligation = Object.values(world.politics?.matters ?? {}).flatMap(matter => matter.offers)
         .find(offer => offer.mandate === grant.id);

@@ -1,5 +1,6 @@
 import type { Bounds, MapSubstrate, Point, ProvincePolygon, Railway } from "@worldsim/core";
 import type { MapForce, MapLink, WorkbenchMap } from "@worldsim/runtime";
+import { priceIn } from "./currency-display.js";
 import { geographicName, matchingRoute, type RouteFilter } from "./atlas-windows.js";
 
 export type Mode = "province" | "state" | "railway" | "supply" | "market" | "link" | "force";
@@ -256,8 +257,8 @@ export class MapView {
     this.#currency = currency;
     this.#surfaceCache = null;
     const prices = Object.values(this.#projection?.markets ?? {}).flatMap(market => {
-      const price = market.prices?.[good];
-      return price === undefined || market.currency !== currency ? [] : [price];
+      const price = priceIn(market, good, currency, this.#projection?.monetary);
+      return price === undefined ? [] : [price];
     });
     this.#priceBounds = prices.length > 0 ? [Math.min(...prices), Math.max(...prices)] : [0, 0];
     this.#borders = this.#boundaries(surface);
@@ -527,8 +528,8 @@ export class MapView {
     if (!region) return "#56635d";
     if (this.#surface !== "price") return regionColor(region);
     const market = this.#projection?.markets[region];
-    const price = market?.prices?.[this.#good];
-    if (price === undefined || market?.currency !== this.#currency) return "#56635d";
+    const price = priceIn(market, this.#good, this.#currency, this.#projection?.monetary);
+    if (price === undefined) return "#56635d";
     const [low, high] = this.#priceBounds;
     const range = high > low ? (price - low) / (high - low) : .5;
     return `hsl(${Math.round(210 - 190 * range)} 52% ${50 + 10 * range}%)`;

@@ -22,8 +22,10 @@
 | --- | --- | --- |
 | 世界状态与命令内核 · 已有实现 | 对同一快照和命令产生可复核的结算。运行规则检验操作者、权源、动作、客体和生效期。规范化快照、命令序列、断言和事实回执是重算依据 | `packages/core` 不承担 I/O 或主持叙事。见[内核入口](./packages/core/src/index.ts)、[命令总线](./packages/core/src/commands.ts)、[状态变迁规格](./openspec/changes/general-multi-industry-model/specs/simulation/state-transitions/spec.md) |
 | 生产、产业项目和劳动力 · 已有原型与 TS 基线 | 承接产能、投入品、人力、教育和项目进度。资金、物料、熟练用工等约束实际产量，统计结果按自身口径汇总 | 通过内核状态、命令和周期结算，供运行时读投影。见[经济设计](./openspec/changes/general-multi-industry-model/design.md)、[三国基准](./scenarios/three-nations/README.md)、[政治经济原型审查](./WorldSimulator-政治经济学原型审查.md) |
+| 人口分组与社会再生产 · 已有比利时试点 | 按居住地和生计分组，以用工、经营、资产收益和口粮消费追踪经济状态。岗位按具体行业关联，人口与账面按节点对照 | [人口分组与节点设计](./openspec/changes/add-population-cohort-timeline/design.md)、[剧本复验](./scenarios/benelux-1936/README.md#比利时人口分组演示)。经济席凭实发简报读取自有居民组 |
 | 市场、物流与域外账户 · 已有试点 | 以市场池出清、配给和通道容量反映供需与交割。市场区和通道、分段运力及在途批次组成货运依据。现有域外账户提供有限供需 | [市场入口](./packages/core/src/market.ts)、[物流入口](./packages/core/src/logistics.ts)、[法比回归](./scenarios/europe-pilot/README.md)。地图用路径及运力看物流，全球市场扩展另行立项 |
 | 财政、信用、账簿与统计 · 已有实现 | 通过现金、借贷、资产负债、生产及分配账户核对变化。货币、实物、运力分账。国家或主体由快照标识，单位由剧本设定 | [账簿](./packages/core/src/ledger.ts)、[信用规格](./openspec/changes/general-multi-industry-model/specs/economy/credit-and-debt/spec.md)、[账簿读投影](./packages/runtime/src/ledger-projection.ts)。试点核对名称、单位和期末账 |
+| 多币账本与贸易清算 · 已有试点 | 本币资产负债、可审签报价和具备储备的结算渠道。发运、预算和货款联动，逐币核对守恒 | [架构](./openspec/changes/add-multi-currency-settlement/design.md)、[六国复验](./scenarios/atlantic-fx/README.md) |
 | 世界内权源、政治与军事空间 · 已有基础 | 保留法定归属、实控、权源、人员及军需实例。决策中的拟议行为经证据与授权变为确定性命令 | [权源规格](./openspec/changes/general-multi-industry-model/specs/governance/authority-and-claims/spec.md)、[实控](./packages/core/src/control.ts)、[军政主持规程](./skills/gm-military-operations/SKILL.md)。旧版编制、战斗记录和兵牌细化仍有对应后续事项 |
 | 政府编制与政治程序 · 已通过比荷卢试点 | 管理国家的法定机构、实有编成、任职与职权。政府可在推演中改组，集体决定和任职使有效授权及决策资格可追溯。同一经济期可有多个政治节点 | [模块设计](./openspec/changes/add-government-establishment-and-editing/design.md)、[编制规范](./openspec/changes/add-government-establishment-and-editing/specs/governance/government-establishment/spec.md)、[机构决策规范](./openspec/changes/add-government-establishment-and-editing/specs/governance/institutional-decisions/spec.md) |
 | 多层级议会、决策职权与选举 · 已通过试点 | 同一党派决策人依委托行使党团和政府职权。各辖区独立确认议席、预算和批准。选举、就职、组阁和正式授权沿同一政治时间线追溯 | [机制设计](./openspec/changes/add-legislative-seats-and-elections/design.md) · [开发计划](./openspec/changes/add-legislative-seats-and-elections/tasks.md) |
@@ -34,7 +36,7 @@
 | 工作台 · 已有试点 | 默认地形和地图实体窗口，按权查看国家、部队、决策、运输、账本。在已发节点间回看，主持视角另有收单与审签 | [工作台设计与验收](./WorldSimulator-工作台设计.md)、[前端入口](./apps/workbench/src/main.ts)。已增加主持整备和席位收件，保持角色权限复用运行时 |
 | 主持政府编制编辑 · 已通过浏览器验收 | 面向推演的单项任免、批量改组、草稿恢复、差异预览及动态审签。显示对在办事项、席位资格和拟通知对象的影响 | [GM 编辑规范](./openspec/changes/add-government-establishment-and-editing/specs/workflow/gm-government-editing/spec.md)、[开发计划](./openspec/changes/add-government-establishment-and-editing/tasks.md)。工作台和 GM MCP 共用校验入口 |
 | 议会与选举工作台 · 已通过浏览器验收 | 从地图和时间线查看党团分布、选区结果与授权流转。主持用表单完成议案、导入、对账、审签和发件 | [GUI 与 MCP 规范](./openspec/changes/add-legislative-seats-and-elections/specs/workflow/political-workbench/spec.md) |
-| 剧本、资料和试局 · 已有基准 | 用开局快照、时代叠层、席位、计量和历史资料组成可运行开局，区分史料、估算与试验参数 | [三国基准](./scenarios/three-nations/README.md)、[欧洲法比](./scenarios/europe-pilot/README.md)、[比荷卢 1936](./scenarios/benelux-1936/README.md)。现有部分历史资料从本地前作读取 |
+| 剧本、资料和试局 · 已有基准 | 用开局快照、时代叠层、席位、计量和历史资料组成可运行开局，区分史料、估算与试验参数 | [三国基准](./scenarios/three-nations/README.md)、[欧洲法比](./scenarios/europe-pilot/README.md)、[比荷卢 1936](./scenarios/benelux-1936/README.md)、[英美法德 1936 初始档与算法对照基线](./scenarios/major-powers-1936/README.md)。四国初始档可离线复建，现有部分其他剧本资料从本地前作读取 |
 | 主持与决策规程 · 已有 Skill | 按版本记录裁定、经济审计、军政处理及席位互动规则。测试轮由执行 GM 作游戏内裁定，行为和证据通过运行时接口对应 | [主持规程](./skills/gm-turn-adjudication/SKILL.md)、[决策席规程](./skills/decision-seat-play/SKILL.md)。接口变化时与新版本一起迁移 |
 | 设计和进度管理 · 已建立索引 | 提案和规范管目标行为，进度记录证据，运行说明管当前操作。每项变更可查裁定、实施和验收 | [本页维护规则](#总纲的设计和维护)、[OpenSpec 配置](./openspec/config.yaml)、[开发工作流与进度](./WorldSimulator-开发工作流与进度.md) |
 

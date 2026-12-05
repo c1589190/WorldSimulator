@@ -118,3 +118,38 @@ npm run dev -w @worldsim/workbench -- --port 5182 --strictPort
 ```bash
 node scenarios/benelux-1936/politics-rehearsal.mjs finish http://127.0.0.1:4282 .local/politics-acceptance politics-1936
 ```
+
+## 比利时人口分组演示
+
+用独立存档启动人口演示。开局只细分比利时，保留布鲁塞尔—安特卫普和瓦隆煤钢区的人口总量和居民总现金。各组开局份额、用工、收益合同均为本试局估计。
+
+| 市场区 | 人口组及开局人口份额 |
+| --- | --- |
+| 布鲁塞尔—安特卫普 | 农业自营户 20%、受雇农工 15%、城市工薪户 60%、资产收益户 5% |
+| 瓦隆煤钢区 | 农业经营户 12%、煤钢工薪户 43%、其他工薪户 40%、资产收益户 5% |
+
+煤钢工薪户关联煤矿、铁矿和钢厂的岗位。港口和铁路工作按已配置的承运单位支付工资。农业经营户使用从原粮食产能划出的生产资料并取得销售收入。资产收益户持有部分生产资料并按合同收取租金。人口结转、市场出清、工资、产权收入和口粮消耗均经过同一季度结算。
+
+启动运行时后，在另一终端运行复验脚本。脚本只接受全新的演示存档，通过 GM MCP 审发简报并推进两季，两席由验收程序明确弃权，方便观察内核的结算演变。
+
+```bash
+npm run scenario:benelux -- --population-demo --dir .local/population-example --port 4284
+node scenarios/benelux-1936/population-rehearsal.mjs http://127.0.0.1:4284 .local/population-example
+WORLDSIM_RUNTIME_URL=http://127.0.0.1:4284 WORLDSIM_MAP_DIR=local_maps/compiled/europe npm run dev -w @worldsim/workbench -- --port 5184
+```
+
+工作台的「国家 → 比利时 → 人口」可切换 1936 年 1 月、4 月、7 月节点。点人口组查看收入来源、年龄构成、关联用工和现金维持期。岗位数量只覆盖试局已建模的部门。可见性测试同时核对了正式发件之前的拒绝、经济席实收八组和政府席的空投影。[设计与验收项](../../openspec/changes/add-population-cohort-timeline/design.md)
+
+## 本币和跨币清算演示
+
+启用 `--currencies` 后，比利时以 BEF、荷兰以 NLG、卢森堡以 LUF 记账。工资、期初价格和现金按同一开局尺度换成本币。1 校准币对应 1 BEF 是演示尺度。各币清算储备采用折合 18,000 BEF 的独立种子余额，列入开局各币种守恒。历史报价与假设见 [多币架构](../../openspec/changes/add-multi-currency-settlement/design.md)。
+
+```bash
+npm run scenario:benelux -- --currencies --population-demo --dir .local/benelux-fx-demo --port 4285
+node scenarios/benelux-1936/currency-rehearsal.mjs http://127.0.0.1:4285 .local/benelux-fx-demo
+WORLDSIM_RUNTIME_URL=http://127.0.0.1:4285 WORLDSIM_MAP_DIR=local_maps/compiled/europe npm run dev -w @worldsim/workbench -- --port 5185
+```
+
+比利时国家经济页可查看汇率、生效日、跨币货款和运费。地图报价支持本币和基准币视图。主持可在下一轮期初整备时对汇率预览和审签，再确认分席简报。
+
+验收从同一开局推进两季。历史平价分支首季瓦隆从卢森堡进口铁矿石 378.8 千吨，反事实分支把 LUF 对 BEF 提高 25% 后为 281.5 千吨。两支分别逐币守恒并重放。原始单币存档另做兼容重放。[美国、英国和欧陆独立复验](../atlantic-fx/README.md)

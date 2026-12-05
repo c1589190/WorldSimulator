@@ -4,6 +4,7 @@ import type { Journal } from "./ledger.js";
 import { cheapestRoutes, SeasonLogistics, type FreightBid, type FreightOffer } from "./logistics.js";
 import { atPrice, canBuy, clearPool, offerLimit, type MarketClearing, type SellOffer } from "./market.js";
 import { installedScale } from "./production.js";
+import { openingPrice, priceFloor } from "./monetary.js";
 import type { WorldState } from "./snapshot.js";
 import { amount, lookup, orderedKeys, orderedValues, population, requireEntry } from "./state.js";
 
@@ -11,7 +12,7 @@ type Round = "L1" | "production" | "consumption";
 
 export function referencePrice(world: WorldState, zone: Id, good: Id): number {
   const commodity = requireEntry(world.commodities, good, "商品");
-  return Math.max(0.05, lookup(world.market_zones[zone]?.prices ?? {}, good) ?? commodity.base_price);
+  return Math.max(priceFloor(world, zone), lookup(world.market_zones[zone]?.prices ?? {}, good) ?? openingPrice(world, zone, commodity));
 }
 
 function householdNeed(pop: Pop, good: Commodity): number {
@@ -65,7 +66,7 @@ function householdBids(world: WorldState, pop: Pop, goods: readonly Commodity[],
   const limit = round === "L1" ? money : Math.max(0, money * (1 - pop.savings_propensity));
   return weights > 0 ? pending.flatMap(({ good, qty, weighting, price }) =>
     desired(pop, world, good, round === "L1" ? "subsistence" : "household", qty, limit * weighting / weights,
-      Math.max(good.base_price * 12, price))) : [];
+      Math.max(openingPrice(world, pop.market_zone_id, good) * 12, price))) : [];
 }
 
 function inputMargin(
@@ -145,7 +146,7 @@ function externalAndRestrictedBids(world: WorldState, actors: readonly Actor[], 
     if (actor.actor_type === "external_market") {
       const qty = amount(actor.buy_caps, good.id);
       return desired(actor, world, good, "external", qty, Math.min(spendableMoney(actor) * 0.25, qty * price * 1.1),
-        Math.max(good.base_price * 1.15, price));
+        Math.max(openingPrice(world, actor.market_zone_id, good) * 1.15, price));
     }
     if (good.trade_access !== "restricted" || actor.actor_type !== "organization") return [];
     const budget = spendableMoney(actor) * 0.15;

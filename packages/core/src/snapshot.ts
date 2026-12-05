@@ -4,6 +4,7 @@ import type {
 } from "./domain.js";
 import type { PoliticalRegister } from "./politics.js";
 import type { GovernmentRegister } from "./government.js";
+import type { MonetarySystem } from "./monetary.js";
 import type { ScenarioOverlay } from "./spatial.js";
 
 export type JsonValue = null | boolean | string | number | JsonValue[] | JsonObject;
@@ -37,6 +38,7 @@ export interface WorldState {
   mandates: Record<Id, Mandate>;
   claims: Record<Id, Claim>;
   overlay: ScenarioOverlay | null;
+  monetary?: MonetarySystem;
   government?: GovernmentRegister;
   politics?: PoliticalRegister;
   op_log: StateOp[];

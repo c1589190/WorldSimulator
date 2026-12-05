@@ -385,3 +385,15 @@ dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
   .country-window .politics-toolbar label { min-width: 0; }
   .country-window .politics-toolbar select { width: 100%; text-overflow: ellipsis; }
 }
+
+.population-controls { margin-bottom: .65rem; }
+.population-controls label { display: flex; align-items: center; gap: .55rem; }
+.population-market { margin: .75rem 0; }
+.population-market h3 { margin: 0 0 .25rem; }
+.population-table { width: 100%; font-variant-numeric: tabular-nums; }
+.population-table :is(th, td) { text-align: right; }
+.population-table th:first-child { text-align: left; }
+.population-delta { display: block; color: var(--muted); font-size: .72rem; }
+.population-group { color: var(--text); background: transparent; padding: .32rem .43rem; }
+.population-group[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.population-details { padding: .45rem .65rem .7rem; margin-top: .65rem; }

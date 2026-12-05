@@ -1,0 +1,367 @@
+{
+  "as_of": "1936-01-01",
+  "description": "历史经济与政府证据；人口单位人，production 各项为千公吨/年；grain 仅小麦，iron 为生铁；年度统计是初始年流量的近似代理，非存量。",
+  "limitations": [
+    "本土与殖民地口径不可混同。",
+    "1935 全年数据与 1935/36 作物季可能为事后修订，不代表开局时已知数据。",
+    "缺失指标留空，不代表零。",
+    "煤、生铁、粗钢与小麦是工业、能源与农业的实物指标，不能直接加总。"
+  ],
+  "countries": {
+    "GB": {
+      "name": "英国",
+      "population": {
+        "value": 46868500,
+        "year": 1935,
+        "scope": "联合王国（含北爱尔兰）年中常住人口",
+        "source": "https://www.ons.gov.uk/peoplepopulationandcommunity/populationandmigration/populationestimates/datasets/populationestimatesforukenglandandwalesscotlandandnorthernireland",
+        "note": "1838–2024 版 Table 1，使用最近的开局前年中统计。"
+      },
+      "currency": "GBP",
+      "government": {
+        "head_of_state": "乔治五世",
+        "head_of_government": "斯坦利·鲍德温",
+        "finance_minister": "内维尔·张伯伦",
+        "foreign_minister": "安东尼·艾登",
+        "source": "https://en.wikipedia.org/wiki/National_Government_(1935%E2%80%931937)",
+        "parliament": {
+          "chamber": "下议院",
+          "year": 1935,
+          "seats": {
+            "Conservative": 387,
+            "Labour": 154,
+            "Liberal National": 33
+          },
+          "note": "选举结果的部分党派，非逐日席位；归类依来源",
+          "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election",
+          "capacity_source": "https://researchbriefings.files.parliament.uk/documents/RP08-12/RP08-12.pdf#page=11"
+        }
+      },
+      "production": {
+        "coal": {
+          "value": 232200,
+          "year": 1935,
+          "scope": "英国及爱尔兰",
+          "source": "https://hansard.parliament.uk/commons/1937-07-05/debates/9c4e0e4a-ece8-4124-9aa1-6b3583f8b92c/Coal(ProductionEuropeAndAmerica)",
+          "note": "不单是英国本土"
+        },
+        "iron": {
+          "value": 6524,
+          "year": 1935,
+          "scope": "英国生铁",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": ""
+        },
+        "steel": {
+          "value": 10016,
+          "year": 1935,
+          "scope": "英国钢锭及铸钢",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": ""
+        },
+        "grain": {
+          "value": 1779.81,
+          "year": 1935,
+          "scope": "英国小麦，不含其他谷物",
+          "source": "https://downloads.usda.library.cornell.edu/usda-esmis/files/t148fh12j/cz30pw94q/wm117s24x/WORLDWHEATPROSPECTS-07-31-1936.pdf#page=4",
+          "note": "1935/36 作物季；英格兰威尔士、苏格兰、北爱合计 65397 千蒲式耳；每蒲式耳按 60 磅换算；事后资料"
+        },
+        "crude": {
+          "value": 0,
+          "year": 1935,
+          "scope": "年原油产量，千公吨",
+          "source": "https://unstats.un.org/unsd/publications/statistical-yearbook/files/SYB5.pdf#page=111",
+          "note": "英国栏为横杠，剧本按无可录入的商品产量处理。"
+        }
+      },
+      "usd_per_currency": {
+        "value": 4.901761,
+        "year": 1935,
+        "scope": "1935 年平均每英镑美元",
+        "source": "https://fraser.stlouisfed.org/files/docs/publications/arfr/1930s/arfr_1935.pdf#page=123",
+        "note": ""
+      },
+      "defense": {
+        "personnel": {
+          "value": 196137,
+          "year": 1935,
+          "scope": "陆军人数；表未说明确切统计时点、驻外及殖民军队细分",
+          "source": "https://ntupoli.s3.amazonaws.com/wp-content/uploads/2010/09/CH8-316317.pdf#page=1",
+          "note": "Mearsheimer 表 8.6 的 1935 年数值，作为 1936-01-01 的近似代理；英国、法国表引国联军备年鉴，德国参考多部历史研究。具体日期未注明，不能视为当日精确数或全军人数。"
+        }
+      }
+    },
+    "US": {
+      "name": "美国",
+      "population": {
+        "value": 127250232,
+        "year": 1935,
+        "scope": "美国本土居民 7 月 1 日",
+        "source": "https://www2.census.gov/prod2/statcomp/documents/HistoricalStatisticsoftheUnitedStates1789-1945.pdf#page=36",
+        "note": "1935 年中估计代理"
+      },
+      "currency": "USD",
+      "government": {
+        "head_of_state": "富兰克林·D·罗斯福",
+        "head_of_government": "富兰克林·D·罗斯福",
+        "finance_minister": "小亨利·摩根索",
+        "foreign_minister": "科德尔·赫尔",
+        "source": "https://millercenter.org/president/fdroosevelt/franklin-d-roosevelt-administration",
+        "parliament": {
+          "chamber": "联邦众议院",
+          "year": 1934,
+          "seats": {
+            "Democratic": 322,
+            "Republican": 103,
+            "Progressive": 7,
+            "Farmer-Labor": 3
+          },
+          "note": "1934 选举结果而非 1936 年 1 月逐日现席",
+          "source": "https://history.house.gov/Institution/Party-Divisions/Party-Divisions/"
+        },
+        "upper_house": {
+          "year": 1936,
+          "name": "联邦参议院",
+          "seats": {
+            "Democratic": 70,
+            "Republican": 23,
+            "Farmer-Labor": 2,
+            "Progressive": 1
+          },
+          "source": "https://www.senate.gov/history/partydiv.htm",
+          "note": "第 74 届第二会期开幕党团统计；会期 1936-01-03，作为元旦近似。明尼苏达农工党席 1935-12-27 已任命。"
+        }
+      },
+      "production": {
+        "coal": {
+          "value": 385099.92,
+          "year": 1935,
+          "scope": "美国煤总产",
+          "source": "https://fred.stlouisfed.org/data/A01210USA448NNBR",
+          "note": "原值 424.5 百万美短吨；1 短吨 = 0.90718474 公吨"
+        },
+        "iron": {
+          "value": 21163,
+          "year": 1935,
+          "scope": "美国生铁",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": ""
+        },
+        "steel": {
+          "value": 34093,
+          "year": 1935,
+          "scope": "美国钢锭及铸钢",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": ""
+        },
+        "grain": {
+          "value": 16967.37,
+          "year": 1935,
+          "scope": "美国小麦，不含其他谷物",
+          "source": "https://downloads.usda.library.cornell.edu/usda-esmis/files/t148fh12j/cz30pw94q/wm117s24x/WORLDWHEATPROSPECTS-07-31-1936.pdf#page=4",
+          "note": "1935/36 作物季，623444 千蒲式耳；每蒲式耳按 60 磅换算；事后资料"
+        },
+        "crude": {
+          "value": 134675,
+          "year": 1935,
+          "scope": "年原油产量，千公吨",
+          "source": "https://unstats.un.org/unsd/publications/statistical-yearbook/files/SYB5.pdf#page=110",
+          "note": "联合国 1953 年统计年鉴追溯值；原油口径。"
+        }
+      },
+      "gdp_current_usd": {
+        "value": 74241000000,
+        "year": 1935,
+        "scope": "美国现价 GDP",
+        "source": "https://db.nomics.world/BEA/NIPA-T10105/A191RC-A?tab=table",
+        "note": "BEA 后修订系列；非当年估计"
+      },
+      "usd_per_currency": {
+        "value": 1,
+        "year": 1935,
+        "scope": "美元基准",
+        "source": "https://fraser.stlouisfed.org/files/docs/publications/arfr/1930s/arfr_1935.pdf#page=123",
+        "note": ""
+      },
+      "defense": {
+        "personnel": {
+          "value": 251799,
+          "year": 1935,
+          "scope": "美国陆军含陆航、海军及海军陆战队现役总数；不含海岸警卫队",
+          "source": "https://www.govinfo.gov/content/pkg/SERIALSET-12929_01_00-082-0093-0000/pdf/SERIALSET-12929_01_00-082-0093-0000.pdf#page=13",
+          "note": "1935-06-30；持续或长期现役，不含仅为训练而现役的预备役；较开局早六个月，作为代理。含陆航的陆军 139486、海军 95053、海军陆战队 17260。"
+        }
+      }
+    },
+    "FR": {
+      "name": "法国",
+      "population": {
+        "value": 41834923,
+        "year": 1931,
+        "scope": "法国本土人口普查",
+        "source": "https://www.persee.fr/doc/geo_0003-4010_1932_num_41_234_10698",
+        "note": "1931 年人口普查作开局代理；不含海外帝国"
+      },
+      "currency": "FRF",
+      "government": {
+        "head_of_state": "阿尔贝·勒布伦",
+        "head_of_government": "皮埃尔·赖伐尔",
+        "finance_minister": "马塞尔·雷尼耶",
+        "foreign_minister": "皮埃尔·赖伐尔",
+        "source": "https://whogoverns.eu/cabinets/?gabinete=3232&view=gabinete",
+        "parliament": {
+          "chamber": "众议院",
+          "year": 1932,
+          "seats": {
+            "Radical": 157,
+            "SFIO": 129,
+            "Communist": 12
+          },
+          "note": "1932 年选举部分党派结果，非 1936 选举；不代表 1936 年逐日议会党团",
+          "source": "https://www.assemblee-nationale.fr/dyn/histoire-et-patrimoine/troisieme-republique/adoption-et-publication-du-programme-du-rassemblement-populaire-victoire-du-front-populaire",
+          "capacity_source": "https://www.assemblee-nationale.fr/dyn/12/questions/QANR5LQE52861"
+        },
+        "upper_house": {
+          "name": "参议院",
+          "capacity": 314,
+          "source": "https://www.senat.fr/rap/l99-261/l99-2611.pdf#page=8",
+          "note": "额定人数；仍待导入各派别实际席次。"
+        }
+      },
+      "production": {
+        "coal": {
+          "value": 46200,
+          "year": 1935,
+          "scope": "法国煤",
+          "source": "https://hansard.parliament.uk/commons/1937-07-05/debates/9c4e0e4a-ece8-4124-9aa1-6b3583f8b92c/Coal(ProductionEuropeAndAmerica)",
+          "note": ""
+        },
+        "iron": {
+          "value": 5789,
+          "year": 1935,
+          "scope": "法国生铁",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": ""
+        },
+        "steel": {
+          "value": 6277,
+          "year": 1935,
+          "scope": "法国钢锭及铸钢",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": ""
+        },
+        "grain": {
+          "value": 7755.07,
+          "year": 1935,
+          "scope": "法国小麦，不含其他谷物",
+          "source": "https://downloads.usda.library.cornell.edu/usda-esmis/files/t148fh12j/cz30pw94q/wm117s24x/WORLDWHEATPROSPECTS-07-31-1936.pdf#page=4",
+          "note": "1935/36 作物季，284950 千蒲式耳；每蒲式耳按 60 磅换算；事后资料"
+        },
+        "crude": {
+          "value": 75.8,
+          "year": 1935,
+          "scope": "年原油产量，千公吨",
+          "source": "https://unstats.un.org/unsd/publications/statistical-yearbook/files/SYB5.pdf#page=111",
+          "note": "联合国 1953 年统计年鉴追溯值；原油口径。"
+        }
+      },
+      "usd_per_currency": {
+        "value": 0.066013,
+        "year": 1935,
+        "scope": "1935 年平均每法国法郎美元",
+        "source": "https://fraser.stlouisfed.org/files/docs/publications/arfr/1930s/arfr_1935.pdf#page=123",
+        "note": ""
+      },
+      "defense": {
+        "personnel": {
+          "value": 642875,
+          "year": 1935,
+          "scope": "陆军人数；表未说明确切统计时点、驻外及殖民军队细分",
+          "source": "https://ntupoli.s3.amazonaws.com/wp-content/uploads/2010/09/CH8-316317.pdf#page=1",
+          "note": "Mearsheimer 表 8.6 的 1935 年数值，作为 1936-01-01 的近似代理；英国、法国表引国联军备年鉴，德国参考多部历史研究。具体日期未注明，不能视为当日精确数或全军人数。"
+        }
+      }
+    },
+    "DE": {
+      "name": "德国",
+      "population": {
+        "value": 67105000,
+        "year": 1936,
+        "scope": "德国年初估计",
+        "source": "https://froginawell.net/reference/japan-docs/doc/tg-1-06-1937-12-102-statistics-estimated-population-of-japan-proper-for-1937.html",
+        "note": "当时报纸转录；国境细节未注明"
+      },
+      "currency": "Reichsmark",
+      "government": {
+        "head_of_state": "阿道夫·希特勒",
+        "head_of_government": "阿道夫·希特勒",
+        "finance_minister": "卢茨·格拉夫·什未林·冯·科洛西克",
+        "foreign_minister": "康斯坦丁·冯·诺伊拉特",
+        "source": "https://nuremberg.law.harvard.edu/documents/475-list-of-members-of-the-reich?mode=text",
+        "parliament": {
+          "chamber": "国会",
+          "year": 1933,
+          "seats": {
+            "NSDAP": 639,
+            "nonparty_guests": 22
+          },
+          "note": "1933 年单一名单选举结果；并非自由竞争选举，且不保证开局当日补选后现席",
+          "source": "https://de.wikipedia.org/wiki/Reichstagswahl_und_Volksabstimmung_November_1933"
+        }
+      },
+      "production": {
+        "coal": {
+          "value": 144800,
+          "year": 1935,
+          "scope": "德国含萨尔煤",
+          "source": "https://hansard.parliament.uk/commons/1937-07-05/debates/9c4e0e4a-ece8-4124-9aa1-6b3583f8b92c/Coal(ProductionEuropeAndAmerica)",
+          "note": ""
+        },
+        "iron": {
+          "value": 12846,
+          "year": 1935,
+          "scope": "德国与萨尔生铁合计",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": "德国 10909 加萨尔 1937"
+        },
+        "steel": {
+          "value": 16144,
+          "year": 1935,
+          "scope": "德国与萨尔钢锭及铸钢合计",
+          "source": "https://documents1.worldbank.org/curated/en/718731468256189572/pdf/NonAsciiFileName0.pdf#page=16",
+          "note": "德国 14035 加萨尔 2109"
+        },
+        "grain": {
+          "value": 4666.95,
+          "year": 1935,
+          "scope": "德国小麦，不含其他谷物",
+          "source": "https://downloads.usda.library.cornell.edu/usda-esmis/files/t148fh12j/cz30pw94q/wm117s24x/WORLDWHEATPROSPECTS-07-31-1936.pdf#page=4",
+          "note": "1935/36 作物季，171481 千蒲式耳；每蒲式耳按 60 磅换算；事后资料"
+        },
+        "crude": {
+          "value": 427,
+          "year": 1935,
+          "scope": "年原油产量，千公吨",
+          "source": "https://unstats.un.org/unsd/publications/statistical-yearbook/files/SYB5.pdf#page=111",
+          "note": "联合国 1953 年统计年鉴追溯值；原油口径。"
+        }
+      },
+      "usd_per_currency": {
+        "value": 0.402575,
+        "year": 1935,
+        "scope": "1935 年平均每帝国马克美元",
+        "source": "https://fraser.stlouisfed.org/files/docs/publications/arfr/1930s/arfr_1935.pdf#page=123",
+        "note": "德国外汇限制意味着官方报价非自由可兑换价格"
+      },
+      "defense": {
+        "personnel": {
+          "value": 480000,
+          "year": 1935,
+          "scope": "陆军人数；表未说明确切统计时点、驻外及殖民军队细分",
+          "source": "https://ntupoli.s3.amazonaws.com/wp-content/uploads/2010/09/CH8-316317.pdf#page=1",
+          "note": "Mearsheimer 表 8.6 的 1935 年数值，作为 1936-01-01 的近似代理；英国、法国表引国联军备年鉴，德国参考多部历史研究。具体日期未注明，不能视为当日精确数或全军人数。"
+        }
+      }
+    }
+  }
+}

@@ -5,6 +5,8 @@ import {
   timelineControls, type CountryEntity, type Entity, type Field, type OpenAction, type RouteFilter,
 } from "./atlas-windows.js";
 import { isCountryTab, mountCountryWorkbench, type CountryTab } from "./country-workbench.js";
+import { priceIn, referenceSelection } from "./currency-display.js";
+import { mountCountryPopulation } from "./country-population.js";
 import { mountCountryLedger } from "./country-ledger.js";
 import { mountDecisionPanel } from "./decision-panel.js";
 import { mountDashboard } from "./dashboard.js";
@@ -42,6 +44,7 @@ interface SceneSession {
   politics?: ReturnType<typeof mountPolitics>;
   seatPolitics?: ReturnType<typeof mountPolitics>;
   ledger?: ReturnType<typeof mountCountryLedger>;
+  population?: ReturnType<typeof mountCountryPopulation>;
   decisions?: ReturnType<typeof mountDecisionPanel>;
   countryKey?: string;
   seatPoliticsKey?: string;
@@ -181,6 +184,10 @@ function attach(map: MapSubstrate) {
     if (tab === "economy") {
       session.ledger ??= mountCountryLedger(byId("ledger-panel"), session.client);
       session.ledger.open(id, picture.node.node_hash);
+    } else if (tab === "population") {
+      session.population ??= mountCountryPopulation(byId("country-population"), session.client, chooseTimelineNode);
+      void session.population.open(id, picture.node.node_hash, session.timeline?.nodes ?? [],
+        () => live === session && session.countryKey === key);
     } else if (tab === "government") {
       session.government ??= mountGovernmentEditor(byId("government-editor"), session.client, picture.map.audience,
         () => openHost(), country => openCountry(country, "legislature"));
@@ -453,13 +460,19 @@ function attach(map: MapSubstrate) {
     const markets = Object.values(scene?.map.markets ?? {}).filter(market => market.prices?.[good.value] !== undefined);
     const currencies = [...new Set(markets.map(market => market.currency))].sort();
     const previousCurrency = priceCurrency.value;
-    priceCurrency.replaceChildren(...currencies.map(currency => new Option(currency || "币种未登记", currency)));
-    if (currencies.includes(previousCurrency)) priceCurrency.value = previousCurrency;
-    byId("price-currency-field").hidden = priceField.hidden || currencies.length < 2;
+    const money = scene?.map.monetary;
+    const options = currencies.map(currency => new Option(currency || "币种未登记", currency));
+    if (money) options.push(new Option("统一折算为 " + money.reference, referenceSelection));
+    priceCurrency.replaceChildren(...options);
+    if (options.some(option => option.value === previousCurrency)) priceCurrency.value = previousCurrency;
+    byId("price-currency-field").hidden = priceField.hidden || options.length < 2;
     view.setSurface(surface.value as Surface, good.value, priceCurrency.value);
     if (!priceLegend.hidden) {
-      const values = markets.filter(market => market.currency === priceCurrency.value).map(market => market.prices![good.value]!);
-      priceLegend.textContent = values.length ? `${amount.format(Math.min(...values))}–${amount.format(Math.max(...values))} ${priceUnit(priceCurrency.value, good.value)}` : "暂无价格";
+      const values = markets.flatMap(market => {
+        const value = priceIn(market, good.value, priceCurrency.value, money);
+        return value === undefined ? [] : [value];
+      });
+      priceLegend.textContent = values.length ? `${amount.format(Math.min(...values))}–${amount.format(Math.max(...values))} ${priceUnit(priceCurrency.value === referenceSelection ? money!.reference : priceCurrency.value, good.value)}` : "暂无价格";
     }
   }
   surface.addEventListener("change", changeSurface);
@@ -522,7 +535,7 @@ function attach(map: MapSubstrate) {
     drawDetail();
   }
 
-  const timeline = timelineControls(hash => {
+  function chooseTimelineNode(hash?: string) {
     if (!live?.timeline) return;
     const session = live;
     const chosen = hash === session.timeline?.head_node_hash ? undefined : hash;
@@ -534,7 +547,9 @@ function attach(map: MapSubstrate) {
         connStatus.textContent = error instanceof Error ? error.message : "无法读取此节点";
       }
     });
-  }, branch => {
+  }
+
+  const timeline = timelineControls(chooseTimelineNode, branch => {
     if (live && live.client.branch !== branch) {
       const restore = !countryWindow.hidden ? countrySelection : undefined;
       void connect(live.client.inBranch(branch)).then(() => {

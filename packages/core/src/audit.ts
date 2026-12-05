@@ -12,6 +12,7 @@ interface Balances {
   readonly liquid: Amounts;
   readonly population: number;
   readonly baseCash: number;
+  readonly cashByCurrency: Amounts;
 }
 
 function key(a: Id, b: Id): string { return JSON.stringify([a, b]); }
@@ -23,8 +24,8 @@ export class ConservationError extends Error {
   }
 }
 
-function assertDelta(metric: string, subject: string, delta: number): number {
-  if (!Number.isFinite(delta) || Math.abs(delta) > QUANTITY_EPSILON) throw new ConservationError(metric, subject, delta);
+function assertDelta(metric: string, subject: string, delta: number, tolerance = QUANTITY_EPSILON): number {
+  if (!Number.isFinite(delta) || Math.abs(delta) > tolerance) throw new ConservationError(metric, subject, delta);
   return Math.abs(delta);
 }
 
@@ -35,9 +36,11 @@ export function takeBalances(world: WorldState): Balances {
   const projects: Amounts = {};
   const liquid: Amounts = {};
   let baseCash = 0;
+  const cashByCurrency: Amounts = {};
   let headcount = 0;
   for (const actor of orderedValues(world.actors)) {
     baseCash += actor.cash;
+    if (world.monetary) addAmount(cashByCurrency, actor.currency!, actor.cash);
     addAmount(liquid, actor.id, liquidMoney(actor));
     if (actor.actor_type === "pop") headcount += population(actor);
     for (const stock of [actor.inventory, actor.isolated_reserves]) for (const good of orderedKeys(stock)) {
@@ -62,31 +65,44 @@ export function takeBalances(world: WorldState): Balances {
   for (const project of orderedValues(world.projects)) {
     if (project.status === "IN_PROGRESS") addAmount(projects, project.id, project.accumulated_progress);
   }
-  return { flow, zoneFlow, funds, projects, liquid, population: headcount, baseCash };
+  return { flow, zoneFlow, funds, projects, liquid, population: headcount, baseCash, cashByCurrency };
 }
 
 function compareBalances(metric: string, open: Amounts, close: Amounts, changes: Amounts): number {
   const keys = [...new Set([...Object.keys(open), ...Object.keys(close), ...Object.keys(changes)])].sort();
   return keys.reduce((largest, id) => Math.max(largest,
-    assertDelta(metric, id, amount(close, id) - amount(open, id) - amount(changes, id))), 0);
+    balanceDelta(metric, id, amount(open, id), amount(close, id), amount(changes, id))), 0);
+}
+
+function balanceDelta(metric: string, id: string, opening: number, closing: number, change = 0): number {
+  // Opening and closing totals accumulate entries independently before reconciliation.
+  const roundoff = 16 * Number.EPSILON * Math.max(Math.abs(opening), Math.abs(closing), Math.abs(change));
+  return assertDelta(metric, id, closing - opening - change, Math.max(QUANTITY_EPSILON, roundoff));
 }
 
 function financialAudit(world: WorldState): { net_fin_err: number; pool_gap: number; contract_err: number } {
   let contractErr = 0;
   let gap = 0;
   let net = 0;
+  const netByCurrency: Amounts = {};
   const actors = orderedValues(world.actors);
   const pools = actors.filter(actor => actor.actor_type === "credit_pool");
   for (const actor of actors) {
-    net += sumAmounts(actor.deposits) - sumAmounts(actor.loans);
+    const balance = sumAmounts(actor.deposits) - sumAmounts(actor.loans);
+    net += balance;
+    if (world.monetary) addAmount(netByCurrency, actor.currency!, balance);
     for (const id of [...orderedKeys(actor.deposits), ...orderedKeys(actor.loans)]) {
       if (world.actors[id]?.actor_type !== "credit_pool") throw new Error(`金融镜像引用非信用池 ${actor.id}/${id}`);
     }
   }
   for (const pool of pools) {
     const depositTotal = sumAmounts(pool.deposits_in);
-    net += poolLoans(pool) - depositTotal;
-    gap = Math.max(gap, assertDelta("pool_gap", pool.id, poolGap(pool)));
+    const balance = poolLoans(pool) - depositTotal;
+    net += balance;
+    if (world.monetary) addAmount(netByCurrency, pool.currency!, balance);
+    const poolRoundoff = 16 * Number.EPSILON * Math.max(liquidMoney(pool), poolLoans(pool),
+      depositTotal, sumAmounts(pool.loans), Math.abs(pool.capital_equity));
+    gap = Math.max(gap, assertDelta("pool_gap", pool.id, poolGap(pool), Math.max(QUANTITY_EPSILON, poolRoundoff)));
     if (pool.reserve_ratio >= 1) {
       gap = Math.max(gap, assertDelta("pool_gap", `${pool.id}/准备金`, Math.max(0, depositTotal - pool.cash)));
     }
@@ -107,7 +123,7 @@ function financialAudit(world: WorldState): { net_fin_err: number; pool_gap: num
         assertDelta("contract_err", `${pool.id}/${actor.id}/贷款`, amount(actor.loans, pool.id) - amount(loanByBorrower, actor.id)));
     }
   }
-  return { net_fin_err: assertDelta("net_fin_err", "全世界", net), pool_gap: gap, contract_err: contractErr };
+  return { net_fin_err: world.monetary ? compareBalances("net_fin_err", {}, netByCurrency, {}) : assertDelta("net_fin_err", "全世界", net), pool_gap: gap, contract_err: contractErr };
 }
 
 function allocationAudit(world: WorldState): number {
@@ -138,10 +154,12 @@ function allocationAudit(world: WorldState): number {
       const training = pop.alloc_in_training[tier];
       const active = pop.alloc_active_labor[tier];
       const idle = pop.alloc_idle_domestic[tier];
+      const workforce = pop.working_age_by_tier[tier];
+      const roundoff = Math.max(QUANTITY_EPSILON, 4 * Number.EPSILON * workforce);
       err = Math.max(err,
         assertDelta("alloc_err", `${pop.id}/${tier}/现役`, military - (forceCounts.get(pop.id)?.[tier] ?? 0)),
         assertDelta("alloc_err", `${pop.id}/${tier}/在读`, training - (schoolCounts.get(pop.id)?.[tier] ?? 0)),
-        assertDelta("alloc_err", `${pop.id}/${tier}/四去向`, military + training + active + idle - pop.working_age_by_tier[tier]),
+        assertDelta("alloc_err", `${pop.id}/${tier}/四去向`, military + training + active + idle - workforce, roundoff),
         assertDelta("alloc_err", `${pop.id}/${tier}/负数`, Math.min(0, military, training, active, idle)));
     }
   }
@@ -165,18 +183,27 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
         addAmount(flow, event.good, event.from_zone === null ? event.qty : -event.qty);
       }
     } else if (event.type === "money") {
+      if (world.monetary && (!event.currency ||
+        [event.payer, event.payee].some(id => id !== null && world.actors[id]?.currency !== event.currency))) {
+        throw new Error("流水币种与账户不一致 " + event.reference);
+      }
       if (event.payer !== null) addAmount(liquid, event.payer, event.payer_liquid_delta);
       if (event.payee !== null) addAmount(liquid, event.payee, event.payee_liquid_delta);
     } else if (event.type === "fund") addAmount(funds, key(event.node, event.fund_type), event.delta);
     else if (event.type === "project") addAmount(projects, event.project, event.delta);
     else people += event.delta;
   }
+  // 大人口的开闭账各自求和后相减，允许其数量级上的浮点舍入。
+  const populationTolerance = Math.max(QUANTITY_EPSILON, 4 * Number.EPSILON * Math.max(open.population, close.population));
   return {
     tick: world.tick, flow_err: compareBalances("flow_err", open.flow, close.flow, flow),
-    base_cash_err: assertDelta("base_cash_err", "全世界", close.baseCash - open.baseCash),
+    base_cash_err: world.monetary ? compareBalances("base_cash_err", open.cashByCurrency, close.cashByCurrency, {}) :
+      balanceDelta("base_cash_err", "全世界", open.baseCash, close.baseCash),
+    ...(world.monetary ? Object.fromEntries(orderedKeys(world.monetary.currencies).map(code => ["cash_err/" + code,
+      balanceDelta("base_cash_err", code, amount(open.cashByCurrency, code), amount(close.cashByCurrency, code))])) : {}),
     ...financialAudit(world),
     fund_err: compareBalances("fund_err", open.funds, close.funds, funds),
-    pop_err: assertDelta("pop_err", "全世界", close.population - open.population - people),
+    pop_err: assertDelta("pop_err", "全世界", close.population - open.population - people, populationTolerance),
     alloc_err: allocationAudit(world), proj_err: compareBalances("proj_err", open.projects, close.projects, projects),
     actor_cf_err: compareBalances("actor_cf_err", open.liquid, close.liquid, liquid),
     zone_flow_err: compareBalances("zone_flow_err", open.zoneFlow, close.zoneFlow, zoneFlow),
