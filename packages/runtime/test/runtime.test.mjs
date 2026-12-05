@@ -1,0 +1,605 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { Worker } from "node:worker_threads";
+import { canonicalizeJson, newWorld } from "@worldsim/core";
+import { actor, commodity, link, mandate, node, pop, zone } from "../../core/test/fixtures.mjs";
+import { CampaignRuntime, resolveCondition } from "../dist/index.js";
+
+const cutoff = "2026-12-05T12:00:00.000Z";
+const seatIds = ["war", "treasury", "rail", "export"];
+
+function world() {
+  const state = newWorld();
+  for (const id of ["A", "B", "C"]) {
+    state.market_zones[id] = zone(id, { fuel: 1 });
+    state.nodes[id] = node(id, id);
+  }
+  state.commodities.fuel = commodity("fuel");
+  state.actors.marshal = actor("marshal", "A", { cash: 10, inventory: { fuel: 8.98 } });
+  state.actors.finance = actor("finance", "A", { cash: 12, inventory: { fuel: 50 } });
+  state.actors.carrier = actor("carrier", "B", { cash: 10 });
+  state.actors.supplier = actor("supplier", "C", { inventory: { fuel: 9471 } });
+  state.transport_links.track = link("track", "A", "B", "carrier", { transit_delay: 1 });
+  state.mandates.pass = mandate("pass", "track", "transit_pass", "carrier");
+  state.mandates.revoke = mandate("revoke", "pass", "manage_mandate", "carrier");
+  state.mandates.ship = mandate("ship", "marshal", "transfer_inventory", "marshal");
+  state.mandates.spend = mandate("spend", "marshal", "transfer_money", "marshal");
+  state.mandates.friction = mandate("friction", "finance", "record_political_friction", "marshal");
+  state.mandates.finance = mandate("finance", "finance", "transfer_inventory", "finance");
+  return state;
+}
+
+function config(spectators_enabled = true) {
+  const actors = ["marshal", "finance", "carrier", "supplier"];
+  const mandates = [["ship", "spend", "friction"], ["finance"], ["pass", "revoke"], []];
+  return {
+    seats: seatIds.map((id, i) => ({
+      seat_id: id, tier: 2, actor_ids: [actors[i]], mandate_ids: mandates[i],
+      ...(id === "export" ? { offline_behavior: "caretaker" } : {}),
+    })),
+    scopes: seatIds.map((id, i) => ({
+      seat_id: id, scope_id: "scope/" + id,
+      owned_actor_ids: [actors[i]], allowed_query_views: ["accounts", "mandates", "intel", "logistics", "sna"],
+      intel_channels: id === "war" ? [
+        { channel_id: "rail", target_scope: { kind: "passage", link_id: "track" }, delay_turns: 1,
+          noise_model: "exact", source: "通行公报", confidence: 0.8 },
+        { channel_id: "fuel", target_scope: { kind: "inventory", actor_id: "supplier", good_id: "fuel" }, delay_turns: 1,
+          noise_model: "bounded_band", band_width: 100, source: "行业周报", confidence: 0.6 },
+      ] : [],
+    })),
+    spectators_enabled,
+  };
+}
+
+function harness(t, opening = world(), settings = config()) {
+  const directory = mkdtempSync(join(tmpdir(), "worldsim-runtime-"));
+  const path = join(directory, "campaign.sqlite");
+  let now = "2026-12-04T12:00:00.000Z";
+  const clock = () => new Date(now);
+  const runtime = new CampaignRuntime(path, clock);
+  t.after(() => { runtime.close(); rmSync(directory, { recursive: true, force: true }); });
+  const host = runtime.initialize(settings, opening, "1936-01-31");
+  const tokens = Object.fromEntries(seatIds.map(seat => [seat, runtime.bindSeat(host, "main", seat, seat, "human").active_session_token]));
+  return { path, clock, runtime, host, tokens, time: value => { now = value; } };
+}
+
+function order(anchor, seat, items = []) {
+  return { ...anchor, seat_id: seat, submission_id: "submission",
+    submission_status: items.length ? "submitted" : "abstained", items };
+}
+
+function item(item_id, conditional) {
+  return { item_id, raw_order: item_id, ...(conditional ? { conditional } : {}) };
+}
+
+function ruling(id, type, source, commandIds, extra = {}) {
+  return { ruling_id: id, source_type: type, source_ref: source, outcome: "approved",
+    authority_basis: "档案记录", evidence: "现有授权和账面库存", command_ids: commandIds, ...extra };
+}
+
+function bundle(input, id, rulings = [], commands = []) {
+  return { ...input.anchor, bundle_id: id, frozen_submission_hashes: input.submissions.map(record => record.content_hash),
+    loaded_skills: ["gm-turn-adjudication@0.1.0"], rules_version: "test@1", gm_mode: "human", rulings, commands };
+}
+
+function command(tick, id, kind, target, mandateId, payload, details = {}) {
+  return {
+    cmd_id: id, source_ruling_id: "decide", source_type: "seat_item", op_type: kind, apply_phase: "pre_stage1",
+    quantity_policy: "strict", payload,
+    authority_claim: { seat_id: "war", operator_id: "war", actor_id: "marshal", principal_id: "principal",
+      mandate_id: mandateId, target_id: target, effective_tick: tick },
+    ...details,
+  };
+}
+
+function abstain(runtime, tokens, anchor, seats = seatIds) {
+  for (const seat of seats) runtime.submit(tokens[seat], order(anchor, seat));
+}
+
+function simpleRound(runtime, host, branch, deadline, tokens) {
+  const anchor = runtime.openRound(host, branch, deadline);
+  abstain(runtime, tokens, anchor);
+  runtime.freeze(host, branch);
+  return runtime.adjudicationInput(host, branch);
+}
+
+test("四席固定锚点收单、旁观隔离、代管和热换绑", t => {
+  const { runtime, host, tokens, time } = harness(t);
+  const root = runtime.worldView(host, "main");
+  const round = runtime.openRound(host, "main", cutoff);
+  assert.equal(round.base_node_hash, root.node_hash);
+  const packet = runtime.getBriefing(tokens.war);
+  assert.equal(packet.views.accounts[0].value.inventory.fuel, 8.98);
+  assert.deepEqual(packet.intel, []);
+  assert.deepEqual(runtime.queryView(tokens.war, "sna"), []);
+  const privateLookup = key => {
+    try { runtime.queryView(tokens.war, "accounts", key); }
+    catch (error) { return { code: error.code, message: error.message }; }
+  };
+  assert.deepEqual(privateLookup("supplier"), privateLookup("not-present"));
+  assert.equal(privateLookup("supplier").code, "ERR_SCOPE");
+
+  const spectator = runtime.grantSpectator(host);
+  assert.equal(runtime.worldView(spectator, "main").snapshot.actors.supplier.inventory.fuel, 9471);
+  assert.throws(() => runtime.worldView(tokens.war, "main"), { code: "ERR_AUTHENTICATION" });
+  assert.throws(() => runtime.adjudicationInput(spectator, "main"), { code: "ERR_AUTHENTICATION" });
+  assert.throws(() => runtime.submit(spectator, order(round, "war")), { code: "ERR_AUTHENTICATION" });
+  assert.throws(() => runtime.submit(tokens.war, order(round, "treasury")), { code: "ERR_SCOPE" });
+  assert.throws(() => runtime.submit(tokens.war, order({ ...round, turn: 99 }, "war")), { code: "ERR_STALE_ROUND" });
+  const warDecision = order(round, "war", [item("scope-check")]);
+  const fingerprint = runtime.submit(tokens.war, warDecision);
+  assert.equal(runtime.submit(tokens.war, warDecision), fingerprint);
+  assert.doesNotThrow(() => runtime.submit(tokens.treasury, order(round, "treasury", [item("scope-check")])));
+  runtime.submit(tokens.rail, order(round, "rail"));
+  const bound = runtime.bindSeat(host, "main", "war", "replacement", "ai_agent");
+  assert.equal(bound.session_epoch, 2);
+  assert.throws(() => runtime.getBriefing(tokens.war), { code: "ERR_AUTHENTICATION" });
+  packet.views.accounts[0].value.inventory.fuel = -100;
+  assert.equal(runtime.getBriefing(bound.active_session_token).views.accounts[0].value.inventory.fuel, 8.98);
+  assert.throws(() => runtime.freeze(host, "main"), { code: "ERR_WORKFLOW" });
+  time(cutoff);
+  const frozen = runtime.freeze(host, "main");
+  assert.deepEqual(Object.fromEntries(frozen.map(row => [row.decision.seat_id, row.decision.submission_status])),
+    { export: "offline_default", rail: "abstained", treasury: "submitted", war: "submitted" });
+  assert.equal(frozen[0].offline_behavior, "caretaker");
+  assert.throws(() => runtime.getBriefing(tokens.export), { code: "ERR_AUTHENTICATION" });
+  assert.throws(() => runtime.submit(bound.active_session_token, warDecision), { code: "ERR_FROZEN" });
+  assert.deepEqual(runtime.freeze(host, "main"), frozen);
+  assert.equal(canonicalizeJson(runtime.worldView(host, "main")), canonicalizeJson(root));
+});
+
+test("条件证据区分未答复、拒签、冻结情报和已登记独立事件", async t => {
+  const { runtime, host, tokens } = harness(t);
+  const first = runtime.openRound(host, "main", cutoff);
+  const unanswered = runtime.offer(tokens.war, "new-contract", "rail", "提议续签");
+  const rejected = runtime.offer(tokens.war, "other-contract", "rail", "提议签署新约");
+  assert.deepEqual(runtime.getOffers(tokens.treasury), []);
+  assert.throws(() => runtime.respond(tokens.treasury, rejected.offer_id, "accepted"), { code: "ERR_SCOPE" });
+  runtime.respond(tokens.rail, rejected.offer_id, "rejected");
+  assert.throws(() => runtime.respond(tokens.rail, rejected.offer_id, "accepted"), { code: "ERR_WORKFLOW" });
+  runtime.registerScenarioEvent(host, "main", "revoke-track", {
+    operator_id: "scenario", actor_id: "carrier", principal_id: "principal", op_type: "SetMandateActive",
+    target_id: "pass", effective_tick: first.turn, payload: { active: false },
+  });
+  const condition = (trigger_basis, condition_target, eval_point = "pre_stage1") =>
+    ({ trigger_basis, condition_target, eval_point, default_if_unresolved: "hold_civilian_production" });
+  const clauses = [
+    condition("formal_response", unanswered.offer_id), condition("formal_response", rejected.offer_id),
+    condition("known_intel", "rail/closed"), condition("objective_event", "revoke-track", "post_stage4"),
+    condition("objective_event", "would-retool-if-revoked", "post_stage4"),
+  ];
+  runtime.submit(tokens.war, order(first, "war", clauses.map((clause, index) => item("intent-" + index, clause))));
+  abstain(runtime, tokens, first, ["treasury", "rail", "export"]);
+  runtime.freeze(host, "main");
+  const input = runtime.adjudicationInput(host, "main");
+  assert.throws(() => runtime.respond(tokens.rail, unanswered.offer_id, "accepted"), { code: "ERR_FROZEN" });
+  const revoke = command(first.turn, "withdraw-passage", "SetMandateActive", "pass", null, { active: false }, {
+    source_type: "scenario_event", source_ruling_id: "revoke-track",
+    authority_claim: { seat_id: null, operator_id: "scenario", actor_id: "carrier", principal_id: "principal",
+      mandate_id: null, target_id: "pass", effective_tick: first.turn },
+  });
+  const known = input.briefings.find(packet => packet.seat_id === "war");
+  const resolutions = clauses.map(clause => resolveCondition(clause, "war", known, input.offers, [revoke]));
+  assert.deepEqual(resolutions.map(r => r.chosen_branch), [
+    "hold_civilian_production", "rejected", "hold_civilian_production", "triggered", "hold_civilian_production",
+  ]);
+  assert.throws(() => runtime.validateRulingCommand(host, "main", {
+    ...revoke, source_type: "seat_item", authority_claim: { ...revoke.authority_claim, seat_id: "war", operator_id: "war",
+      actor_id: "marshal", mandate_id: "revoke" },
+  }), { code: "unauthorized" });
+
+  const rulings = resolutions.map((resolution, index) => ruling("rule-" + index, "seat_item", "intent-" + index, [], {
+    outcome: index === 3 ? "approved" : "deferred", condition_resolution: resolution,
+  }));
+  rulings.push(ruling("revoke-track", "scenario_event", "revoke-track", [revoke.cmd_id]));
+  const accepted = bundle(input, "withdrawal", rulings, [revoke]);
+  const malformed = structuredClone(accepted);
+  malformed.rulings[0].execution_ratio = 0.5;
+  assert.equal((await runtime.previewTurn(host, malformed)).code, "ERR_INVALID_INPUT");
+  const misreported = structuredClone(accepted);
+  misreported.rulings[2].condition_resolution.chosen_branch = "triggered";
+  assert.equal((await runtime.previewTurn(host, misreported)).code, "ERR_WORKFLOW");
+  const preview = await runtime.previewTurn(host, accepted);
+  assert.equal(preview.kind, "valid", JSON.stringify(preview.kind === "valid" ? null : preview));
+  const node = runtime.commitTurn(host, "main", preview.bundle_digest);
+  assert.equal(node.snapshot.mandates.pass.active, false);
+  assert.deepEqual(runtime.readReceipt(tokens.war, node.node_hash).facts, []);
+  assert.deepEqual(runtime.history(tokens.war), [known]);
+  const second = simpleRound(runtime, host, "main", cutoff, tokens);
+  const stale = runtime.getBriefing(tokens.war);
+  assert.equal(stale.intel.find(i => i.channel_id === "rail").value, true);
+  assert.deepEqual(stale.intel.find(i => i.channel_id === "fuel"), {
+    as_of_turn: 0, channel_id: "fuel", confidence: 0.6, is_delayed_or_noisy: true, source: "行业周报",
+    target: { kind: "inventory", actor_id: "supplier", good_id: "fuel" }, value: { lower: 9400, upper: 9500 },
+  });
+  assert.equal(resolveCondition(clauses[2], "war", stale, [], []).chosen_branch, "hold_civilian_production");
+  const advance = await runtime.previewTurn(host, bundle(second, "advance"));
+  assert.equal(advance.kind, "valid");
+  runtime.commitTurn(host, "main", advance.bundle_digest);
+  runtime.openRound(host, "main", cutoff);
+  const late = runtime.getBriefing(tokens.war);
+  assert.equal(late.intel.find(i => i.channel_id === "rail").as_of_turn, 1);
+  assert.equal(resolveCondition(clauses[2], "war", late, [], []).chosen_branch, "triggered");
+});
+
+test("地图投影只向席位发放已归档的省份、部队和延迟通行状态", async t => {
+  const opening = world();
+  opening.nodes.A.province_id = 7;
+  opening.nodes.B.province_id = 10;
+  opening.nodes.C.province_id = 14;
+  opening.actors.peopleA = pop("peopleA", "A", { T0: 12 });
+  opening.actors.peopleC = pop("peopleC", "C", { T0: 28 });
+  opening.military_forces.visible = { id: "visible", name: "本席第一队", country_id: "A", owner_org_id: "marshal",
+    branch: "infantry", pop_id: "peopleA", skill_tier: "T0", headcount: 4, equipment_stock: {}, province_id: 7 };
+  opening.military_forces.secret = { id: "secret", name: "秘密机动队", country_id: "C", owner_org_id: "supplier",
+    branch: "infantry", pop_id: "peopleC", skill_tier: "T0", headcount: 19, equipment_stock: {}, province_id: 14 };
+  opening.overlay = {
+    substrate_id: "synthetic",
+    province_controls: {
+      "7": { owner_id: "B", controller_id: "A", market_zone_id: "A", stat_region_id: "river" },
+      "8": { owner_id: "A", controller_id: "A", market_zone_id: "A", stat_region_id: "river" },
+      "10": { owner_id: "B", controller_id: "B", market_zone_id: "B", stat_region_id: null },
+      "14": { owner_id: "C", controller_id: "C", market_zone_id: "C", stat_region_id: "秘密沿岸" },
+    },
+    stat_regions: {
+      river: { id: "river", name: "河谷", province_ids: [7, 8], evidence_level: "stylized", source: "合成地图" },
+      "秘密沿岸": { id: "秘密沿岸", name: "秘密沿岸", province_ids: [14], evidence_level: "stylized", source: "合成地图" },
+    },
+    transport_link_bindings: {
+      track: { province_chain: [7, 8, 10], through_province_ids: [8], railway_ids: [], mandate_id: "pass" },
+    },
+  };
+  const settings = config();
+  const scope = settings.scopes.find(item => item.seat_id === "war");
+  scope.allowed_query_views.push("map", "forces");
+  const { runtime, host, tokens } = harness(t, opening, settings);
+  const spectator = runtime.grantSpectator(host);
+  assert.deepEqual(runtime.mapView(spectator, "main").forces.map(force => force.id).sort(), ["secret", "visible"]);
+  const first = runtime.openRound(host, "main", cutoff);
+  const original = runtime.mapView(tokens.war, "main");
+  const t0 = runtime.atlasTimeline(host, "main").head_node_hash;
+  assert.deepEqual(runtime.atlasTimeline(tokens.war, "main").nodes.map(item => item.node_hash), [t0]);
+  assert.deepEqual(runtime.atlasView(tokens.war, "main", t0).seats.map(seat => seat.seat_id), ["war"]);
+  assert.deepEqual(Object.keys(original.provinces), ["7"]);
+  assert.deepEqual(Object.keys(original.markets), ["A"]);
+  assert.deepEqual(original.forces.map(force => force.id), ["visible"]);
+  assert.equal(original.provinces["7"].owner_id, "B");
+  assert.equal(original.provinces["7"].controller_id, "A");
+  assert.deepEqual(original.links, []);
+  assert.equal(original.regions.river.province_ids, undefined);
+  assert.ok(!JSON.stringify(original).includes("秘密"));
+  assert.throws(() => runtime.mapView(tokens.export, "main"), { code: "ERR_SCOPE" });
+  assert.throws(() => runtime.mapView(tokens.war, "guessed-branch"), { code: "ERR_SCOPE" });
+  const event = { operator_id: "scenario", actor_id: "carrier", principal_id: "principal", op_type: "SetMandateActive",
+    target_id: "pass", effective_tick: first.turn, payload: { active: false } };
+  runtime.registerScenarioEvent(host, "main", "revoke-map", event);
+  abstain(runtime, tokens, first);
+  runtime.freeze(host, "main");
+  const input = runtime.adjudicationInput(host, "main");
+  const revoke = command(first.turn, "revoke-map", "SetMandateActive", "pass", null, event.payload, {
+    source_type: "scenario_event", source_ruling_id: "revoke-map",
+    authority_claim: { seat_id: null, ...Object.fromEntries(Object.entries(event)
+      .filter(([key]) => key !== "payload" && key !== "op_type")), mandate_id: null },
+  });
+  const valid = await runtime.previewTurn(host,
+    bundle(input, "map-revoke", [ruling("revoke-map", "scenario_event", "revoke-map", [revoke.cmd_id])], [revoke]));
+  assert.equal(valid.kind, "valid");
+  const saved = runtime.commitTurn(host, "main", valid.bundle_digest);
+  assert.deepEqual(runtime.mapView(tokens.war, "main"), original);
+  assert.deepEqual(runtime.atlasTimeline(tokens.war, "main").nodes.map(item => item.node_hash), [t0]);
+  assert.throws(() => runtime.atlasView(tokens.war, "main", saved.node_hash), { code: "ERR_SCOPE" });
+  assert.equal(runtime.atlasView(spectator, "main", t0).map.links[0].passable, true);
+  assert.equal(runtime.atlasView(spectator, "main", saved.node_hash).map.links[0].passable, false);
+  assert.ok(runtime.atlasView(spectator, "main", saved.node_hash).seats.every(seat => !seat.items?.length && !seat.decisions?.length));
+  assert.equal(runtime.mapView(host, "main").links[0].passable, false);
+  runtime.openRound(host, "main", cutoff);
+  const refreshed = runtime.mapView(tokens.war, "main");
+  assert.deepEqual(runtime.queryView(tokens.war, "map"), refreshed);
+  assert.equal(refreshed.links[0].passable, true);
+  assert.equal(refreshed.links[0].as_of_turn, 0);
+  assert.equal(refreshed.links[0].capacity, undefined);
+  assert.equal(runtime.atlasView(tokens.war, "main", saved.node_hash).map.links[0].passable, true);
+  runtime.forkBranch(host, "initial", t0);
+  assert.throws(() => runtime.atlasView(spectator, "initial", saved.node_hash), { code: "ERR_SCOPE" });
+  assert.deepEqual(runtime.atlasTimeline(spectator, "initial").nodes.map(item => item.node_hash), [t0]);
+});
+
+test("错权与严格失败零污染，尽力调拨和政治摩擦按本席事实落账", async t => {
+  const opening = world();
+  opening.actors.carrier.isolated_reserves.fuel = 6;
+  opening.mandates.reserve = mandate("reserve", "carrier", "reserve_release", "carrier");
+  const { runtime, host, tokens } = harness(t, opening);
+  const round = runtime.openRound(host, "main", cutoff);
+  runtime.submit(tokens.war, order(round, "war", [item("shipment"), item("requisition")]));
+  abstain(runtime, tokens, round, ["treasury", "rail", "export"]);
+  runtime.freeze(host, "main");
+  const input = runtime.adjudicationInput(host, "main");
+  const root = runtime.worldView(host, "main");
+  const ship = command(round.turn, "shipment", "TransferInventory", "marshal", "ship", { recipient: "carrier", good: "fuel", qty: 30 },
+    { apply_phase: "stage4_logistics" });
+  const create = (id, action, extraRuling, extraCommand) => bundle(input, id,
+    [ruling("decide", "seat_item", "shipment", [action.cmd_id]), extraRuling], [action, ...(extraCommand ? [extraCommand] : [])]);
+  const unauthorized = ruling("other", "seat_item", "requisition", [], { outcome: "rejected_unauthorized" });
+  const strict = await runtime.previewTurn(host, create("strict", ship, unauthorized));
+  assert.equal(strict.kind, "validation");
+  assert.equal(strict.code, "insufficient_quantity");
+  assert.match(strict.message, /8\.98/);
+  const misuse = await runtime.previewTurn(host, create("misuse",
+    { ...ship, authority_claim: { ...ship.authority_claim, target_id: "finance", mandate_id: "finance" } }, unauthorized));
+  assert.equal(misuse.kind, "validation");
+  assert.equal(misuse.code, "unauthorized");
+
+  const friction = { target: "finance", effect: "部门争执", ends_before_tick: 2 };
+  const conflict = ruling("other", "seat_item", "requisition", ["record-conflict"],
+    { outcome: "political_friction", friction_effect: friction });
+  const record = command(round.turn, "record-conflict", "RecordPoliticalFriction", "finance", "friction",
+    { effect: friction.effect, ends_before_tick: friction.ends_before_tick }, { source_ruling_id: "other" });
+  const best = { ...ship, quantity_policy: "best_effort" };
+  const candidate = create("best-effort", best, conflict, record);
+  const reserveRules = { policies: { reserves: [{ mandate_id: "reserve", good_id: "fuel",
+    trigger_satisfaction: 0, trigger_price_ratio: 0, maximum_release: 2, share: 1 }] } };
+  const preview = await runtime.previewTurn(host, candidate, reserveRules);
+  assert.equal(preview.kind, "valid");
+  assert.deepEqual(runtime.worldView(host, "main"), root);
+  assert.throws(() => runtime.commitTurn(host, "main", preview.bundle_digest.replace(/.$/, "z")), { code: "ERR_STALE_ROUND" });
+  const node = runtime.commitTurn(host, "main", preview.bundle_digest);
+  assert.equal(node.sim_date, "1936-04-30");
+  assert.equal(node.snapshot.actors.finance.inventory.fuel, 50);
+  assert.equal(node.snapshot.actors.marshal.inventory.fuel, 0);
+  assert.equal(node.snapshot.actors.carrier.isolated_reserves.fuel, 4);
+  assert.equal(node.snapshot.op_log.filter(op => op.op_id.startsWith("POLICY/")).length, 1);
+  assert.equal(node.snapshot.political_effects[record.cmd_id].effect, friction.effect);
+  assert.equal(runtime.commitTurn(host, "main", preview.bundle_digest).node_hash, node.node_hash);
+  const facts = runtime.readReceipt(tokens.war, node.node_hash).facts;
+  const receipt = facts.find(fact => fact.cmd_id === ship.cmd_id);
+  assert.equal(receipt.status, "partially_applied");
+  assert.equal(receipt.applied_qty, 8.98);
+  assert.equal(receipt.shipments[0].eta_tick, 2);
+  assert.ok(preview.preview.logistics.route_flows.some(flow =>
+    flow.kind === "dispatch" && flow.link_id === "track" && flow.good_id === "fuel" && flow.qty === 8.98));
+  assert.ok(!JSON.stringify(facts).includes("finance"));
+  assert.deepEqual(runtime.readReceipt(tokens.export, node.node_hash).facts, []);
+  const next = simpleRound(runtime, host, "main", cutoff, tokens);
+  const nextTurn = await runtime.previewTurn(host, bundle(next, "expire"));
+  assert.equal(nextTurn.kind, "valid");
+  assert.deepEqual(nextTurn.preview.snapshot.political_effects, {});
+  const nextNode = runtime.commitTurn(host, "main", nextTurn.bundle_digest);
+  assert.equal(nextNode.sim_date, "1936-07-31");
+  assert.equal((await runtime.replay(host, "main")).at(-1).state_hash, nextNode.state_hash);
+});
+
+test("两席共享有效支付授权时按命令顺序扣减同一账户", async t => {
+  const settings = config();
+  settings.seats[1].actor_ids.push("marshal");
+  settings.seats[1].mandate_ids.push("spend");
+  settings.scopes[0].allowed_query_views.push("map");
+  const { runtime, host, tokens } = harness(t, world(), settings);
+  const spectator = runtime.grantSpectator(host);
+  const round = runtime.openRound(host, "main", cutoff);
+  runtime.submit(tokens.war, order(round, "war", [item("pay")]));
+  runtime.submit(tokens.treasury, order(round, "treasury", [item("pay")]));
+  assert.equal(runtime.atlasView(spectator, "main").next_round, undefined);
+  assert.ok(runtime.atlasView(host, "main").next_round.seats.every(seat => !seat.items));
+  abstain(runtime, tokens, round, ["rail", "export"]);
+  runtime.freeze(host, "main");
+  const input = runtime.adjudicationInput(host, "main");
+  const first = command(round.turn, "pay-first", "TransferMoney", "marshal", "spend", { recipient: "carrier", qty: 7 });
+  const second = { ...first, cmd_id: "pay-second", source_ruling_id: "decide-next", quantity_policy: "best_effort",
+    authority_claim: { ...first.authority_claim, operator_id: "treasury", seat_id: "treasury" },
+    payload: { recipient: "finance", qty: 7 } };
+  const preview = await runtime.previewTurn(host, bundle(input, "shared",
+    [ruling("decide", "seat_item", "pay", [first.cmd_id], { source_seat_id: "war" }),
+      ruling("decide-next", "seat_item", "pay", [second.cmd_id], { source_seat_id: "treasury" })], [first, second]));
+  assert.equal(preview.kind, "valid");
+  const node = runtime.commitTurn(host, "main", preview.bundle_digest);
+  assert.deepEqual(preview.preview.receipts.map(receipt => receipt.applied_qty), [7, 3]);
+  assert.equal(node.snapshot.actors.marshal.cash, 0);
+  assert.deepEqual(runtime.readReceipt(tokens.treasury, node.node_hash).facts.map(fact => fact.cmd_id), ["pay-second"]);
+  runtime.openRound(host, "main", cutoff);
+  const atlas = runtime.atlasView(spectator, "main", node.node_hash);
+  assert.equal(atlas.decision_turn, 1);
+  assert.equal(atlas.next_round, undefined);
+  const payments = atlas.seats.filter(seat => seat.decisions?.length);
+  assert.deepEqual(payments.map(seat => seat.decisions[0].facts[0].cmd_id), ["pay-first", "pay-second"]);
+  assert.ok(payments.every(seat => seat.decisions[0].ruling.evidence));
+  const hostAtlas = runtime.atlasView(host, "main", node.node_hash);
+  assert.equal(hostAtlas.decision_turn, 1);
+  assert.equal(hostAtlas.next_round.turn, 2);
+  const ownAtlas = runtime.atlasView(tokens.war, "main", node.node_hash);
+  assert.deepEqual(ownAtlas.seats.map(seat => seat.seat_id), ["war"]);
+  const ownPayment = ownAtlas.seats[0].decisions[0];
+  assert.deepEqual(ownPayment.ruling, { outcome: "approved" });
+  assert.equal(ownPayment.facts[0].applied_qty, 7);
+});
+
+function raceCommit(path, host, digest, barrier) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(`
+      const { parentPort, workerData } = require("node:worker_threads");
+      import(workerData.module).then(({ CampaignRuntime }) => {
+        const runtime = new CampaignRuntime(workerData.path);
+        const flags = new Int32Array(workerData.barrier);
+        parentPort.postMessage({ ready: true });
+        Atomics.wait(flags, 0, 0);
+        try { parentPort.postMessage({ node: runtime.commitTurn(workerData.host, "main", workerData.digest).node_hash }); }
+        catch (error) { parentPort.postMessage({ code: error.code, message: error.message }); }
+        finally { runtime.close(); }
+      });
+    `, { eval: true, workerData: { path, host, digest, barrier, module: new URL("../dist/index.js", import.meta.url).href } });
+    worker.on("error", reject);
+    worker.on("message", result => {
+      if (result.ready) {
+        const flags = new Int32Array(barrier);
+        if (Atomics.add(flags, 1, 1) === 1) {
+          Atomics.store(flags, 0, 1);
+          Atomics.notify(flags, 0);
+        }
+      } else resolve(result);
+    });
+    worker.on("exit", code => { if (code) reject(new Error("并发验证进程提前结束 " + code)); });
+  });
+}
+
+test("独立 SQLite 连接竞争发布、重开重放、重发和分叉撤回", async t => {
+  const { runtime, host, tokens, path } = harness(t);
+  const first = simpleRound(runtime, host, "main", cutoff, tokens);
+  const [left, right] = await Promise.all([
+    runtime.previewTurn(host, bundle(first, "first-left")), runtime.previewTurn(host, bundle(first, "first-right")),
+  ]);
+  assert.equal(left.kind, "valid");
+  assert.equal(right.kind, "valid");
+  const barrier = new SharedArrayBuffer(8);
+  const results = await Promise.all([left, right].map(preview => raceCommit(path, host, preview.bundle_digest, barrier)));
+  const node1 = runtime.worldView(host, "main");
+  const winner = results.findIndex(result => result.node);
+  assert.equal(results[winner].node, node1.node_hash);
+  const winningDigest = [left, right][winner].bundle_digest;
+  assert.equal(results[1 - winner].code, "ERR_STALE_ROUND");
+  assert.equal(runtime.commitTurn(host, "main", winningDigest).node_hash, node1.node_hash);
+
+  const second = simpleRound(runtime, host, "main", cutoff, tokens);
+  const beforeRebind = await runtime.previewTurn(host, bundle(second, "second"));
+  const handoff = runtime.bindSeat(host, "main", "war", "agent-war", "ai_agent");
+  assert.throws(() => runtime.commitTurn(host, "main", beforeRebind.bundle_digest), { code: "ERR_STALE_ROUND" });
+  const valid = await runtime.previewTurn(host, bundle(second, "second"));
+  assert.equal(valid.kind, "valid");
+  const node2 = runtime.commitTurn(host, "main", valid.bundle_digest);
+  assert.equal(node2.snapshot.tick, 2);
+  const story = runtime.saveNarrative(host, node2.node_hash, "# 本轮战报", "war");
+  runtime.saveNarrative(host, node2.node_hash, "# 更正后的战报", "war");
+  const reopened = new CampaignRuntime(path);
+  try {
+    assert.deepEqual(reopened.worldView(host, "main"), node2);
+    assert.deepEqual(reopened.readNarrative(handoff.active_session_token, node2.node_hash, 1), story);
+    assert.deepEqual(reopened.readNarrative(handoff.active_session_token, node2.node_hash, 1), story);
+    assert.deepEqual(reopened.readReceipt(handoff.active_session_token, node2.node_hash).facts, []);
+    assert.equal((await reopened.replay(host, "main")).at(-1).state_hash, node2.state_hash);
+    assert.equal(reopened.chronicle(host, node2.node_hash).archive.bundle.bundle_id, "second");
+  } finally { reopened.close(); }
+
+  runtime.forkBranch(host, "alt", node1.node_hash);
+  const fork = runtime.bindSeat(host, "alt", "war", "alt-agent", "ai_agent");
+  assert.ok(fork.session_epoch > handoff.session_epoch);
+  assert.equal(runtime.history(fork.active_session_token).length, 1);
+  assert.equal(runtime.readReceipt(fork.active_session_token, node1.node_hash).turn, 1);
+  assert.throws(() => runtime.readReceipt(fork.active_session_token, node2.node_hash), { code: "ERR_SCOPE" });
+  assert.throws(() => runtime.readNarrative(fork.active_session_token, node2.node_hash, 1), { code: "ERR_SCOPE" });
+  const altRound = runtime.openRound(host, "alt", cutoff);
+  assert.throws(() => runtime.submit(handoff.active_session_token, order(altRound, "war")), { code: "ERR_SCOPE" });
+  assert.equal(runtime.undoTurn(host, "main").node_hash, node1.node_hash);
+  assert.throws(() => runtime.history(handoff.active_session_token), { code: "ERR_AUTHENTICATION" });
+  assert.equal(runtime.chronicle(host, node2.node_hash).withdrawals[0].branch, "main");
+  assert.doesNotThrow(() => runtime.getBriefing(fork.active_session_token));
+  const afterUndo = runtime.bindSeat(host, "main", "war", "new-war", "ai_agent");
+  assert.equal(runtime.history(afterUndo.active_session_token).length, 1);
+  assert.throws(() => runtime.commitTurn(host, "main", valid.bundle_digest), { code: "ERR_SCOPE" });
+});
+
+test("系统异常保存完整复现输入并阻断权威快照更新", async t => {
+  const opening = world();
+  opening.actors.marshal.inventory.missing = 1;
+  const { runtime, host, tokens, path } = harness(t, opening);
+  const root = runtime.worldView(host, "main");
+  const input = simpleRound(runtime, host, "main", cutoff, tokens);
+  const result = await runtime.previewTurn(host, bundle(input, "fault"));
+  assert.equal(result.kind, "fault");
+  const archive = runtime.previewFailure(host, result.failure_id);
+  assert.equal(archive.base_node_hash, root.node_hash);
+  assert.equal(archive.bundle.bundle_id, "fault");
+  assert.deepEqual(archive.replay_input.commands, []);
+  assert.deepEqual(runtime.worldView(host, "main"), root);
+  const db = new DatabaseSync(path);
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS count FROM previews").get().count, 0);
+    assert.throws(() => db.exec("UPDATE briefings SET packet_json='{}'"), /immutable/);
+    assert.throws(() => db.exec("UPDATE submissions SET decision_json='{}'"), /immutable/);
+    assert.throws(() => db.exec("UPDATE timeline_nodes SET snapshot_json='{}'"), /immutable/);
+  } finally { db.close(); }
+});
+
+test("外部 MCP 客户端、HTTP 与 WebSocket 共用席位和发布契约", async t => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const { createRuntimeServer } = await import("../dist/index.js");
+  const { WebSocket } = await import("ws");
+  const { once } = await import("node:events");
+  const { fileURLToPath } = await import("node:url");
+
+  const { runtime, host, tokens, path } = harness(t);
+  const endpoint = createRuntimeServer(runtime);
+  endpoint.server.listen(0, "127.0.0.1");
+  await once(endpoint.server, "listening");
+  const port = endpoint.server.address().port;
+  const base = "http://127.0.0.1:" + port;
+
+  const seatClient = new Client({ name: "席位验收", version: "0.1.0" });
+  const hostClient = new Client({ name: "主持验收", version: "0.1.0" });
+  const socket = new WebSocket("ws://127.0.0.1:" + port + "/events");
+  try {
+    await once(socket, "open");
+    await seatClient.connect(new StdioClientTransport({
+      command: process.execPath, stderr: "pipe", args: [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "mcp", path],
+    }));
+    await hostClient.connect(new StreamableHTTPClientTransport(new URL("/mcp", base), {
+      requestInit: { headers: { Authorization: "Bearer " + host } },
+    }));
+    const invoke = async (client, name, args) => {
+      const reply = await client.callTool({ name, arguments: args });
+      assert.equal(Boolean(reply.isError), false, JSON.stringify(reply));
+      return JSON.parse(reply.content[0].text);
+    };
+    const seatOps = (await seatClient.listTools()).tools.map(tool => tool.name);
+    assert.ok(seatOps.includes("seat_query_scoped"));
+    assert.ok(!seatOps.includes("commit_turn"));
+    const hostOps = (await hostClient.listTools()).tools.map(tool => tool.name);
+    assert.ok(hostOps.includes("commit_turn"));
+    assert.ok(!hostOps.includes("seat_submit_decision"));
+    const api = (name, token, input, headers = {}) => fetch(base + "/api/" + name, {
+      method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(input),
+    });
+    assert.equal((await api("query_world_slice", tokens.war, { branch: "main" })).status, 403);
+    assert.equal((await api("round_status", host, { branch: "main" }, { Origin: "https://outside.example" })).status, 403);
+    const anchorResponse = await api("open_round", host, { branch: "main", deadline: cutoff });
+    assert.equal(anchorResponse.status, 200);
+    const anchor = await anchorResponse.json();
+    const statusPacket = once(socket, "message");
+    socket.send(JSON.stringify({ token: tokens.war, branch: "main" }));
+    assert.deepEqual(JSON.parse((await statusPacket)[0]).round.states, [{ seat_id: "war", status: "pending" }]);
+
+    const packet = await invoke(seatClient, "seat_get_briefing", { seat_token: tokens.war });
+    assert.equal(packet.base_node_hash, anchor.base_node_hash);
+    const account = await invoke(seatClient, "seat_query_scoped", { seat_token: tokens.war, view: "accounts", id: "marshal" });
+    assert.equal(account.inventory.fuel, 8.98);
+    const hidden = await seatClient.callTool({ name: "seat_query_scoped",
+      arguments: { seat_token: tokens.war, view: "accounts", id: "supplier" } });
+    assert.equal(hidden.isError, true);
+    assert.equal(JSON.parse(hidden.content[0].text).code, "ERR_SCOPE");
+    const submitted = once(socket, "message");
+    const receipt = await invoke(seatClient, "seat_submit_decision", { seat_token: tokens.war, decision: order(anchor, "war") });
+    assert.match(receipt.content_hash, /^sha256:/);
+    assert.deepEqual(JSON.parse((await submitted)[0]).round.states, [{ seat_id: "war", status: "abstained" }]);
+    abstain(runtime, tokens, anchor, ["treasury", "rail", "export"]);
+    await invoke(hostClient, "freeze_round", { branch: "main" });
+    const frozen = await invoke(hostClient, "get_frozen_submissions", { branch: "main" });
+    const preview = await invoke(hostClient, "simulate_turn", { bundle: bundle(frozen, "external-client") });
+    assert.equal(preview.kind, "valid");
+    const committed = await invoke(hostClient, "commit_turn", { branch: "main", bundle_digest: preview.bundle_digest });
+    assert.equal(committed.snapshot.tick, 1);
+    const servedReceipt = await invoke(seatClient, "seat_get_receipt", { seat_token: tokens.war, node_hash: committed.node_hash });
+    assert.equal(servedReceipt.turn, 1);
+    const closed = once(socket, "close");
+    runtime.bindSeat(host, "main", "war", "replacement", "ai_agent");
+    assert.equal((await closed)[0], 4401);
+  } finally {
+    socket.terminate();
+    await seatClient.close();
+    await hostClient.close();
+    await endpoint.close();
+  }
+});

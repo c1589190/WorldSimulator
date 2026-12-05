@@ -1,0 +1,352 @@
+import type { CanonicalWorldSnapshot, CommandContext, CommandReceipt, Id, MapTopology, PassageBlocker, ProvinceControl, StatRegion,
+  TurnOptions, TurnPreview, WorldCommand } from "@worldsim/core";
+
+export type QueryView = "accounts" | "forces" | "logistics" | "mandates" | "intel" | "sna" | "map" | "capacity";
+export type OperatorType = "human" | "ai_agent" | "caretaker";
+
+export interface DecisionSeat {
+  readonly seat_id: Id;
+  readonly tier: 0 | 1 | 2;
+  readonly actor_ids: readonly Id[];
+  readonly mandate_ids: readonly Id[];
+  readonly offline_behavior?: "hold" | "caretaker" | "defer";
+}
+
+export type IntelTarget =
+  | { readonly kind: "inventory"; readonly actor_id: Id; readonly good_id: Id }
+  | { readonly kind: "passage"; readonly link_id: Id }
+  | { readonly kind: "traffic"; readonly link_id: Id; readonly good_id: Id };
+
+export interface IntelChannel {
+  readonly channel_id: Id;
+  readonly target_scope: IntelTarget;
+  readonly delay_turns: number;
+  readonly noise_model: "exact" | "bounded_band" | "qualitative";
+  readonly band_width?: number;
+  readonly source: string;
+  readonly confidence: number;
+}
+
+export interface VisibilityScope {
+  readonly scope_id: Id;
+  readonly seat_id: Id;
+  readonly owned_actor_ids: readonly Id[];
+  readonly intel_channels: readonly IntelChannel[];
+  readonly allowed_query_views: readonly QueryView[];
+  readonly visible_province_ids?: readonly number[];
+}
+
+export interface CampaignSettings {
+  readonly seats: readonly DecisionSeat[];
+  readonly scopes: readonly VisibilityScope[];
+  readonly spectators_enabled: boolean;
+  readonly topology?: MapTopology;
+  readonly measurements?: WorkbenchMeasurements;
+}
+
+export interface WorkbenchMeasurements {
+  readonly good_units?: Readonly<Record<Id, string>>;
+  readonly account_currency?: string;
+  readonly transport_load_unit?: string;
+}
+
+export interface SeatOperatorBinding {
+  readonly branch: Id;
+  readonly seat_id: Id;
+  readonly operator_type: OperatorType;
+  readonly operator_id: Id;
+  readonly active_session_token: string;
+  readonly session_epoch: number;
+  readonly bound_at: string;
+}
+
+export interface RoundAnchor {
+  readonly branch: Id;
+  readonly turn: number;
+  readonly base_node_hash: string;
+}
+
+export interface TimelineNode {
+  readonly node_hash: string;
+  readonly branch: Id;
+  readonly parent_node_hash: string | null;
+  readonly sim_date: string;
+  readonly snapshot: CanonicalWorldSnapshot;
+  readonly state_hash: string;
+}
+
+export interface BriefingEntry {
+  readonly id: Id;
+  readonly value: unknown;
+}
+
+export interface IntelEntry {
+  readonly channel_id: Id;
+  readonly target: IntelTarget;
+  readonly as_of_turn: number;
+  readonly source: string;
+  readonly confidence: number;
+  readonly is_delayed_or_noisy: boolean;
+  readonly value: boolean | number | "none" | "present" | { readonly lower: number; readonly upper: number };
+}
+
+export interface BriefingPacket extends RoundAnchor {
+  readonly briefing_id: string;
+  readonly seat_id: Id;
+  readonly scope_id: Id;
+  readonly sim_date: string;
+  readonly deadline: string;
+  readonly views: Readonly<Partial<Record<Exclude<QueryView, "intel" | "map" | "capacity">, readonly BriefingEntry[]>>>;
+  readonly intel: readonly IntelEntry[];
+  readonly map?: WorkbenchMap;
+}
+
+export interface MapMarket {
+  readonly id: Id;
+  readonly name: string;
+  readonly currency: Id;
+  readonly country_id?: Id;
+  readonly prices?: Readonly<Record<Id, number>>;
+  readonly exchange_rate?: number;
+}
+
+export interface MapBatch {
+  readonly id: Id;
+  readonly good_id: Id;
+  readonly qty: number;
+  readonly eta_tick: number;
+  readonly status: "in_transit" | "stranded" | "unavailable" | "arrived";
+}
+
+export interface MapLink {
+  readonly id: Id;
+  readonly province_chain: readonly number[];
+  readonly railway_ids: readonly Id[];
+  readonly through_province_ids: readonly number[];
+  readonly from_zone_id: Id;
+  readonly to_zone_id: Id;
+  readonly as_of_turn: number;
+  readonly passable: boolean | null;
+  readonly capacity?: number;
+  readonly blocker?: PassageBlocker;
+  readonly source?: string;
+  readonly confidence?: number;
+  readonly batches: readonly MapBatch[];
+  readonly activity?: MapLinkActivity;
+}
+
+export interface MapLinkActivity {
+  readonly dispatched: Readonly<Record<Id, number>> | null;
+  readonly arrived: Readonly<Record<Id, number>> | null;
+  readonly load_used: number | null;
+}
+
+export interface MapForce {
+  readonly id: Id;
+  readonly name: string;
+  readonly country_id: Id;
+  readonly branch: Id;
+  readonly province_id: number;
+  readonly headcount: number;
+  readonly equipment_stock: Readonly<Record<Id, number>>;
+}
+
+export interface WorkbenchMap {
+  readonly audience: "host" | "spectator" | "seat";
+  readonly sim_date: string;
+  readonly as_of_turn: number;
+  readonly substrate_id: Id | null;
+  readonly provinces: Readonly<Record<string, Readonly<ProvinceControl>>>;
+  readonly regions: Readonly<Record<Id, Readonly<Omit<StatRegion, "province_ids">>>>;
+  readonly markets: Readonly<Record<Id, MapMarket>>;
+  readonly goods: Readonly<Record<Id, string>>;
+  readonly good_units?: Readonly<Record<Id, string>>;
+  readonly transport_load_unit?: string;
+  readonly links: readonly MapLink[];
+  readonly forces: readonly MapForce[];
+}
+
+export interface ConditionalClause {
+  readonly trigger_basis: "known_intel" | "formal_response" | "objective_event";
+  readonly condition_target: string;
+  readonly eval_point: "on_freeze" | "pre_stage1" | "post_stage4";
+  readonly default_if_unresolved: Id;
+}
+
+export interface SubmissionItem {
+  readonly item_id: Id;
+  readonly raw_order: string;
+  readonly mode_hint?: "strict" | "best_effort";
+  readonly conditional?: ConditionalClause;
+}
+
+export interface DecisionSubmission extends RoundAnchor {
+  readonly submission_id: Id;
+  readonly seat_id: Id;
+  readonly submission_status: "submitted" | "abstained" | "offline_default";
+  readonly items: readonly SubmissionItem[];
+  readonly rationale?: string;
+  readonly model_source?: DecisionModelSource;
+}
+
+export interface DecisionModelSource {
+  readonly requested_model: string;
+  readonly reported_model?: string;
+  readonly request_id?: string;
+}
+
+export interface FrozenSubmission {
+  readonly decision: DecisionSubmission;
+  readonly content_hash: string;
+  readonly frozen_at: string;
+  readonly offline_behavior?: DecisionSeat["offline_behavior"];
+}
+
+export interface AdjudicationRuling {
+  readonly ruling_id: Id;
+  readonly source_type: WorldCommand["source_type"];
+  readonly source_ref: Id;
+  readonly source_seat_id?: Id;
+  readonly outcome: "approved" | "approved_capped" | "rejected_unauthorized" | "deferred" | "political_friction";
+  readonly authority_basis: string;
+  readonly evidence: string;
+  readonly command_ids: readonly Id[];
+  readonly quantity_cap?: number;
+  readonly rng_record?: { readonly rule_version: string; readonly seed: string; readonly roll_result: string };
+  readonly condition_resolution?: {
+    readonly evaluated_at: ConditionalClause["eval_point"];
+    readonly evidence_ref: Id | null;
+    readonly chosen_branch: string;
+  };
+  readonly friction_effect?: { readonly target: Id; readonly effect: Id; readonly ends_before_tick: number };
+}
+
+export interface TurnBundle extends RoundAnchor {
+  readonly bundle_id: Id;
+  readonly frozen_submission_hashes: readonly string[];
+  readonly loaded_skills: readonly string[];
+  readonly rules_version: string;
+  readonly gm_mode: "human" | "llm" | "hybrid";
+  readonly rulings: readonly AdjudicationRuling[];
+  readonly commands: readonly WorldCommand[];
+}
+
+export interface SeatFact {
+  readonly cmd_id: Id;
+  readonly status: CommandReceipt["status"];
+  readonly applied_qty: number;
+  readonly effective_tick: number;
+  readonly shipments?: readonly { readonly batch_id: Id; readonly qty: number; readonly eta_tick: number }[];
+}
+
+export type ScenarioEvent = NonNullable<CommandContext["scenario_events"]>[Id];
+export type TurnRules = Omit<TurnOptions, "commands" | "authority" | "recordRouteFlows">;
+export type TurnPreviewResult =
+  | { readonly kind: "valid"; readonly bundle_digest: string; readonly preview: TurnPreview }
+  | { readonly kind: "validation"; readonly code: string; readonly message: string; readonly command_id?: Id }
+  | { readonly kind: "fault"; readonly failure_id: number; readonly message: string };
+
+export interface FormalOffer {
+  readonly offer_id: Id;
+  readonly sender: Id;
+  readonly recipient: Id;
+  readonly proposal: string;
+  readonly response: "accepted" | "rejected" | null;
+}
+
+export interface SeatReceipt {
+  readonly node_hash: string;
+  readonly turn: number;
+  readonly submission_status: DecisionSubmission["submission_status"];
+  readonly facts: readonly SeatFact[];
+}
+
+export interface NarrativeReport {
+  readonly node_hash: string;
+  readonly version: number;
+  readonly text_markdown: string;
+  readonly created_at: string;
+}
+
+export interface RoundStatus {
+  readonly branch: Id;
+  readonly node_hash: string;
+  readonly sim_date: string;
+  readonly tick: number;
+  readonly round: (RoundAnchor & {
+    readonly deadline: string;
+    readonly frozen: boolean;
+    readonly states: readonly { readonly seat_id: Id; readonly status: DecisionSubmission["submission_status"] | "pending" }[];
+  }) | null;
+}
+
+export type TimelineSummary = Pick<TimelineNode, "node_hash" | "branch" | "sim_date"> & {
+  readonly tick: number;
+};
+
+export interface AtlasTimeline {
+  readonly branch: Id;
+  readonly branches: readonly Id[];
+  readonly head_node_hash: string;
+  readonly nodes: readonly TimelineSummary[];
+}
+
+export interface AtlasSeat {
+  readonly seat_id: Id;
+  readonly countries: readonly Id[];
+  readonly status: DecisionSubmission["submission_status"] | "pending" | "inactive";
+  readonly operator_id?: Id;
+  readonly operator_type?: OperatorType;
+  readonly items?: readonly SubmissionItem[];
+  readonly facts?: readonly SeatFact[];
+  readonly decisions?: readonly AtlasDecisionItem[];
+  readonly model_source?: DecisionModelSource;
+}
+
+export interface AtlasDecisionItem {
+  readonly intent: SubmissionItem;
+  readonly ruling?: Pick<AdjudicationRuling, "outcome" | "quantity_cap"> &
+    Partial<Pick<AdjudicationRuling, "authority_basis" | "evidence" | "condition_resolution">>;
+  readonly facts: readonly (SeatFact & {
+    readonly requested_qty?: number;
+    readonly approved_qty?: number;
+    readonly good_id?: Id;
+  })[];
+}
+
+export interface AtlasView {
+  readonly node: TimelineSummary;
+  readonly map: WorkbenchMap;
+  readonly seats: readonly AtlasSeat[];
+  readonly decision_turn: number | null;
+  readonly next_round?: { readonly turn: number; readonly frozen: boolean; readonly seats: readonly AtlasSeat[] };
+}
+
+export interface AdjudicationInput {
+  readonly anchor: RoundAnchor;
+  readonly submissions: readonly FrozenSubmission[];
+  readonly briefings: readonly BriefingPacket[];
+  readonly offers: readonly FormalOffer[];
+  readonly scenario_events: NonNullable<CommandContext["scenario_events"]>;
+}
+
+export interface WorkbenchLedger {
+  readonly turn: number;
+  readonly rows: CanonicalWorldSnapshot["sna_actor_logs"];
+  readonly actors: Readonly<Record<Id, { readonly name: string; readonly country_id: Id }>>;
+  readonly currency?: string;
+  readonly countries: readonly Id[];
+  readonly goods: readonly { readonly id: Id; readonly name: string }[];
+  readonly seat_ids: readonly Id[];
+}
+
+export interface SeatArchive {
+  readonly branch: Id;
+  readonly seat_id: Id;
+  readonly head_node_hash: string;
+  readonly rounds: readonly {
+    readonly briefing: BriefingPacket;
+    readonly receipt: SeatReceipt;
+    readonly narratives: readonly NarrativeReport[];
+  }[];
+}

@@ -1,0 +1,6 @@
+state = {
+ id = 2
+ name = "STATE_2"
+ history = { owner = TST }
+ provinces = { 4 5 6 }
+}

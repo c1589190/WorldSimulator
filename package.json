@@ -1,0 +1,27 @@
+{
+  "name": "worldsimulator",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "typecheck": "tsc -b && tsc --noEmit -p apps/workbench",
+    "build": "npm run typecheck && npm run map:demo && npm run build -w @worldsim/workbench",
+    "test": "tsc -b && node --test packages/*/test/*.test.mjs",
+    "scenario:three-nations": "tsc -b && node scenarios/three-nations/run.mjs",
+    "scenario:three-nations:table": "tsc -b && node scenarios/three-nations/prepare-table.mjs",
+    "scenario:three-nations:review": "tsc -b && node scenarios/three-nations/review.mjs",
+    "scenario:europe:pilot": "tsc -b && node scenarios/europe-pilot/run.mjs",
+    "scenario:benelux": "tsc -b && node scenarios/benelux-1936/serve.mjs",
+    "seats:decide": "tsc -b && node packages/runtime/dist/decision-agent-cli.js",
+    "gm:mcp": "tsc -b && node packages/runtime/dist/gm-mcp-cli.js",
+    "map:import": "node packages/map-importer/dist/cli.js",
+    "map:terrain": "node packages/map-importer/tools/terrain.mjs",
+    "map:demo": "npm run map:import -- packages/map-importer/test/fixtures/mini apps/workbench/public/map",
+    "dev": "tsc -b && npm run map:demo && npm run dev -w @worldsim/workbench"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.3",
+    "typescript": "5.9.3"
+  }
+}

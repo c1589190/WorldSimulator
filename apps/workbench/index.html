@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#111b20">
+    <title>WorldSimulator · 推演工作台</title>
+  </head>
+  <body>
+    <header class="command-bar">
+      <a class="brand" href="/" aria-label="WorldSimulator 首页"><span class="brand-mark" aria-hidden="true"></span>WorldSimulator</a>
+      <nav class="command-tabs" aria-label="对局窗口">
+        <button type="button" data-entities="countries" disabled>国家</button>
+        <button type="button" data-entities="forces" disabled>部队</button>
+        <button type="button" data-entities="seats" disabled>决策席</button>
+        <button type="button" data-entities="logistics" disabled>运输通道</button>
+        <button type="button" id="open-ledger" aria-expanded="false" aria-controls="ledger-window" disabled>账簿</button>
+        <button type="button" id="open-adjudication" aria-expanded="false" aria-controls="adjudication-window" hidden>裁定</button>
+      </nav>
+      <div class="command-session">
+        <output id="connection-status" aria-live="polite"></output>
+        <button type="button" id="open-connection" aria-expanded="false" aria-controls="connection-window">连接</button>
+      </div>
+    </header>
+    <main class="workspace">
+      <section class="map-stage" aria-label="推演地图">
+        <canvas id="map" tabindex="0" aria-label="地形地图。方向键平移，加减键缩放，Home 回到全图。"></canvas>
+        <div class="map-loading" id="map-summary" role="status">正在读取底图…</div>
+        <span class="map-origin" id="map-source"></span>
+      </section>
+      <div class="map-utilities">
+        <form id="lookup" role="search">
+          <label class="sr-only" id="lookup-label" for="lookup-id">地名或省份编号</label>
+          <input id="lookup-id" name="id" type="search" placeholder="地名或编号" required autocomplete="off" spellcheck="false">
+          <button type="submit">定位</button>
+        </form>
+        <p id="lookup-status" role="status" hidden></p>
+        <div id="search-hits" hidden></div>
+      </div>
+      <div class="map-controls" role="group" aria-label="地图范围">
+        <button type="button" id="zoom-in" aria-label="放大地图">+</button>
+        <button type="button" id="zoom-out" aria-label="缩小地图">−</button>
+        <button type="button" id="focus-scenario" hidden>试点</button>
+        <button type="button" id="reset-view">全图</button>
+      </div>
+      <div class="map-layer-dock">
+        <label>地图 <select id="surface" aria-label="地图图层">
+          <option value="terrain">地形</option>
+          <option value="owner">法定归属</option>
+          <option value="controller">战时实控</option>
+          <option value="market">市场区</option>
+          <option value="price">价格热力</option>
+        </select></label>
+        <label id="price-field" hidden>商品 <select id="price-good"></select></label>
+        <label id="price-currency-field" hidden>报价币种 <select id="price-currency"></select></label>
+        <span id="price-legend" hidden></span>
+        <div class="layer-toggles" id="map-layers" hidden>
+          <label><input id="terrain-borders" type="checkbox" checked>地形国界</label>
+          <label><input id="routes-layer" type="checkbox" checked>通道</label>
+          <label><input id="forces-layer" type="checkbox" checked>兵牌</label>
+        </div>
+        <span id="border-legend" class="layer-legend" hidden><span class="known-border">边界</span><span class="coast-border">水岸</span><span class="coverage-border">覆盖边缘</span></span>
+        <button type="button" id="open-locations" aria-expanded="false" aria-controls="location-window">查址</button>
+      </div>
+      <section class="timeline-dock" id="timeline" aria-label="时间线" hidden>
+        <div class="timeline-branch">
+          <label for="timeline-branch">分支</label>
+          <select id="timeline-branch"></select>
+        </div>
+        <button type="button" id="timeline-prev" aria-label="上一期">‹</button>
+        <ol id="timeline-nodes" aria-label="可查看节点"></ol>
+        <button type="button" id="timeline-next" aria-label="下一期">›</button>
+        <button type="button" id="timeline-head">最新</button>
+      </section>
+      <aside class="map-window entity-window" id="entities-window" aria-labelledby="entity-title" hidden>
+        <header class="window-bar"><h2 id="entity-title">国家</h2><button type="button" data-close-window aria-label="关闭实体列表">×</button></header>
+        <label id="route-filter-field" class="window-filter" hidden>通道筛选
+          <select id="route-filter">
+            <option value="all">全部</option>
+            <option value="blocked">阻断</option>
+            <option value="backlog">有滞留</option>
+          </select>
+        </label>
+        <div class="window-body" id="entity-list"></div>
+      </aside>
+      <aside class="map-window details-window" id="details-window" aria-labelledby="inspection-label" hidden>
+        <header class="window-bar"><h2 id="inspection-label">详情</h2><button type="button" data-close-window aria-label="关闭详情">×</button></header>
+        <div class="window-body details" id="inspection"></div>
+      </aside>
+      <aside class="map-window location-window" id="location-window" aria-labelledby="location-title" hidden>
+        <header class="window-bar"><h2 id="location-title">查址类型</h2><button type="button" data-close-window aria-label="关闭查址">×</button></header>
+        <div class="window-body map-toolbar" role="group" aria-label="查址对象">
+          <button type="button" data-mode="province" aria-pressed="true">省份</button>
+          <button type="button" data-mode="state" aria-pressed="false">州</button>
+          <button type="button" data-mode="railway" aria-pressed="false">铁路</button>
+          <button type="button" data-mode="supply" aria-pressed="false">补给节点</button>
+          <button type="button" data-mode="market" aria-pressed="false" hidden>市场区</button>
+          <button type="button" data-mode="link" aria-pressed="false" hidden>通道</button>
+          <button type="button" data-mode="force" aria-pressed="false" hidden>部队</button>
+        </div>
+      </aside>
+      <aside class="map-window connection-window" id="connection-window" aria-labelledby="connection-title" hidden>
+        <header class="window-bar"><h2 id="connection-title">对局连接</h2><button type="button" data-close-window aria-label="关闭连接">×</button></header>
+        <form class="window-body connection" id="connection">
+          <label>分支 <input name="branch" value="main" required autocomplete="off" spellcheck="false"></label>
+          <label>凭证 <input name="token" type="password" required autocomplete="off" spellcheck="false"></label>
+          <div class="round-actions">
+            <button type="submit">连接对局</button>
+            <button type="button" id="disconnect" hidden>返回观战</button>
+          </div>
+          <output id="connection-error" role="status"></output>
+        </form>
+      </aside>
+      <aside class="map-window work-window" id="adjudication-window" aria-labelledby="adjudication-window-title" hidden>
+        <header class="window-bar"><h2 id="adjudication-window-title">主持</h2><button type="button" data-close-window aria-label="关闭裁定">×</button></header>
+        <section id="turn-panel" class="work-panel" aria-labelledby="turn-title" hidden>
+        <div class="panel-heading">
+          <h2 id="turn-title">回合审签</h2>
+          <output id="turn-status" role="status"></output>
+        </div>
+        <div class="round-actions">
+          <label id="round-deadline-field">收单截止 <input id="round-deadline" type="datetime-local"></label>
+          <button type="button" id="open-round">开轮</button>
+          <button type="button" id="freeze-round" hidden>冻结收件</button>
+          <button type="button" id="undo-turn">撤回上一轮</button>
+        </div>
+        <ul id="seat-states" class="seat-states"></ul>
+        <div class="round-actions">
+          <label>分叉基点 <select id="fork-node"></select></label>
+          <label>新分支 <input id="fork-name" maxlength="160" autocomplete="off" spellcheck="false"></label>
+          <button type="button" id="fork-turn">创建分支</button>
+        </div>
+        <div id="review-turn" class="turn-columns" hidden>
+          <div>
+            <h3>冻结收件</h3>
+            <div id="frozen-items"></div>
+          </div>
+          <div>
+            <label class="bundle-label">提交包 JSON
+              <textarea id="turn-bundle" rows="9" spellcheck="false"></textarea>
+            </label>
+            <div id="conflict-groups"></div>
+            <div class="round-actions">
+              <button type="button" id="try-turn">试跑</button>
+              <button type="button" id="commit-turn" disabled>发布</button>
+            </div>
+            <div id="turn-preview" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+      </aside>
+      <aside class="map-window work-window ledger-window" id="ledger-window" aria-labelledby="ledger-window-title" hidden>
+        <header class="window-bar"><h2 id="ledger-window-title">账簿</h2><button type="button" data-close-window aria-label="关闭账簿">×</button></header>
+        <section id="ledger-panel" class="work-panel" aria-labelledby="ledger-title" hidden>
+        <div class="panel-heading">
+          <h2 id="ledger-title">账簿</h2>
+          <output id="ledger-status" role="status"></output>
+        </div>
+        <div class="round-actions">
+          <label>国家 <select id="capacity-country"></select></label>
+          <label>产品 <select id="capacity-good"></select></label>
+          <button type="button" id="show-capacity">查询产能</button>
+          <label id="archive-seat-field">席位 <select id="archive-seat"></select></label>
+          <button type="button" id="export-archive">下载档案</button>
+        </div>
+        <div id="capacity-result" aria-live="polite"></div>
+        <div id="sna-ledger" class="table-wrap"></div>
+      </section>
+      </aside>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

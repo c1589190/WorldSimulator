@@ -1,0 +1,5979 @@
+{
+  "actors": {
+    "CP-A-BANK": {
+      "actor_type": "credit_pool",
+      "base_interest_rate": 0.04,
+      "capital_equity": 1500,
+      "cash": 1750,
+      "country_id": "A",
+      "deposit_interest_rate": 0.015,
+      "deposits": {},
+      "deposits_in": {
+        "POP-A4-LANDLORD": 250
+      },
+      "id": "CP-A-BANK",
+      "inventory": {},
+      "isolated_reserves": {},
+      "loans": {},
+      "loans_out": {},
+      "market_zone_id": "MZ-A1",
+      "min_capital_ratio": 0.08,
+      "name": "亚尔兰国家商业银行",
+      "next_loan_seq": 1,
+      "node_id": "NODE-A1",
+      "reserve_ratio": 0.25,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "CP-B-USURER": {
+      "actor_type": "credit_pool",
+      "base_interest_rate": 0.2,
+      "capital_equity": 350,
+      "cash": 500,
+      "country_id": "B",
+      "deposit_interest_rate": 0.02,
+      "deposits": {},
+      "deposits_in": {
+        "POP-B2-LANDLORD": 150
+      },
+      "id": "CP-B-USURER",
+      "inventory": {},
+      "isolated_reserves": {},
+      "loans": {},
+      "loans_out": {},
+      "market_zone_id": "MZ-B2",
+      "min_capital_ratio": 0.08,
+      "name": "河湾庄园高利贷钱庄",
+      "next_loan_seq": 1,
+      "node_id": "NODE-B2",
+      "reserve_ratio": 1,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "CP-C-BANK": {
+      "actor_type": "credit_pool",
+      "base_interest_rate": 0.03,
+      "capital_equity": 1200,
+      "cash": 1500,
+      "country_id": "C",
+      "deposit_interest_rate": 0.015,
+      "deposits": {},
+      "deposits_in": {
+        "ORG-C3-WEAKFIRM": 180,
+        "POP-C1-MERCHANT": 300
+      },
+      "id": "CP-C-BANK",
+      "inventory": {},
+      "isolated_reserves": {},
+      "loans": {},
+      "loans_out": {
+        "LN-CP-C-BANK-0001": {
+          "amortization_rate": 0.25,
+          "borrower_id": "ORG-C3-WEAKFIRM",
+          "collateral_fund_id": null,
+          "guarantor_id": null,
+          "interest_rate": 0.03,
+          "is_working_capital": false,
+          "loan_id": "LN-CP-C-BANK-0001",
+          "originated_tick": 0,
+          "overdue_threshold": 3,
+          "overdue_ticks": 0,
+          "principal": 180,
+          "priority": 1,
+          "resolution_rule": "bankruptcy_writeoff",
+          "term_ticks": 4
+        }
+      },
+      "market_zone_id": "MZ-C1",
+      "min_capital_ratio": 0.08,
+      "name": "索尔自由港国际银行",
+      "next_loan_seq": 2,
+      "node_id": "NODE-C1",
+      "reserve_ratio": 0.2,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "EXT-WORLD": {
+      "actor_type": "external_market",
+      "buy_caps": {
+        "fuel": 45,
+        "luxury_goods": 35,
+        "machinery_parts": 35,
+        "steel": 45
+      },
+      "cash": 12000,
+      "country_id": "WORLD",
+      "deposits": {},
+      "id": "EXT-WORLD",
+      "inventory": {
+        "coal": 900,
+        "consumer_goods": 400,
+        "grain": 1800,
+        "iron_ore": 600,
+        "luxury_goods": 150
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-C1",
+      "name": "域外世界市场边界",
+      "node_id": "NODE-C1",
+      "remaining_season_quota": {},
+      "sell_offers": {
+        "coal": 90,
+        "consumer_goods": 50,
+        "grain": 160,
+        "iron_ore": 55
+      },
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-A-STATE": {
+      "actor_type": "organization",
+      "cash": 4800,
+      "country_id": "A",
+      "deposits": {},
+      "id": "ORG-A-STATE",
+      "inventory": {
+        "consumer_goods": 35,
+        "fuel": 25,
+        "grain": 60,
+        "steel": 35
+      },
+      "isolated_reserves": {
+        "grain": 150
+      },
+      "loans": {},
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰共和国财政与国防部",
+      "node_id": "NODE-A1",
+      "org_kind": "state",
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_rate": 0,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-A1-STEEL": {
+      "actor_type": "organization",
+      "cash": 1200,
+      "country_id": "A",
+      "deposits": {},
+      "id": "ORG-A1-STEEL",
+      "inventory": {
+        "coal": 170,
+        "consumer_goods": 40,
+        "fuel": 35,
+        "grain": 60,
+        "iron_ore": 110,
+        "machinery_parts": 55,
+        "steel": 70
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰首府钢铁与军工集团",
+      "node_id": "NODE-A1",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.25,
+      "tax_recipient_id": "ORG-A-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-A2-DOCK": {
+      "actor_type": "organization",
+      "cash": 1100,
+      "country_id": "A",
+      "deposits": {},
+      "id": "ORG-A2-DOCK",
+      "inventory": {
+        "coal": 35,
+        "grain": 55,
+        "machinery_parts": 45,
+        "steel": 34
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-A2",
+      "name": "蓝港造船与海运公司",
+      "node_id": "NODE-A2",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.2,
+      "tax_recipient_id": "ORG-A-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-A3-MINE": {
+      "actor_type": "organization",
+      "cash": 900,
+      "country_id": "A",
+      "deposits": {},
+      "id": "ORG-A3-MINE",
+      "inventory": {
+        "aircraft": 5,
+        "coal": 180,
+        "fuel": 18,
+        "grain": 65,
+        "machinery_parts": 25
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-A3",
+      "name": "北境煤炭与航校管理局",
+      "node_id": "NODE-A3",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.2,
+      "tax_recipient_id": "ORG-A-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-A4-FARMER": {
+      "actor_type": "organization",
+      "cash": 900,
+      "country_id": "A",
+      "deposits": {},
+      "id": "ORG-A4-FARMER",
+      "inventory": {
+        "coal": 40,
+        "fuel": 45,
+        "grain": 110,
+        "steel": 45
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-A4",
+      "name": "绿谷租地农场主联合体",
+      "node_id": "NODE-A4",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.2,
+      "tax_recipient_id": "ORG-A-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-B-STATE": {
+      "actor_type": "organization",
+      "cash": 3600,
+      "country_id": "B",
+      "deposits": {},
+      "id": "ORG-B-STATE",
+      "inventory": {
+        "coal": 30,
+        "consumer_goods": 35,
+        "fuel": 35,
+        "grain": 20,
+        "steel": 65
+      },
+      "isolated_reserves": {
+        "grain": 240
+      },
+      "loans": {},
+      "market_zone_id": "MZ-B1",
+      "name": "瓦伦帝国财政与军务署",
+      "node_id": "NODE-B1",
+      "org_kind": "grain_bureau",
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "reserve_spoilage_rate": 0.01,
+      "tax_rate": 0,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-B2-ESTATE": {
+      "actor_type": "organization",
+      "cash": 550,
+      "country_id": "B",
+      "deposits": {},
+      "id": "ORG-B2-ESTATE",
+      "inventory": {
+        "fuel": 20,
+        "grain": 25
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾庄园雇佣农场",
+      "node_id": "NODE-B2",
+      "org_kind": "estate",
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.15,
+      "tax_recipient_id": "ORG-B-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-B3-MINE": {
+      "actor_type": "organization",
+      "cash": 700,
+      "country_id": "B",
+      "deposits": {},
+      "id": "ORG-B3-MINE",
+      "inventory": {
+        "coal": 140,
+        "grain": 45,
+        "iron_ore": 200,
+        "machinery_parts": 20
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-B3",
+      "name": "铁岭官督矿冶局",
+      "node_id": "NODE-B3",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": null,
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.2,
+      "tax_recipient_id": "ORG-B-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-B4-GRANARY": {
+      "actor_type": "organization",
+      "cash": 550,
+      "country_id": "B",
+      "deposits": {},
+      "id": "ORG-B4-GRANARY",
+      "inventory": {
+        "grain": 35
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-B4",
+      "name": "边疆谷仓商行",
+      "node_id": "NODE-B4",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": null,
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.15,
+      "tax_recipient_id": "ORG-B-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-C-STATE": {
+      "actor_type": "organization",
+      "cash": 2400,
+      "country_id": "C",
+      "deposits": {},
+      "id": "ORG-C-STATE",
+      "inventory": {
+        "coal": 65,
+        "consumer_goods": 40,
+        "fuel": 40,
+        "grain": 95,
+        "luxury_goods": 35,
+        "machinery_parts": 35
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-C1",
+      "name": "索尔联邦自由港务局",
+      "node_id": "NODE-C1",
+      "org_kind": "state",
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_rate": 0,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-C2-OIL": {
+      "actor_type": "organization",
+      "cash": 950,
+      "country_id": "C",
+      "deposits": {},
+      "id": "ORG-C2-OIL",
+      "inventory": {
+        "coal": 110,
+        "fuel": 160,
+        "grain": 60
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-C2",
+      "name": "索尔石油化工财团",
+      "node_id": "NODE-C2",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.2,
+      "tax_recipient_id": "ORG-C-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-C3-FOUNDRY": {
+      "actor_type": "organization",
+      "cash": 950,
+      "country_id": "C",
+      "deposits": {},
+      "id": "ORG-C3-FOUNDRY",
+      "inventory": {
+        "coal": 115,
+        "grain": 65,
+        "iron_ore": 135,
+        "machinery_parts": 45,
+        "steel": 80
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-C3",
+      "name": "索尔冶炼部件厂",
+      "node_id": "NODE-C3",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.2,
+      "tax_recipient_id": "ORG-C-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-C3-WEAKFIRM": {
+      "actor_type": "organization",
+      "cash": 15,
+      "country_id": "C",
+      "deposits": {
+        "CP-C-BANK": 180
+      },
+      "id": "ORG-C3-WEAKFIRM",
+      "inventory": {},
+      "isolated_reserves": {},
+      "loans": {
+        "CP-C-BANK": 180
+      },
+      "market_zone_id": "MZ-C3",
+      "name": "索尔高杠杆投机商(破产核销测试体)",
+      "node_id": "NODE-C3",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_rate": 0,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "ORG-C4-PORT": {
+      "actor_type": "organization",
+      "cash": 600,
+      "country_id": "C",
+      "deposits": {},
+      "id": "ORG-C4-PORT",
+      "inventory": {
+        "coal": 35,
+        "grain": 85
+      },
+      "isolated_reserves": {},
+      "loans": {},
+      "market_zone_id": "MZ-C4",
+      "name": "岛屿海运贸易商行",
+      "node_id": "NODE-C4",
+      "org_kind": "enterprise",
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "reserve_spoilage_rate": 0.01,
+      "tax_cash_buffer": 220,
+      "tax_rate": 0.15,
+      "tax_recipient_id": "ORG-C-STATE",
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0
+    },
+    "POP-A1-WORKERS": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 40,
+        "T1": 110,
+        "T2": 55,
+        "T3": 10
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 520,
+      "cash_endurance_ticks": 0,
+      "country_id": "A",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 22,
+      "hours_per_worker": 10,
+      "id": "POP-A1-WORKERS",
+      "income_history": [],
+      "inventory": {
+        "coal": 32,
+        "grain": 100
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.03
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰首府产业工人与工程师",
+      "node_id": "NODE-A1",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 40,
+        "T1": 110,
+        "T2": 55,
+        "T3": 10
+      },
+      "youth": 55
+    },
+    "POP-A2-SHIPWORK": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 25,
+        "T1": 75,
+        "T2": 30,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 360,
+      "cash_endurance_ticks": 0,
+      "country_id": "A",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 14,
+      "hours_per_worker": 10,
+      "id": "POP-A2-SHIPWORK",
+      "income_history": [],
+      "inventory": {
+        "coal": 20,
+        "grain": 65
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-A2",
+      "name": "蓝港造船技工群体",
+      "node_id": "NODE-A2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 25,
+        "T1": 75,
+        "T2": 30,
+        "T3": 0
+      },
+      "youth": 32
+    },
+    "POP-A3-MINERS-CAS": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 60,
+        "T1": 15,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 130,
+      "cash_endurance_ticks": 0,
+      "country_id": "A",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 9,
+      "hours_per_worker": 10,
+      "id": "POP-A3-MINERS-CAS",
+      "income_history": [],
+      "inventory": {
+        "grain": 40
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-A3",
+      "name": "北境乡村通勤临时矿工",
+      "node_id": "NODE-A3",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "savings_propensity": 0.1,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 60,
+        "T1": 15,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 22
+    },
+    "POP-A3-MINERS-PERM": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 40,
+        "T1": 45,
+        "T2": 28,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 320,
+      "cash_endurance_ticks": 0,
+      "country_id": "A",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 12,
+      "hours_per_worker": 10,
+      "id": "POP-A3-MINERS-PERM",
+      "income_history": [],
+      "inventory": {
+        "coal": 20,
+        "grain": 55
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-A3",
+      "name": "北境常年保底矿工与教官",
+      "node_id": "NODE-A3",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 40,
+        "T1": 45,
+        "T2": 28,
+        "T3": 0
+      },
+      "youth": 28
+    },
+    "POP-A4-AGROWORK": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 70,
+        "T1": 50,
+        "T2": 12,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 240,
+      "cash_endurance_ticks": 0,
+      "country_id": "A",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 14,
+      "hours_per_worker": 10,
+      "id": "POP-A4-AGROWORK",
+      "income_history": [],
+      "inventory": {
+        "grain": 65
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-A4",
+      "name": "绿谷农工与农机技工",
+      "node_id": "NODE-A4",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 70,
+        "T1": 50,
+        "T2": 12,
+        "T3": 0
+      },
+      "youth": 32
+    },
+    "POP-A4-LANDLORD": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 10,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 400,
+      "cash_endurance_ticks": 0,
+      "country_id": "A",
+      "deposits": {
+        "CP-A-BANK": 250
+      },
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 5,
+      "hours_per_worker": 10,
+      "id": "POP-A4-LANDLORD",
+      "income_history": [],
+      "inventory": {
+        "grain": 25
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.03
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-A4",
+      "name": "绿谷土地贵族",
+      "node_id": "NODE-A4",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-A-BANK",
+      "savings_propensity": 0.45,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 10,
+        "T3": 0
+      },
+      "youth": 5
+    },
+    "POP-B1-ARMSWORK": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 55,
+        "T1": 55,
+        "T2": 12,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 280,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 16,
+      "hours_per_worker": 10,
+      "id": "POP-B1-ARMSWORK",
+      "income_history": [],
+      "inventory": {
+        "coal": 20,
+        "grain": 65
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B1",
+      "name": "帝都兵工与市民劳工",
+      "node_id": "NODE-B1",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 55,
+        "T1": 55,
+        "T2": 12,
+        "T3": 0
+      },
+      "youth": 36
+    },
+    "POP-B1-ELITE": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 0,
+        "T1": 20,
+        "T2": 35,
+        "T3": 8
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 950,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 10,
+      "hours_per_worker": 10,
+      "id": "POP-B1-ELITE",
+      "income_history": [],
+      "inventory": {
+        "coal": 12,
+        "grain": 35
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.03
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B1",
+      "name": "帝都官僚与贵族阶层",
+      "node_id": "NODE-B1",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.45,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 0,
+        "T1": 20,
+        "T2": 35,
+        "T3": 8
+      },
+      "youth": 12
+    },
+    "POP-B2-BAILIFF": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 0,
+        "T1": 6,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 95,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 2,
+      "hours_per_worker": 10,
+      "id": "POP-B2-BAILIFF",
+      "income_history": [],
+      "inventory": {
+        "grain": 12
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾庄园管事群体",
+      "node_id": "NODE-B2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 0,
+        "T1": 6,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 2
+    },
+    "POP-B2-FARMHAND": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 35,
+        "T1": 10,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 85,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 7,
+      "hours_per_worker": 10,
+      "id": "POP-B2-FARMHAND",
+      "income_history": [],
+      "inventory": {
+        "grain": 26
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾雇佣农工",
+      "node_id": "NODE-B2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.1,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 35,
+        "T1": 10,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 14
+    },
+    "POP-B2-LANDLORD": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 8,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 650,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {
+        "CP-B-USURER": 150
+      },
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 4,
+      "hours_per_worker": 10,
+      "id": "POP-B2-LANDLORD",
+      "income_history": [],
+      "inventory": {
+        "grain": 45
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.03
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾庄园主",
+      "node_id": "NODE-B2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.5,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 8,
+        "T3": 0
+      },
+      "youth": 6
+    },
+    "POP-B2-TENANT-FIX": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 36,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 12,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 8,
+      "hours_per_worker": 10,
+      "id": "POP-B2-TENANT-FIX",
+      "income_history": [],
+      "inventory": {
+        "grain": 14
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾联租定额佃户",
+      "node_id": "NODE-B2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.05,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 36,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 14
+    },
+    "POP-B2-TENANT-SHR": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 60,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 55,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 11,
+      "hours_per_worker": 10,
+      "id": "POP-B2-TENANT-SHR",
+      "income_history": [],
+      "inventory": {
+        "grain": 35
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾分成佃户",
+      "node_id": "NODE-B2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.1,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 60,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 22
+    },
+    "POP-B2-YEOMAN": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 38,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 18,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 7,
+      "hours_per_worker": 10,
+      "id": "POP-B2-YEOMAN",
+      "income_history": [],
+      "inventory": {
+        "grain": 16
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B2",
+      "name": "河湾自耕小农",
+      "node_id": "NODE-B2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-B-USURER",
+      "savings_propensity": 0.1,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 38,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 14
+    },
+    "POP-B3-MINERS": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 80,
+        "T1": 35,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 230,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 14,
+      "hours_per_worker": 10,
+      "id": "POP-B3-MINERS",
+      "income_history": [],
+      "inventory": {
+        "coal": 20,
+        "grain": 60
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B3",
+      "name": "铁岭矿工群体",
+      "node_id": "NODE-B3",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": null,
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "mixed",
+      "working_age_by_tier": {
+        "T0": 80,
+        "T1": 35,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 32
+    },
+    "POP-B4-PEASANTS": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 85,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 140,
+      "cash_endurance_ticks": 0,
+      "country_id": "B",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 16,
+      "hours_per_worker": 10,
+      "id": "POP-B4-PEASANTS",
+      "income_history": [],
+      "inventory": {
+        "grain": 52
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-B4",
+      "name": "边疆谷仓农户",
+      "node_id": "NODE-B4",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": null,
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 85,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 36
+    },
+    "POP-C1-MERCHANT": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 25,
+        "T1": 55,
+        "T2": 35,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 520,
+      "cash_endurance_ticks": 0,
+      "country_id": "C",
+      "deposits": {
+        "CP-C-BANK": 300
+      },
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 12,
+      "hours_per_worker": 10,
+      "id": "POP-C1-MERCHANT",
+      "income_history": [],
+      "inventory": {
+        "coal": 20,
+        "grain": 60
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.03
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-C1",
+      "name": "自由港金融与工艺市民",
+      "node_id": "NODE-C1",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "savings_propensity": 0.35,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 25,
+        "T1": 55,
+        "T2": 35,
+        "T3": 0
+      },
+      "youth": 24
+    },
+    "POP-C2-OILWORK": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 20,
+        "T1": 60,
+        "T2": 24,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 360,
+      "cash_endurance_ticks": 0,
+      "country_id": "C",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 10,
+      "hours_per_worker": 10,
+      "id": "POP-C2-OILWORK",
+      "income_history": [],
+      "inventory": {
+        "coal": 18,
+        "grain": 52
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-C2",
+      "name": "油田化工技工群体",
+      "node_id": "NODE-C2",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "mixed",
+      "working_age_by_tier": {
+        "T0": 20,
+        "T1": 60,
+        "T2": 24,
+        "T3": 0
+      },
+      "youth": 24
+    },
+    "POP-C3-WORKERS": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 35,
+        "T1": 65,
+        "T2": 24,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 340,
+      "cash_endurance_ticks": 0,
+      "country_id": "C",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 12,
+      "hours_per_worker": 10,
+      "id": "POP-C3-WORKERS",
+      "income_history": [],
+      "inventory": {
+        "coal": 20,
+        "grain": 60
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "coal": 0.1,
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-C3",
+      "name": "索尔冶炼部件工人",
+      "node_id": "NODE-C3",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "urban",
+      "working_age_by_tier": {
+        "T0": 35,
+        "T1": 65,
+        "T2": 24,
+        "T3": 0
+      },
+      "youth": 28
+    },
+    "POP-C4-ISLANDERS": {
+      "actor_type": "pop",
+      "alloc_active_labor": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_idle_domestic": {
+        "T0": 50,
+        "T1": 15,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_in_training": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "alloc_military": {
+        "T0": 0,
+        "T1": 0,
+        "T2": 0,
+        "T3": 0
+      },
+      "cash": 210,
+      "cash_endurance_ticks": 0,
+      "country_id": "C",
+      "deposits": {},
+      "derived_class": "unclassified",
+      "derived_stratum": "unclassified",
+      "elderly_disabled": 10,
+      "hours_per_worker": 10,
+      "id": "POP-C4-ISLANDERS",
+      "income_history": [],
+      "inventory": {
+        "grain": 42
+      },
+      "isolated_reserves": {},
+      "l1_per_capita": {
+        "grain": 0.34
+      },
+      "l1_satisfaction": 1,
+      "l2_per_capita": {
+        "consumer_goods": 0.08
+      },
+      "l3_per_capita": {
+        "luxury_goods": 0.005
+      },
+      "labor_efficiency_mod": 1,
+      "loans": {},
+      "market_zone_id": "MZ-C4",
+      "name": "岛屿农渔民",
+      "node_id": "NODE-C4",
+      "participation_rate": 0.85,
+      "preferred_credit_pool_id": "CP-C-BANK",
+      "savings_propensity": 0.22,
+      "tick_claim_income": 0,
+      "tick_operating_income": 0,
+      "tick_wage_income": 0,
+      "unrest": 0,
+      "urban_rural": "rural",
+      "working_age_by_tier": {
+        "T0": 50,
+        "T1": 15,
+        "T2": 0,
+        "T3": 0
+      },
+      "youth": 20
+    }
+  },
+  "claims": {
+    "CLM-A1-AIR-CONTRACT": {
+      "accrue_arrears": true,
+      "active": true,
+      "allow_cross_asset": false,
+      "arrears": 0,
+      "asset": "money",
+      "collateral_fund_id": null,
+      "guarantor_id": null,
+      "id": "CLM-A1-AIR-CONTRACT",
+      "last_arrears_paid": 0,
+      "last_current_paid": 0,
+      "last_due": 0,
+      "last_new_arrears": 0,
+      "last_paid": 0,
+      "mandate_id": null,
+      "overdue_threshold": 3,
+      "overdue_ticks": 0,
+      "payee_id": "ORG-A1-STEEL",
+      "payer_id": "ORG-A-STATE",
+      "priority": 1,
+      "rate_or_amount": 220,
+      "resolution_rule": "bankruptcy_writeoff",
+      "rule_type": "readiness_subsidy",
+      "terminated_tick": null,
+      "termination_reason": null,
+      "unit_id": "U-A1-AIR"
+    },
+    "CLM-A2-NAVAL-CONTRACT": {
+      "accrue_arrears": true,
+      "active": true,
+      "allow_cross_asset": false,
+      "arrears": 0,
+      "asset": "money",
+      "collateral_fund_id": null,
+      "guarantor_id": null,
+      "id": "CLM-A2-NAVAL-CONTRACT",
+      "last_arrears_paid": 0,
+      "last_current_paid": 0,
+      "last_due": 0,
+      "last_new_arrears": 0,
+      "last_paid": 0,
+      "mandate_id": null,
+      "overdue_threshold": 3,
+      "overdue_ticks": 0,
+      "payee_id": "ORG-A2-DOCK",
+      "payer_id": "ORG-A-STATE",
+      "priority": 1,
+      "rate_or_amount": 260,
+      "resolution_rule": "bankruptcy_writeoff",
+      "rule_type": "readiness_subsidy",
+      "terminated_tick": null,
+      "termination_reason": null,
+      "unit_id": "U-A2-SHIPYARD"
+    },
+    "CLM-A4-MONEY-RENT": {
+      "accrue_arrears": true,
+      "active": true,
+      "allow_cross_asset": false,
+      "arrears": 0,
+      "asset": "money",
+      "collateral_fund_id": null,
+      "guarantor_id": null,
+      "id": "CLM-A4-MONEY-RENT",
+      "last_arrears_paid": 0,
+      "last_current_paid": 0,
+      "last_due": 0,
+      "last_new_arrears": 0,
+      "last_paid": 0,
+      "mandate_id": null,
+      "overdue_threshold": 2,
+      "overdue_ticks": 0,
+      "payee_id": "POP-A4-LANDLORD",
+      "payer_id": "ORG-A4-FARMER",
+      "priority": 2,
+      "rate_or_amount": 42,
+      "resolution_rule": "bankruptcy_writeoff",
+      "rule_type": "fixed",
+      "terminated_tick": null,
+      "termination_reason": null,
+      "unit_id": "U-A4-FARM"
+    },
+    "CLM-B1-ELITE-STIPEND": {
+      "accrue_arrears": true,
+      "active": true,
+      "allow_cross_asset": false,
+      "arrears": 0,
+      "asset": "money",
+      "collateral_fund_id": null,
+      "guarantor_id": null,
+      "id": "CLM-B1-ELITE-STIPEND",
+      "last_arrears_paid": 0,
+      "last_current_paid": 0,
+      "last_due": 0,
+      "last_new_arrears": 0,
+      "last_paid": 0,
+      "mandate_id": null,
+      "overdue_threshold": 3,
+      "overdue_ticks": 0,
+      "payee_id": "POP-B1-ELITE",
+      "payer_id": "ORG-B-STATE",
+      "priority": 2,
+      "rate_or_amount": 75,
+      "resolution_rule": "bankruptcy_writeoff",
+      "rule_type": "fixed",
+      "terminated_tick": null,
+      "termination_reason": null,
+      "unit_id": null
+    },
+    "CLM-B2-FIX-RENT": {
+      "accrue_arrears": true,
+      "active": true,
+      "allow_cross_asset": false,
+      "arrears": 0,
+      "asset": "grain",
+      "collateral_fund_id": "F-B2-FIXLAND",
+      "guarantor_id": null,
+      "id": "CLM-B2-FIX-RENT",
+      "last_arrears_paid": 0,
+      "last_current_paid": 0,
+      "last_due": 0,
+      "last_new_arrears": 0,
+      "last_paid": 0,
+      "mandate_id": "M-B2-COLLECT-FIX",
+      "overdue_threshold": 1,
+      "overdue_ticks": 0,
+      "payee_id": "POP-B2-LANDLORD",
+      "payer_id": "POP-B2-TENANT-FIX",
+      "priority": 1,
+      "rate_or_amount": 34,
+      "resolution_rule": "collateral_seizure",
+      "rule_type": "fixed",
+      "terminated_tick": null,
+      "termination_reason": null,
+      "unit_id": "U-B2-FIX"
+    },
+    "CLM-B2-SHR-RENT": {
+      "accrue_arrears": true,
+      "active": true,
+      "allow_cross_asset": false,
+      "arrears": 0,
+      "asset": "grain",
+      "collateral_fund_id": null,
+      "guarantor_id": null,
+      "id": "CLM-B2-SHR-RENT",
+      "last_arrears_paid": 0,
+      "last_current_paid": 0,
+      "last_due": 0,
+      "last_new_arrears": 0,
+      "last_paid": 0,
+      "mandate_id": "M-B2-COLLECT-SHR",
+      "overdue_threshold": 2,
+      "overdue_ticks": 0,
+      "payee_id": "POP-B2-LANDLORD",
+      "payer_id": "POP-B2-TENANT-SHR",
+      "priority": 1,
+      "rate_or_amount": 0.25,
+      "resolution_rule": "bankruptcy_writeoff",
+      "rule_type": "share_output",
+      "terminated_tick": null,
+      "termination_reason": null,
+      "unit_id": "U-B2-SHR"
+    }
+  },
+  "commodities": {
+    "aircraft": {
+      "base_price": 30,
+      "id": "aircraft",
+      "kind": "flow",
+      "name": "空军战机",
+      "tier": "strategic",
+      "trade_access": "restricted",
+      "unit_transport_load": 1.5
+    },
+    "coal": {
+      "base_price": 1.2,
+      "id": "coal",
+      "kind": "flow",
+      "name": "煤炭",
+      "tier": "L1",
+      "trade_access": "public",
+      "unit_transport_load": 1
+    },
+    "consumer_goods": {
+      "base_price": 2.5,
+      "id": "consumer_goods",
+      "kind": "flow",
+      "name": "基础日用品",
+      "tier": "L2",
+      "trade_access": "public",
+      "unit_transport_load": 0.6
+    },
+    "fuel": {
+      "base_price": 3.2,
+      "id": "fuel",
+      "kind": "flow",
+      "name": "航油/化工原料",
+      "tier": "industrial",
+      "trade_access": "public",
+      "unit_transport_load": 0.8
+    },
+    "grain": {
+      "base_price": 1,
+      "id": "grain",
+      "kind": "flow",
+      "name": "粮食",
+      "tier": "L1",
+      "trade_access": "public",
+      "unit_transport_load": 1
+    },
+    "infantry_equipment": {
+      "base_price": 9.5,
+      "id": "infantry_equipment",
+      "kind": "flow",
+      "name": "步兵装备",
+      "tier": "strategic",
+      "trade_access": "restricted",
+      "unit_transport_load": 0.5
+    },
+    "iron_ore": {
+      "base_price": 1,
+      "id": "iron_ore",
+      "kind": "flow",
+      "name": "铁矿石",
+      "tier": "industrial",
+      "trade_access": "public",
+      "unit_transport_load": 1.2
+    },
+    "luxury_goods": {
+      "base_price": 7,
+      "id": "luxury_goods",
+      "kind": "flow",
+      "name": "奢侈品",
+      "tier": "L3",
+      "trade_access": "public",
+      "unit_transport_load": 0.4
+    },
+    "machinery_parts": {
+      "base_price": 6,
+      "id": "machinery_parts",
+      "kind": "flow",
+      "name": "通用机械/发动机部件",
+      "tier": "industrial",
+      "trade_access": "public",
+      "unit_transport_load": 0.7
+    },
+    "shipbuilding_work": {
+      "base_price": 1,
+      "id": "shipbuilding_work",
+      "kind": "service",
+      "name": "标准造船吨位进度",
+      "tier": "strategic",
+      "trade_access": "non_market",
+      "unit_transport_load": 1
+    },
+    "steel": {
+      "base_price": 3.8,
+      "id": "steel",
+      "kind": "flow",
+      "name": "钢材",
+      "tier": "industrial",
+      "trade_access": "public",
+      "unit_transport_load": 1
+    }
+  },
+  "conservation_reports": [],
+  "expansion_orders": {},
+  "funds": {
+    "F-A1-AIR": {
+      "bound_project_id": null,
+      "capacity": 8,
+      "compatible_recipes": [
+        "R-AIRCRAFT-ASSY"
+      ],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "aircraft_plant",
+      "id": "F-A1-AIR",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "owner_id": "ORG-A1-STEEL",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A1-LIGHT": {
+      "bound_project_id": null,
+      "capacity": 25,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "light_factory",
+      "id": "F-A1-LIGHT",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "owner_id": "ORG-A1-STEEL",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A1-PARTS": {
+      "bound_project_id": null,
+      "capacity": 22,
+      "compatible_recipes": [
+        "R-PARTS",
+        "R-INFANTRY-ARMS"
+      ],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "machinery_plant",
+      "id": "F-A1-PARTS",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "owner_id": "ORG-A1-STEEL",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A1-STEEL": {
+      "bound_project_id": null,
+      "capacity": 40,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "steel_mill",
+      "id": "F-A1-STEEL",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "owner_id": "ORG-A1-STEEL",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A1-UNIV": {
+      "bound_project_id": null,
+      "capacity": 10,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "university",
+      "id": "F-A1-UNIV",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A-STATE",
+      "owner_id": "ORG-A-STATE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A2-SLIPWAY": {
+      "bound_project_id": "PROJ-A2-BB",
+      "capacity": 10,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "shipyard_slipway",
+      "id": "F-A2-SLIPWAY",
+      "node_id": "NODE-A2",
+      "operator_id": "ORG-A2-DOCK",
+      "owner_id": "ORG-A2-DOCK",
+      "spec_rating": 35000,
+      "valuation_per_unit": 10
+    },
+    "F-A3-AIRACAD": {
+      "bound_project_id": null,
+      "capacity": 6,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "air_academy",
+      "id": "F-A3-AIRACAD",
+      "node_id": "NODE-A3",
+      "operator_id": "ORG-A3-MINE",
+      "owner_id": "ORG-A-STATE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A3-COAL": {
+      "bound_project_id": null,
+      "capacity": 45,
+      "compatible_recipes": [],
+      "depletable_reserve": 25000,
+      "depreciation_rate": 0,
+      "fund_type": "coal_mine",
+      "id": "F-A3-COAL",
+      "node_id": "NODE-A3",
+      "operator_id": "ORG-A3-MINE",
+      "owner_id": "ORG-A3-MINE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A4-LAND": {
+      "bound_project_id": null,
+      "capacity": 75,
+      "compatible_recipes": [
+        "R-GRAIN-MECH"
+      ],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-A4-LAND",
+      "node_id": "NODE-A4",
+      "operator_id": "ORG-A4-FARMER",
+      "owner_id": "POP-A4-LANDLORD",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-A4-MECHPLANT": {
+      "bound_project_id": null,
+      "capacity": 16,
+      "compatible_recipes": [
+        "R-PARTS",
+        "R-INFANTRY-ARMS"
+      ],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "machinery_plant",
+      "id": "F-A4-MECHPLANT",
+      "node_id": "NODE-A4",
+      "operator_id": "ORG-A4-FARMER",
+      "owner_id": "ORG-A4-FARMER",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-B1-ARMS": {
+      "bound_project_id": null,
+      "capacity": 14,
+      "compatible_recipes": [
+        "R-INFANTRY-ARMS",
+        "R-PARTS"
+      ],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "machinery_plant",
+      "id": "F-B1-ARMS",
+      "node_id": "NODE-B1",
+      "operator_id": "ORG-B-STATE",
+      "owner_id": "ORG-B-STATE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-B1-UNIV": {
+      "bound_project_id": null,
+      "capacity": 6,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "university",
+      "id": "F-B1-UNIV",
+      "node_id": "NODE-B1",
+      "operator_id": "POP-B1-ELITE",
+      "owner_id": "POP-B1-ELITE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-B2-ESTLAND": {
+      "bound_project_id": null,
+      "capacity": 20,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-B2-ESTLAND",
+      "node_id": "NODE-B2",
+      "operator_id": "ORG-B2-ESTATE",
+      "owner_id": "POP-B2-LANDLORD",
+      "spec_rating": 0,
+      "valuation_per_unit": 14
+    },
+    "F-B2-FIXLAND": {
+      "bound_project_id": null,
+      "capacity": 22,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-B2-FIXLAND",
+      "node_id": "NODE-B2",
+      "operator_id": "POP-B2-TENANT-FIX",
+      "owner_id": "POP-B2-LANDLORD",
+      "spec_rating": 0,
+      "valuation_per_unit": 12
+    },
+    "F-B2-SHRLAND": {
+      "bound_project_id": null,
+      "capacity": 36,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-B2-SHRLAND",
+      "node_id": "NODE-B2",
+      "operator_id": "POP-B2-TENANT-SHR",
+      "owner_id": "POP-B2-LANDLORD",
+      "spec_rating": 0,
+      "valuation_per_unit": 12
+    },
+    "F-B2-YEOLAND": {
+      "bound_project_id": null,
+      "capacity": 20,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-B2-YEOLAND",
+      "node_id": "NODE-B2",
+      "operator_id": "POP-B2-YEOMAN",
+      "owner_id": "POP-B2-YEOMAN",
+      "spec_rating": 0,
+      "valuation_per_unit": 12
+    },
+    "F-B3-COAL": {
+      "bound_project_id": null,
+      "capacity": 34,
+      "compatible_recipes": [],
+      "depletable_reserve": 20000,
+      "depreciation_rate": 0,
+      "fund_type": "coal_mine",
+      "id": "F-B3-COAL",
+      "node_id": "NODE-B3",
+      "operator_id": "ORG-B3-MINE",
+      "owner_id": "ORG-B3-MINE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-B3-IRON": {
+      "bound_project_id": null,
+      "capacity": 48,
+      "compatible_recipes": [],
+      "depletable_reserve": 30000,
+      "depreciation_rate": 0,
+      "fund_type": "iron_mine",
+      "id": "F-B3-IRON",
+      "node_id": "NODE-B3",
+      "operator_id": "ORG-B3-MINE",
+      "owner_id": "ORG-B3-MINE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-B4-LAND": {
+      "bound_project_id": null,
+      "capacity": 36,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-B4-LAND",
+      "node_id": "NODE-B4",
+      "operator_id": "POP-B4-PEASANTS",
+      "owner_id": "POP-B4-PEASANTS",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-C1-LIGHT": {
+      "bound_project_id": null,
+      "capacity": 20,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "light_factory",
+      "id": "F-C1-LIGHT",
+      "node_id": "NODE-C1",
+      "operator_id": "ORG-C-STATE",
+      "owner_id": "ORG-C-STATE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-C1-LUX": {
+      "bound_project_id": null,
+      "capacity": 18,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "luxury_workshop",
+      "id": "F-C1-LUX",
+      "node_id": "NODE-C1",
+      "operator_id": "ORG-C-STATE",
+      "owner_id": "ORG-C-STATE",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-C2-OIL": {
+      "bound_project_id": null,
+      "capacity": 36,
+      "compatible_recipes": [],
+      "depletable_reserve": 25000,
+      "depreciation_rate": 0,
+      "fund_type": "oil_refinery",
+      "id": "F-C2-OIL",
+      "node_id": "NODE-C2",
+      "operator_id": "ORG-C2-OIL",
+      "owner_id": "ORG-C2-OIL",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-C3-PARTS": {
+      "bound_project_id": null,
+      "capacity": 16,
+      "compatible_recipes": [
+        "R-PARTS",
+        "R-INFANTRY-ARMS"
+      ],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "machinery_plant",
+      "id": "F-C3-PARTS",
+      "node_id": "NODE-C3",
+      "operator_id": "ORG-C3-FOUNDRY",
+      "owner_id": "ORG-C3-FOUNDRY",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-C3-STEEL": {
+      "bound_project_id": null,
+      "capacity": 24,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "steel_mill",
+      "id": "F-C3-STEEL",
+      "node_id": "NODE-C3",
+      "operator_id": "ORG-C3-FOUNDRY",
+      "owner_id": "ORG-C3-FOUNDRY",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    },
+    "F-C4-LAND": {
+      "bound_project_id": null,
+      "capacity": 48,
+      "compatible_recipes": [],
+      "depletable_reserve": null,
+      "depreciation_rate": 0,
+      "fund_type": "farmland",
+      "id": "F-C4-LAND",
+      "node_id": "NODE-C4",
+      "operator_id": "POP-C4-ISLANDERS",
+      "owner_id": "POP-C4-ISLANDERS",
+      "spec_rating": 0,
+      "valuation_per_unit": 10
+    }
+  },
+  "l1_breakdown_logs": [],
+  "mandates": {
+    "M-A-ARMS-BUY": {
+      "action": "arms_buy",
+      "active": true,
+      "agent_id": "ORG-A-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-A-ARMS-BUY",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "A"
+    },
+    "M-A-CONSCRIPT": {
+      "action": "conscript",
+      "active": true,
+      "agent_id": "ORG-A-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-A-CONSCRIPT",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "A"
+    },
+    "M-A-RES-A1": {
+      "action": "reserved_occupation",
+      "active": true,
+      "agent_id": "ORG-A-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-A-RES-A1",
+      "params": {
+        "T2": 1
+      },
+      "principal_id": "ORG-A-STATE",
+      "priority": 30,
+      "starts_at_tick": 7,
+      "target_ref": "pop:POP-A1-WORKERS"
+    },
+    "M-A-RES-A2": {
+      "action": "reserved_occupation",
+      "active": true,
+      "agent_id": "ORG-A-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-A-RES-A2",
+      "params": {
+        "T2": 1
+      },
+      "principal_id": "ORG-A-STATE",
+      "priority": 30,
+      "starts_at_tick": 7,
+      "target_ref": "pop:POP-A2-SHIPWORK"
+    },
+    "M-A-SWITCH": {
+      "action": "switch_recipe",
+      "active": true,
+      "agent_id": "ORG-A4-FARMER",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-A-SWITCH",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "U-A4-MECH"
+    },
+    "M-A1-COALCAP": {
+      "action": "price_cap",
+      "active": true,
+      "agent_id": "ORG-A-STATE",
+      "ends_before_tick": 9,
+      "fee_rate": 0,
+      "id": "M-A1-COALCAP",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 25,
+      "starts_at_tick": 4,
+      "target_ref": "MZ-A1"
+    },
+    "M-A1-RESERVE-REL": {
+      "action": "reserve_release",
+      "active": true,
+      "agent_id": "ORG-A-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-A1-RESERVE-REL",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "ORG-A-STATE"
+    },
+    "M-B-ARMS-BUY": {
+      "action": "arms_buy",
+      "active": true,
+      "agent_id": "ORG-B-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-B-ARMS-BUY",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "B"
+    },
+    "M-B-CONSCRIPT": {
+      "action": "conscript",
+      "active": true,
+      "agent_id": "ORG-B-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-B-CONSCRIPT",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "B"
+    },
+    "M-B1-RESERVE-REL": {
+      "action": "reserve_release",
+      "active": true,
+      "agent_id": "ORG-B-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-B1-RESERVE-REL",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "ORG-B-STATE"
+    },
+    "M-B2-COLLECT-FIX": {
+      "action": "collect_rent",
+      "active": true,
+      "agent_id": "POP-B2-BAILIFF",
+      "ends_before_tick": null,
+      "fee_rate": 0.05,
+      "id": "M-B2-COLLECT-FIX",
+      "params": {},
+      "principal_id": "POP-B2-LANDLORD",
+      "priority": 10,
+      "starts_at_tick": 0,
+      "target_ref": "U-B2-FIX"
+    },
+    "M-B2-COLLECT-SHR": {
+      "action": "collect_rent",
+      "active": true,
+      "agent_id": "POP-B2-BAILIFF",
+      "ends_before_tick": null,
+      "fee_rate": 0.05,
+      "id": "M-B2-COLLECT-SHR",
+      "params": {},
+      "principal_id": "POP-B2-LANDLORD",
+      "priority": 10,
+      "starts_at_tick": 0,
+      "target_ref": "U-B2-SHR"
+    },
+    "M-B2-EVICT-FIX": {
+      "action": "evict",
+      "active": true,
+      "agent_id": "POP-B2-LANDLORD",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-B2-EVICT-FIX",
+      "params": {},
+      "principal_id": "POP-B2-LANDLORD",
+      "priority": 10,
+      "starts_at_tick": 0,
+      "target_ref": "U-B2-FIX"
+    },
+    "M-B2-OWN-USURER": {
+      "action": "own_pool",
+      "active": true,
+      "agent_id": "CP-B-USURER",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-B2-OWN-USURER",
+      "params": {},
+      "principal_id": "POP-B2-LANDLORD",
+      "priority": 10,
+      "starts_at_tick": 0,
+      "target_ref": "CP-B-USURER"
+    },
+    "M-CAPEX-U-A1-AIR": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-A1-STEEL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-A1-AIR",
+      "params": {},
+      "principal_id": "ORG-A1-STEEL",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-A1-AIR"
+    },
+    "M-CAPEX-U-A1-LIGHT": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-A1-STEEL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-A1-LIGHT",
+      "params": {},
+      "principal_id": "ORG-A1-STEEL",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-A1-LIGHT"
+    },
+    "M-CAPEX-U-A1-PARTS": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-A1-STEEL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-A1-PARTS",
+      "params": {},
+      "principal_id": "ORG-A1-STEEL",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-A1-PARTS"
+    },
+    "M-CAPEX-U-A1-STEEL": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-A1-STEEL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-A1-STEEL",
+      "params": {},
+      "principal_id": "ORG-A1-STEEL",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-A1-STEEL"
+    },
+    "M-CAPEX-U-A3-COAL": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-A3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-A3-COAL",
+      "params": {},
+      "principal_id": "ORG-A3-MINE",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-A3-COAL"
+    },
+    "M-CAPEX-U-A4-MECH": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-A4-FARMER",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-A4-MECH",
+      "params": {},
+      "principal_id": "ORG-A4-FARMER",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-A4-MECH"
+    },
+    "M-CAPEX-U-B1-ARMS": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-B-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-B1-ARMS",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-B1-ARMS"
+    },
+    "M-CAPEX-U-C1-LIGHT": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-C-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-C1-LIGHT",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-C1-LIGHT"
+    },
+    "M-CAPEX-U-C1-LUX": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-C-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-C1-LUX",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-C1-LUX"
+    },
+    "M-CAPEX-U-C2-OIL": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-C2-OIL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-C2-OIL",
+      "params": {},
+      "principal_id": "ORG-C2-OIL",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-C2-OIL"
+    },
+    "M-CAPEX-U-C3-PARTS": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-C3-FOUNDRY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-C3-PARTS",
+      "params": {},
+      "principal_id": "ORG-C3-FOUNDRY",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-C3-PARTS"
+    },
+    "M-CAPEX-U-C3-STEEL": {
+      "action": "begin_expansion",
+      "active": true,
+      "agent_id": "ORG-C3-FOUNDRY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-CAPEX-U-C3-STEEL",
+      "params": {},
+      "principal_id": "ORG-C3-FOUNDRY",
+      "priority": 25,
+      "starts_at_tick": 0,
+      "target_ref": "U-C3-STEEL"
+    },
+    "M-PASS-L-A1-A2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A2-DOCK",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A1-A2",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A1-A2"
+    },
+    "M-PASS-L-A1-A3": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A1-A3",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A1-A3"
+    },
+    "M-PASS-L-A1-A4": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A1-STEEL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A1-A4",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A1-A4"
+    },
+    "M-PASS-L-A1-B1-XRAIL": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A1-STEEL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A1-B1-XRAIL",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A1-B1-XRAIL"
+    },
+    "M-PASS-L-A2-A1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A2-DOCK",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A2-A1",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A2-A1"
+    },
+    "M-PASS-L-A2-A4": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A2-DOCK",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A2-A4",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A2-A4"
+    },
+    "M-PASS-L-A2-C1-XSEA": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A2-DOCK",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A2-C1-XSEA",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A2-C1-XSEA"
+    },
+    "M-PASS-L-A3-A1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A3-A1",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A3-A1"
+    },
+    "M-PASS-L-A3-A2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A3-A2",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A3-A2"
+    },
+    "M-PASS-L-A4-A1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A4-FARMER",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A4-A1",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A4-A1"
+    },
+    "M-PASS-L-A4-A2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A4-FARMER",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A4-A2",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A4-A2"
+    },
+    "M-PASS-L-A4-A3": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A4-FARMER",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-A4-A3",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-A4-A3"
+    },
+    "M-PASS-L-B1-A1-XRAIL": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B4-GRANARY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B1-A1-XRAIL",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B1-A1-XRAIL"
+    },
+    "M-PASS-L-B1-B2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B2-ESTATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B1-B2",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B1-B2"
+    },
+    "M-PASS-L-B1-B3": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B1-B3",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B1-B3"
+    },
+    "M-PASS-L-B2-B1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B2-ESTATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B2-B1",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B2-B1"
+    },
+    "M-PASS-L-B3-A1-XRAIL": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B3-A1-XRAIL",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B3-A1-XRAIL"
+    },
+    "M-PASS-L-B3-B1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B3-MINE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B3-B1",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B3-B1"
+    },
+    "M-PASS-L-B4-B1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B4-GRANARY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B4-B1",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B4-B1"
+    },
+    "M-PASS-L-B4-B2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B4-GRANARY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B4-B2",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B4-B2"
+    },
+    "M-PASS-L-B4-B3": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-B4-GRANARY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-B4-B3",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-B4-B3"
+    },
+    "M-PASS-L-C1-A2-XSEA": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-A2-DOCK",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C1-A2-XSEA",
+      "params": {},
+      "principal_id": "ORG-A-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C1-A2-XSEA"
+    },
+    "M-PASS-L-C1-C2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C1-C2",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C1-C2"
+    },
+    "M-PASS-L-C1-C3": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C-STATE",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C1-C3",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C1-C3"
+    },
+    "M-PASS-L-C1-C4": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C4-PORT",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C1-C4",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C1-C4"
+    },
+    "M-PASS-L-C2-A3-XSEA": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C2-OIL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C2-A3-XSEA",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C2-A3-XSEA"
+    },
+    "M-PASS-L-C2-B1-XSEA": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C2-OIL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C2-B1-XSEA",
+      "params": {},
+      "principal_id": "ORG-B-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C2-B1-XSEA"
+    },
+    "M-PASS-L-C2-C1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C2-OIL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C2-C1",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C2-C1"
+    },
+    "M-PASS-L-C2-C3": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C2-OIL",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C2-C3",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C2-C3"
+    },
+    "M-PASS-L-C3-C1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C3-FOUNDRY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C3-C1",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C3-C1"
+    },
+    "M-PASS-L-C3-C2": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C3-FOUNDRY",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C3-C2",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C3-C2"
+    },
+    "M-PASS-L-C4-C1": {
+      "action": "transit_pass",
+      "active": true,
+      "agent_id": "ORG-C4-PORT",
+      "ends_before_tick": null,
+      "fee_rate": 0,
+      "id": "M-PASS-L-C4-C1",
+      "params": {},
+      "principal_id": "ORG-C-STATE",
+      "priority": 20,
+      "starts_at_tick": 0,
+      "target_ref": "L-C4-C1"
+    }
+  },
+  "market_zones": {
+    "MZ-A1": {
+      "country_id": "A",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-A1",
+      "name": "亚尔兰-钢铁首府区",
+      "price_caps": {
+        "coal": 1.25
+      },
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.9,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1.5,
+        "luxury_goods": 7,
+        "machinery_parts": 5.4,
+        "shipbuilding_work": 1,
+        "steel": 3.4
+      },
+      "ration_tiers": {
+        "coal": {
+          "ORG-A1-STEEL": 0,
+          "POP-A1-WORKERS": 2
+        }
+      }
+    },
+    "MZ-A2": {
+      "country_id": "A",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-A2",
+      "name": "亚尔兰-蓝港船坞区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.2,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1.5,
+        "luxury_goods": 7,
+        "machinery_parts": 7.2,
+        "shipbuilding_work": 1,
+        "steel": 4.6
+      },
+      "ration_tiers": {}
+    },
+    "MZ-A3": {
+      "country_id": "A",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-A3",
+      "name": "亚尔兰-北境矿煤谷",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 0.85,
+        "consumer_goods": 2.5,
+        "fuel": 3.9,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1.15,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-A4": {
+      "country_id": "A",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-A4",
+      "name": "亚尔兰-绿谷机械农区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.9,
+        "grain": 0.88,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-B1": {
+      "country_id": "B",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-B1",
+      "name": "瓦伦-帝都兵工区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.9,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 7.2,
+        "shipbuilding_work": 1,
+        "steel": 4.6
+      },
+      "ration_tiers": {}
+    },
+    "MZ-B2": {
+      "country_id": "B",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-B2",
+      "name": "瓦伦-河湾租佃区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.2,
+        "grain": 0.88,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-B3": {
+      "country_id": "B",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-B3",
+      "name": "瓦伦-铁岭矿冶区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 0.85,
+        "consumer_goods": 2.5,
+        "fuel": 3.2,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 0.72,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-B4": {
+      "country_id": "B",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-B4",
+      "name": "瓦伦-边疆旱作谷仓",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.2,
+        "grain": 0.88,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-C1": {
+      "country_id": "C",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-C1",
+      "name": "索尔-自由港金融区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.9,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-C2": {
+      "country_id": "C",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-C2",
+      "name": "索尔-油田化工走廊",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 2.2,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    },
+    "MZ-C3": {
+      "country_id": "C",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-C3",
+      "name": "索尔-冶炼部件区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.9,
+        "grain": 1.25,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1.5,
+        "luxury_goods": 7,
+        "machinery_parts": 5.4,
+        "shipbuilding_work": 1,
+        "steel": 3.4
+      },
+      "ration_tiers": {}
+    },
+    "MZ-C4": {
+      "country_id": "C",
+      "currency": "b",
+      "exchange_rate": 1,
+      "id": "MZ-C4",
+      "name": "索尔-岛屿农渔区",
+      "price_caps": {},
+      "price_history": [],
+      "prices": {
+        "aircraft": 30,
+        "coal": 1.38,
+        "consumer_goods": 2.5,
+        "fuel": 3.2,
+        "grain": 0.88,
+        "infantry_equipment": 9.5,
+        "iron_ore": 1,
+        "luxury_goods": 7,
+        "machinery_parts": 6,
+        "shipbuilding_work": 1,
+        "steel": 3.8
+      },
+      "ration_tiers": {}
+    }
+  },
+  "military_forces": {},
+  "nodes": {
+    "NODE-A1": {
+      "climate_factor": 1,
+      "country_id": "A",
+      "id": "NODE-A1",
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰-钢铁首府区",
+      "province_id": null,
+      "urban_rural": "urban"
+    },
+    "NODE-A2": {
+      "climate_factor": 1,
+      "country_id": "A",
+      "id": "NODE-A2",
+      "market_zone_id": "MZ-A2",
+      "name": "亚尔兰-蓝港船坞区",
+      "province_id": null,
+      "urban_rural": "urban"
+    },
+    "NODE-A3": {
+      "climate_factor": 1,
+      "country_id": "A",
+      "id": "NODE-A3",
+      "market_zone_id": "MZ-A3",
+      "name": "亚尔兰-北境矿煤谷",
+      "province_id": null,
+      "urban_rural": "mixed"
+    },
+    "NODE-A4": {
+      "climate_factor": 1,
+      "country_id": "A",
+      "id": "NODE-A4",
+      "market_zone_id": "MZ-A4",
+      "name": "亚尔兰-绿谷机械农区",
+      "province_id": null,
+      "urban_rural": "rural"
+    },
+    "NODE-B1": {
+      "climate_factor": 1,
+      "country_id": "B",
+      "id": "NODE-B1",
+      "market_zone_id": "MZ-B1",
+      "name": "瓦伦-帝都兵工区",
+      "province_id": null,
+      "urban_rural": "urban"
+    },
+    "NODE-B2": {
+      "climate_factor": 1,
+      "country_id": "B",
+      "id": "NODE-B2",
+      "market_zone_id": "MZ-B2",
+      "name": "瓦伦-河湾租佃区",
+      "province_id": null,
+      "urban_rural": "rural"
+    },
+    "NODE-B3": {
+      "climate_factor": 1,
+      "country_id": "B",
+      "id": "NODE-B3",
+      "market_zone_id": "MZ-B3",
+      "name": "瓦伦-铁岭矿冶区",
+      "province_id": null,
+      "urban_rural": "mixed"
+    },
+    "NODE-B4": {
+      "climate_factor": 1,
+      "country_id": "B",
+      "id": "NODE-B4",
+      "market_zone_id": "MZ-B4",
+      "name": "瓦伦-边疆旱作谷仓",
+      "province_id": null,
+      "urban_rural": "rural"
+    },
+    "NODE-C1": {
+      "climate_factor": 1,
+      "country_id": "C",
+      "id": "NODE-C1",
+      "market_zone_id": "MZ-C1",
+      "name": "索尔-自由港金融区",
+      "province_id": null,
+      "urban_rural": "urban"
+    },
+    "NODE-C2": {
+      "climate_factor": 1,
+      "country_id": "C",
+      "id": "NODE-C2",
+      "market_zone_id": "MZ-C2",
+      "name": "索尔-油田化工走廊",
+      "province_id": null,
+      "urban_rural": "mixed"
+    },
+    "NODE-C3": {
+      "climate_factor": 1,
+      "country_id": "C",
+      "id": "NODE-C3",
+      "market_zone_id": "MZ-C3",
+      "name": "索尔-冶炼部件区",
+      "province_id": null,
+      "urban_rural": "urban"
+    },
+    "NODE-C4": {
+      "climate_factor": 1,
+      "country_id": "C",
+      "id": "NODE-C4",
+      "market_zone_id": "MZ-C4",
+      "name": "索尔-岛屿农渔区",
+      "province_id": null,
+      "urban_rural": "rural"
+    }
+  },
+  "op_log": [],
+  "overlay": null,
+  "projects": {
+    "PROJ-A2-BB": {
+      "accumulated_progress": 11000,
+      "country_id": "A",
+      "id": "PROJ-A2-BB",
+      "invested_materials": {},
+      "name": "亚尔兰海军“无畏级”35,000吨主力战列舰",
+      "node_id": "NODE-A2",
+      "owner_id": "ORG-A-STATE",
+      "required_progress": 35000,
+      "slipway_fund_id": "F-A2-SLIPWAY",
+      "status": "IN_PROGRESS",
+      "target_capacity": 1,
+      "target_fund_type": "battleship",
+      "target_spec_rating": 35000
+    }
+  },
+  "recipes": {
+    "R-AIR-ACADEMY": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": {
+        "duration": 2,
+        "military_branch": "airforce",
+        "source_tier": "T2",
+        "target_tier": "T2",
+        "tuition_per_student": 0
+      },
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "aircraft": 0.05,
+        "fuel": 2
+      },
+      "flow_outputs": {},
+      "fund_per_scale": 1,
+      "fund_type": "air_academy",
+      "id": "R-AIR-ACADEMY",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T2": 4
+      },
+      "name": "空军航校(T2->空军飞行员)"
+    },
+    "R-AIRCRAFT-ASSY": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "fuel": 0.35,
+        "machinery_parts": 1.3,
+        "steel": 1.1
+      },
+      "flow_outputs": {
+        "aircraft": 1
+      },
+      "fund_per_scale": 1,
+      "fund_type": "aircraft_plant",
+      "id": "R-AIRCRAFT-ASSY",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T1": 9,
+        "T2": 5
+      },
+      "name": "空军战机总装"
+    },
+    "R-COAL-MINE": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "machinery_parts": 0.02
+      },
+      "flow_outputs": {
+        "coal": 5.2
+      },
+      "fund_per_scale": 1,
+      "fund_type": "coal_mine",
+      "id": "R-COAL-MINE",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T0": 5.5,
+        "T1": 2
+      },
+      "name": "煤矿开采"
+    },
+    "R-CONSUMER": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "coal": 0.18,
+        "grain": 0.18
+      },
+      "flow_outputs": {
+        "consumer_goods": 3
+      },
+      "fund_per_scale": 1,
+      "fund_type": "light_factory",
+      "id": "R-CONSUMER",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T0": 3.5,
+        "T1": 2.5
+      },
+      "name": "日用轻工品"
+    },
+    "R-GRAIN-MECH": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": true,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "fuel": 0.04,
+        "grain": 0.1
+      },
+      "flow_outputs": {
+        "grain": 3.6
+      },
+      "fund_per_scale": 1,
+      "fund_type": "farmland",
+      "id": "R-GRAIN-MECH",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T0": 3,
+        "T1": 1
+      },
+      "name": "机械化农场种粮"
+    },
+    "R-GRAIN-PEASANT": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": true,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "grain": 0.12
+      },
+      "flow_outputs": {
+        "grain": 2.25
+      },
+      "fund_per_scale": 1,
+      "fund_type": "farmland",
+      "id": "R-GRAIN-PEASANT",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T0": 6
+      },
+      "name": "小农种粮"
+    },
+    "R-INFANTRY-ARMS": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 40,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "fuel": 0.18,
+        "steel": 0.7
+      },
+      "flow_outputs": {
+        "infantry_equipment": 2.2
+      },
+      "fund_per_scale": 1,
+      "fund_type": "machinery_plant",
+      "id": "R-INFANTRY-ARMS",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T1": 6.5,
+        "T2": 2
+      },
+      "name": "步兵装备产线"
+    },
+    "R-IRON-MINE": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "coal": 0.2
+      },
+      "flow_outputs": {
+        "iron_ore": 5
+      },
+      "fund_per_scale": 1,
+      "fund_type": "iron_mine",
+      "id": "R-IRON-MINE",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T0": 5,
+        "T1": 1.5
+      },
+      "name": "铁矿开采"
+    },
+    "R-LUXURY": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "fuel": 0.2,
+        "machinery_parts": 0.2
+      },
+      "flow_outputs": {
+        "luxury_goods": 2
+      },
+      "fund_per_scale": 1,
+      "fund_type": "luxury_workshop",
+      "id": "R-LUXURY",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T1": 4,
+        "T2": 3.5
+      },
+      "name": "高端奢侈品"
+    },
+    "R-OIL-CHEM": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "coal": 0.3
+      },
+      "flow_outputs": {
+        "fuel": 4.5
+      },
+      "fund_per_scale": 1,
+      "fund_type": "oil_refinery",
+      "id": "R-OIL-CHEM",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T1": 4.5,
+        "T2": 1.8
+      },
+      "name": "油田炼化(航油/化工)"
+    },
+    "R-PARTS": {
+      "base_efficiency": 0.7,
+      "climate_sensitive": false,
+      "conversion_cost": 35,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.15,
+      "flow_inputs": {
+        "coal": 0.25,
+        "steel": 0.85
+      },
+      "flow_outputs": {
+        "machinery_parts": 1.8
+      },
+      "fund_per_scale": 1,
+      "fund_type": "machinery_plant",
+      "id": "R-PARTS",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T1": 5,
+        "T2": 2.5
+      },
+      "name": "通用机械与发动机部件"
+    },
+    "R-SHIPYARD": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "machinery_parts": 0.8,
+        "steel": 2.2
+      },
+      "flow_outputs": {
+        "shipbuilding_work": 400
+      },
+      "fund_per_scale": 1,
+      "fund_type": "shipyard_slipway",
+      "id": "R-SHIPYARD",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T1": 15,
+        "T2": 7.5
+      },
+      "name": "海军船坞造舰进度"
+    },
+    "R-STEEL": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": null,
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "coal": 1.3,
+        "iron_ore": 1.5
+      },
+      "flow_outputs": {
+        "steel": 2.4
+      },
+      "fund_per_scale": 1,
+      "fund_type": "steel_mill",
+      "id": "R-STEEL",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T0": 2.5,
+        "T1": 4.5,
+        "T2": 1.2
+      },
+      "name": "高炉炼钢"
+    },
+    "R-UNIV-T2": {
+      "base_efficiency": 0.6,
+      "climate_sensitive": false,
+      "conversion_cost": 0,
+      "conversion_ticks": 1,
+      "education": {
+        "duration": 2,
+        "military_branch": null,
+        "source_tier": "T1",
+        "target_tier": "T2",
+        "tuition_per_student": 10
+      },
+      "efficiency_ramp": 0.2,
+      "flow_inputs": {
+        "consumer_goods": 0.3
+      },
+      "flow_outputs": {},
+      "fund_per_scale": 1,
+      "fund_type": "university",
+      "id": "R-UNIV-T2",
+      "immediate_intra_tick_delivery": false,
+      "labor_reqs": {
+        "T2": 4
+      },
+      "name": "工学院/大学(T1->T2)"
+    }
+  },
+  "sam_snapshots": [],
+  "schema_version": 1,
+  "school_reservoirs": {},
+  "sna_actor_logs": [],
+  "sna_unit_logs": [],
+  "tick": 0,
+  "transport_links": {
+    "L-A1-A2": {
+      "carrier_org_id": "ORG-A2-DOCK",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A1",
+      "id": "L-A1-A2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-A2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-A1-A3": {
+      "carrier_org_id": "ORG-A3-MINE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A1",
+      "id": "L-A1-A3",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-A3",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-A1-A4": {
+      "carrier_org_id": "ORG-A1-STEEL",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A1",
+      "id": "L-A1-A4",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 120,
+      "to_zone_id": "MZ-A4",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-A1-B1-XRAIL": {
+      "carrier_org_id": "ORG-A1-STEEL",
+      "customs_org_id": "ORG-B-STATE",
+      "from_zone_id": "MZ-A1",
+      "id": "L-A1-B1-XRAIL",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-B1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.14,
+      "unit_tariff": 0.04
+    },
+    "L-A2-A1": {
+      "carrier_org_id": "ORG-A2-DOCK",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A2",
+      "id": "L-A2-A1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-A1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-A2-A4": {
+      "carrier_org_id": "ORG-A2-DOCK",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A2",
+      "id": "L-A2-A4",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 120,
+      "to_zone_id": "MZ-A4",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-A2-C1-XSEA": {
+      "carrier_org_id": "ORG-A2-DOCK",
+      "customs_org_id": "ORG-C-STATE",
+      "from_zone_id": "MZ-A2",
+      "id": "L-A2-C1-XSEA",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-C1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.12,
+      "unit_tariff": 0.04
+    },
+    "L-A3-A1": {
+      "carrier_org_id": "ORG-A3-MINE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A3",
+      "id": "L-A3-A1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 180,
+      "to_zone_id": "MZ-A1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-A3-A2": {
+      "carrier_org_id": "ORG-A3-MINE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A3",
+      "id": "L-A3-A2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 120,
+      "to_zone_id": "MZ-A2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-A4-A1": {
+      "carrier_org_id": "ORG-A4-FARMER",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A4",
+      "id": "L-A4-A1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 180,
+      "to_zone_id": "MZ-A1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-A4-A2": {
+      "carrier_org_id": "ORG-A4-FARMER",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A4",
+      "id": "L-A4-A2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-A2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-A4-A3": {
+      "carrier_org_id": "ORG-A4-FARMER",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-A4",
+      "id": "L-A4-A3",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-A3",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B1-A1-XRAIL": {
+      "carrier_org_id": "ORG-B4-GRANARY",
+      "customs_org_id": "ORG-A-STATE",
+      "from_zone_id": "MZ-B1",
+      "id": "L-B1-A1-XRAIL",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-A1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.14,
+      "unit_tariff": 0.04
+    },
+    "L-B1-B2": {
+      "carrier_org_id": "ORG-B2-ESTATE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B1",
+      "id": "L-B1-B2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-B2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B1-B3": {
+      "carrier_org_id": "ORG-B3-MINE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B1",
+      "id": "L-B1-B3",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-B3",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B2-B1": {
+      "carrier_org_id": "ORG-B2-ESTATE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B2",
+      "id": "L-B2-B1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-B1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B3-A1-XRAIL": {
+      "carrier_org_id": "ORG-B3-MINE",
+      "customs_org_id": "ORG-B-STATE",
+      "from_zone_id": "MZ-B3",
+      "id": "L-B3-A1-XRAIL",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 120,
+      "to_zone_id": "MZ-A1",
+      "transit_delay": 1,
+      "unit_freight_cost": 0.14,
+      "unit_tariff": 0.05
+    },
+    "L-B3-B1": {
+      "carrier_org_id": "ORG-B3-MINE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B3",
+      "id": "L-B3-B1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-B1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B4-B1": {
+      "carrier_org_id": "ORG-B4-GRANARY",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B4",
+      "id": "L-B4-B1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-B1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B4-B2": {
+      "carrier_org_id": "ORG-B4-GRANARY",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B4",
+      "id": "L-B4-B2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-B2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-B4-B3": {
+      "carrier_org_id": "ORG-B4-GRANARY",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-B4",
+      "id": "L-B4-B3",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-B3",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.1,
+      "unit_tariff": 0
+    },
+    "L-C1-A2-XSEA": {
+      "carrier_org_id": "ORG-A2-DOCK",
+      "customs_org_id": "ORG-A-STATE",
+      "from_zone_id": "MZ-C1",
+      "id": "L-C1-A2-XSEA",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-A2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.12,
+      "unit_tariff": 0.04
+    },
+    "L-C1-C2": {
+      "carrier_org_id": "ORG-C-STATE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C1",
+      "id": "L-C1-C2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-C2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C1-C3": {
+      "carrier_org_id": "ORG-C-STATE",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C1",
+      "id": "L-C1-C3",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-C3",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C1-C4": {
+      "carrier_org_id": "ORG-C4-PORT",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C1",
+      "id": "L-C1-C4",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-C4",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C2-A3-XSEA": {
+      "carrier_org_id": "ORG-C2-OIL",
+      "customs_org_id": "ORG-C-STATE",
+      "from_zone_id": "MZ-C2",
+      "id": "L-C2-A3-XSEA",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 18,
+      "to_zone_id": "MZ-A3",
+      "transit_delay": 1,
+      "unit_freight_cost": 0.16,
+      "unit_tariff": 0.05
+    },
+    "L-C2-B1-XSEA": {
+      "carrier_org_id": "ORG-C2-OIL",
+      "customs_org_id": "ORG-C-STATE",
+      "from_zone_id": "MZ-C2",
+      "id": "L-C2-B1-XSEA",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 90,
+      "to_zone_id": "MZ-B1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.16,
+      "unit_tariff": 0.05
+    },
+    "L-C2-C1": {
+      "carrier_org_id": "ORG-C2-OIL",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C2",
+      "id": "L-C2-C1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-C1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C2-C3": {
+      "carrier_org_id": "ORG-C2-OIL",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C2",
+      "id": "L-C2-C3",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-C3",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C3-C1": {
+      "carrier_org_id": "ORG-C3-FOUNDRY",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C3",
+      "id": "L-C3-C1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-C1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C3-C2": {
+      "carrier_org_id": "ORG-C3-FOUNDRY",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C3",
+      "id": "L-C3-C2",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 140,
+      "to_zone_id": "MZ-C2",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    },
+    "L-C4-C1": {
+      "carrier_org_id": "ORG-C4-PORT",
+      "customs_org_id": null,
+      "from_zone_id": "MZ-C4",
+      "id": "L-C4-C1",
+      "in_transit": [],
+      "last_flow": {},
+      "phys_capacity": 160,
+      "to_zone_id": "MZ-C1",
+      "transit_delay": 0,
+      "unit_freight_cost": 0.08,
+      "unit_tariff": 0
+    }
+  },
+  "units": {
+    "U-A1-AIR": {
+      "active_recipe_id": "R-AIRCRAFT-ASSY",
+      "bound_fund_ids": [
+        "F-A1-AIR"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": "ORG-A-STATE",
+      "id": "U-A1-AIR",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-AIR/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 2,
+          "requested_workers": 8,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.38
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-AIR/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 2,
+          "requested_workers": 5,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.62
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰战机总装厂",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-A1-LIGHT": {
+      "active_recipe_id": "R-CONSUMER",
+      "bound_fund_ids": [
+        "F-A1-LIGHT"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A1-LIGHT",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-LIGHT/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 2,
+          "requested_workers": 10,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.22
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-LIGHT/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 2,
+          "requested_workers": 8,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.32
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰首府轻工厂",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-A1-PARTS": {
+      "active_recipe_id": "R-PARTS",
+      "bound_fund_ids": [
+        "F-A1-PARTS"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A1-PARTS",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-PARTS/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 1,
+          "requested_workers": 13,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.36
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-PARTS/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 1,
+          "requested_workers": 6,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.58
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰航空发动机与部件厂",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-A1-STEEL": {
+      "active_recipe_id": "R-STEEL",
+      "bound_fund_ids": [
+        "F-A1-STEEL"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A1-STEEL",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-STEEL/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 1,
+          "requested_workers": 11,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.24
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-STEEL/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 1,
+          "requested_workers": 20,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.36
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-STEEL/3",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 1,
+          "requested_workers": 6,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.56
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰首府钢厂",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A1-STEEL",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-A1-UNIV": {
+      "active_recipe_id": "R-UNIV-T2",
+      "bound_fund_ids": [
+        "F-A1-UNIV"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-A1-UNIV",
+      "is_public_education": true,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A1-UNIV/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A1-WORKERS",
+          "priority": 1,
+          "requested_workers": 5,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.55
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A1",
+      "name": "亚尔兰国立工学院",
+      "node_id": "NODE-A1",
+      "operator_id": "ORG-A-STATE",
+      "public_sponsor_org_id": "ORG-A-STATE",
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-A2-SHIPYARD": {
+      "active_recipe_id": "R-SHIPYARD",
+      "bound_fund_ids": [
+        "F-A2-SLIPWAY"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A2-SHIPYARD",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A2-SHIPYARD/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A2-SHIPWORK",
+          "priority": 1,
+          "requested_workers": 16,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.48
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A2-SHIPYARD/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A2-SHIPWORK",
+          "priority": 1,
+          "requested_workers": 8,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.72
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A2",
+      "name": "蓝港海军主力船坞",
+      "node_id": "NODE-A2",
+      "operator_id": "ORG-A2-DOCK",
+      "public_sponsor_org_id": null,
+      "target_project_id": "PROJ-A2-BB",
+      "target_stock_periods": 1.25,
+      "wage_regime": "working_capital"
+    },
+    "U-A3-AIRACAD": {
+      "active_recipe_id": "R-AIR-ACADEMY",
+      "bound_fund_ids": [
+        "F-A3-AIRACAD"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-A3-AIRACAD",
+      "is_public_education": true,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A3-AIRACAD/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A3-MINERS-PERM",
+          "priority": 1,
+          "requested_workers": 3,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.6
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A3",
+      "name": "北境皇家空军航校",
+      "node_id": "NODE-A3",
+      "operator_id": "ORG-A3-MINE",
+      "public_sponsor_org_id": "ORG-A-STATE",
+      "target_project_id": null,
+      "target_stock_periods": 1.1,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-A3-COAL": {
+      "active_recipe_id": "R-COAL-MINE",
+      "bound_fund_ids": [
+        "F-A3-COAL"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A3-COAL",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A3-COAL/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A3-MINERS-PERM",
+          "priority": 1,
+          "requested_workers": 14,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.28
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A3-COAL/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A3-MINERS-PERM",
+          "priority": 1,
+          "requested_workers": 10,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.4
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A3-COAL/3",
+          "is_guaranteed": false,
+          "pop_id": "POP-A3-MINERS-CAS",
+          "priority": 2,
+          "requested_workers": 14,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.34
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A3",
+      "name": "北境煤矿(常年工+临时工)",
+      "node_id": "NODE-A3",
+      "operator_id": "ORG-A3-MINE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-A4-FARM": {
+      "active_recipe_id": "R-GRAIN-MECH",
+      "bound_fund_ids": [
+        "F-A4-LAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A4-FARM",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A4-FARM/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A4-AGROWORK",
+          "priority": 1,
+          "requested_workers": 24,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.24
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A4-FARM/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A4-AGROWORK",
+          "priority": 1,
+          "requested_workers": 9,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.36
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A4",
+      "name": "绿谷租地资本主义农场",
+      "node_id": "NODE-A4",
+      "operator_id": "ORG-A4-FARMER",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-A4-MECH": {
+      "active_recipe_id": "R-PARTS",
+      "bound_fund_ids": [
+        "F-A4-MECHPLANT"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "A",
+      "credit_pool_id": "CP-A-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-A4-MECH",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A4-MECH/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-A4-AGROWORK",
+          "priority": 2,
+          "requested_workers": 9,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.36
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-A4-MECH/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-A4-AGROWORK",
+          "priority": 2,
+          "requested_workers": 4.5,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.56
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-A4",
+      "name": "绿谷农机厂(可民转军)",
+      "node_id": "NODE-A4",
+      "operator_id": "ORG-A4-FARMER",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-B1-ARMS": {
+      "active_recipe_id": "R-INFANTRY-ARMS",
+      "bound_fund_ids": [
+        "F-B1-ARMS"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": "ORG-B-STATE",
+      "id": "U-B1-ARMS",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B1-ARMS/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-B1-ARMSWORK",
+          "priority": 1,
+          "requested_workers": 12,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.65
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B1-ARMS/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-B1-ARMSWORK",
+          "priority": 1,
+          "requested_workers": 4,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.9
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B1",
+      "name": "帝都官营兵工厂",
+      "node_id": "NODE-B1",
+      "operator_id": "ORG-B-STATE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B1-UNIV": {
+      "active_recipe_id": "R-UNIV-T2",
+      "bound_fund_ids": [
+        "F-B1-UNIV"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B1-UNIV",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B1-UNIV/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-B1-ELITE",
+          "priority": 1,
+          "requested_workers": 3,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.5
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B1",
+      "name": "帝都私立贵族大学",
+      "node_id": "NODE-B1",
+      "operator_id": "POP-B1-ELITE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B2-EST": {
+      "active_recipe_id": "R-GRAIN-MECH",
+      "bound_fund_ids": [
+        "F-B2-ESTLAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": "CP-B-USURER",
+      "direct_output_to_org_id": null,
+      "id": "U-B2-EST",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B2-EST/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-B2-FARMHAND",
+          "priority": 1,
+          "requested_workers": 10,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.24
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B2-EST/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-B2-FARMHAND",
+          "priority": 1,
+          "requested_workers": 3,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.34
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B2",
+      "name": "河湾庄园雇佣农场",
+      "node_id": "NODE-B2",
+      "operator_id": "ORG-B2-ESTATE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "post_sale"
+    },
+    "U-B2-FIX": {
+      "active_recipe_id": "R-GRAIN-PEASANT",
+      "bound_fund_ids": [
+        "F-B2-FIXLAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B2-FIX",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B2-FIX/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-B2-TENANT-FIX",
+          "priority": 1,
+          "requested_workers": 18,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B2",
+      "name": "河湾两户联租定额田",
+      "node_id": "NODE-B2",
+      "operator_id": "POP-B2-TENANT-FIX",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B2-SHR": {
+      "active_recipe_id": "R-GRAIN-PEASANT",
+      "bound_fund_ids": [
+        "F-B2-SHRLAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B2-SHR",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B2-SHR/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-B2-TENANT-SHR",
+          "priority": 1,
+          "requested_workers": 35,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B2",
+      "name": "河湾分成租田",
+      "node_id": "NODE-B2",
+      "operator_id": "POP-B2-TENANT-SHR",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B2-YEO": {
+      "active_recipe_id": "R-GRAIN-PEASANT",
+      "bound_fund_ids": [
+        "F-B2-YEOLAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B2-YEO",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B2-YEO/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-B2-YEOMAN",
+          "priority": 1,
+          "requested_workers": 18,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B2",
+      "name": "河湾自耕小农田",
+      "node_id": "NODE-B2",
+      "operator_id": "POP-B2-YEOMAN",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B3-COAL": {
+      "active_recipe_id": "R-COAL-MINE",
+      "bound_fund_ids": [
+        "F-B3-COAL"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B3-COAL",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B3-COAL/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-B3-MINERS",
+          "priority": 2,
+          "requested_workers": 20,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.2
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B3-COAL/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-B3-MINERS",
+          "priority": 2,
+          "requested_workers": 7,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.32
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B3",
+      "name": "铁岭煤矿",
+      "node_id": "NODE-B3",
+      "operator_id": "ORG-B3-MINE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B3-IRON": {
+      "active_recipe_id": "R-IRON-MINE",
+      "bound_fund_ids": [
+        "F-B3-IRON"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B3-IRON",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B3-IRON/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-B3-MINERS",
+          "priority": 1,
+          "requested_workers": 26,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.2
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B3-IRON/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-B3-MINERS",
+          "priority": 1,
+          "requested_workers": 8,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.32
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B3",
+      "name": "铁岭铁矿(无信贷预付)",
+      "node_id": "NODE-B3",
+      "operator_id": "ORG-B3-MINE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-B4-GRAIN": {
+      "active_recipe_id": "R-GRAIN-PEASANT",
+      "bound_fund_ids": [
+        "F-B4-LAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "B",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-B4-GRAIN",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-B4-GRAIN/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-B4-PEASANTS",
+          "priority": 1,
+          "requested_workers": 40,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-B4",
+      "name": "边疆谷仓农区",
+      "node_id": "NODE-B4",
+      "operator_id": "POP-B4-PEASANTS",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    },
+    "U-C1-LIGHT": {
+      "active_recipe_id": "R-CONSUMER",
+      "bound_fund_ids": [
+        "F-C1-LIGHT"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "C",
+      "credit_pool_id": "CP-C-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-C1-LIGHT",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C1-LIGHT/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-C1-MERCHANT",
+          "priority": 2,
+          "requested_workers": 8,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.28
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C1-LIGHT/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-C1-MERCHANT",
+          "priority": 2,
+          "requested_workers": 6,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.42
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-C1",
+      "name": "自由港日用轻工厂",
+      "node_id": "NODE-C1",
+      "operator_id": "ORG-C-STATE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-C1-LUX": {
+      "active_recipe_id": "R-LUXURY",
+      "bound_fund_ids": [
+        "F-C1-LUX"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "C",
+      "credit_pool_id": "CP-C-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-C1-LUX",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C1-LUX/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-C1-MERCHANT",
+          "priority": 1,
+          "requested_workers": 8,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.45
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C1-LUX/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-C1-MERCHANT",
+          "priority": 1,
+          "requested_workers": 7,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.72
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-C1",
+      "name": "自由港奢侈品工坊",
+      "node_id": "NODE-C1",
+      "operator_id": "ORG-C-STATE",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-C2-OIL": {
+      "active_recipe_id": "R-OIL-CHEM",
+      "bound_fund_ids": [
+        "F-C2-OIL"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "C",
+      "credit_pool_id": "CP-C-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-C2-OIL",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C2-OIL/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-C2-OILWORK",
+          "priority": 1,
+          "requested_workers": 18,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.34
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C2-OIL/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-C2-OILWORK",
+          "priority": 1,
+          "requested_workers": 7.5,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.56
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-C2",
+      "name": "索尔炼油化工走廊",
+      "node_id": "NODE-C2",
+      "operator_id": "ORG-C2-OIL",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-C3-PARTS": {
+      "active_recipe_id": "R-PARTS",
+      "bound_fund_ids": [
+        "F-C3-PARTS"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "C",
+      "credit_pool_id": "CP-C-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-C3-PARTS",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C3-PARTS/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-C3-WORKERS",
+          "priority": 2,
+          "requested_workers": 9,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.36
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C3-PARTS/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-C3-WORKERS",
+          "priority": 2,
+          "requested_workers": 4.5,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.56
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-C3",
+      "name": "索尔通用部件厂",
+      "node_id": "NODE-C3",
+      "operator_id": "ORG-C3-FOUNDRY",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-C3-STEEL": {
+      "active_recipe_id": "R-STEEL",
+      "bound_fund_ids": [
+        "F-C3-STEEL"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "C",
+      "credit_pool_id": "CP-C-BANK",
+      "direct_output_to_org_id": null,
+      "id": "U-C3-STEEL",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C3-STEEL/1",
+          "is_guaranteed": true,
+          "pop_id": "POP-C3-WORKERS",
+          "priority": 1,
+          "requested_workers": 7,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.24
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C3-STEEL/2",
+          "is_guaranteed": true,
+          "pop_id": "POP-C3-WORKERS",
+          "priority": 1,
+          "requested_workers": 12,
+          "skill_tier": "T1",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.36
+        },
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C3-STEEL/3",
+          "is_guaranteed": true,
+          "pop_id": "POP-C3-WORKERS",
+          "priority": 1,
+          "requested_workers": 3.5,
+          "skill_tier": "T2",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0.56
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-C3",
+      "name": "索尔钢厂",
+      "node_id": "NODE-C3",
+      "operator_id": "ORG-C3-FOUNDRY",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "working_capital"
+    },
+    "U-C4-GRAIN": {
+      "active_recipe_id": "R-GRAIN-PEASANT",
+      "bound_fund_ids": [
+        "F-C4-LAND"
+      ],
+      "conversion_remaining_ticks": 0,
+      "converting_to_recipe_id": null,
+      "country_id": "C",
+      "credit_pool_id": null,
+      "direct_output_to_org_id": null,
+      "id": "U-C4-GRAIN",
+      "is_public_education": false,
+      "labor_bindings": [
+        {
+          "actual_hours_worked": 0,
+          "approved_workers": 0,
+          "contracted_hours": 0,
+          "guaranteed_pay": 0,
+          "id": "U-C4-GRAIN/1",
+          "is_guaranteed": false,
+          "pop_id": "POP-C4-ISLANDERS",
+          "priority": 1,
+          "requested_workers": 35,
+          "skill_tier": "T0",
+          "wage_accrued": 0,
+          "wage_paid_stage1": 0,
+          "wage_per_hour": 0
+        }
+      ],
+      "last_bottleneck": "none",
+      "last_installed_scale": 0,
+      "last_outputs": {},
+      "last_scale": 0,
+      "last_shortfall_scale": 0,
+      "last_wc_borrowed": 0,
+      "line_efficiency": 1,
+      "line_state": "ACTIVE",
+      "market_zone_id": "MZ-C4",
+      "name": "岛屿农渔田",
+      "node_id": "NODE-C4",
+      "operator_id": "POP-C4-ISLANDERS",
+      "public_sponsor_org_id": null,
+      "target_project_id": null,
+      "target_stock_periods": 1.2,
+      "wage_regime": "cash_prepaid"
+    }
+  }
+}

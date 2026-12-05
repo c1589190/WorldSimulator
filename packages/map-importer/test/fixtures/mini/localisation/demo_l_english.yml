@@ -1,0 +1,12 @@
+l_english:
+ STATE_1:0 "北岸"
+ STATE_2:0 "东原"
+ STATE_3:0 "河谷"
+ STATE_4:0 "远丘"
+ STATE_5:0 "南岸"
+ STATE_6:0 "湖区"
+ STRATEGICREGION_1:0 "西部"
+ STRATEGICREGION_2:0 "东部"
+ VICTORY_POINTS_8:0 "河口"
+ VICTORY_POINTS_14:0 "南湾"
+ VICTORY_POINTS_18:0 "湖畔"

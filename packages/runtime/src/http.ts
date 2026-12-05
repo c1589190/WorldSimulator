@@ -1,0 +1,185 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { MapSubstrate } from "@worldsim/core";
+import { WebSocketServer } from "ws";
+import { z } from "zod";
+import { createMcpServer } from "./mcp.js";
+import { invokeOperation } from "./operations.js";
+import type { CampaignRuntime } from "./service.js";
+import { ErrorProjector, RuntimeError, type ErrorCode } from "./visibility.js";
+
+interface ServerOptions {
+  readonly origins?: readonly string[];
+  readonly substrate?: MapSubstrate;
+  readonly observerToken?: string;
+}
+
+const requestLimit = 16 * 1024 * 1024;
+const scopeStatus: Readonly<Record<ErrorCode, number>> = {
+  ERR_AUTHENTICATION: 401, ERR_SCOPE: 403, ERR_INVALID_INPUT: 400, ERR_WORKFLOW: 409, ERR_STALE_ROUND: 409, ERR_FROZEN: 409,
+};
+const observationTools = new Set(["round_status", "query_atlas", "query_atlas_timeline", "query_ledger", "query_capacity"]);
+
+function json(response: ServerResponse, status: number, value: unknown): void {
+  response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(value));
+}
+
+function bearer(request: IncomingMessage): string {
+  const match = /^Bearer ([A-Za-z0-9_-]+)$/iu.exec(request.headers.authorization ?? "");
+  if (!match?.[1]) throw new RuntimeError("ERR_AUTHENTICATION");
+  return match[1];
+}
+
+function trustedHost(request: IncomingMessage): boolean {
+  return /^(localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/iu.test(request.headers.host ?? "");
+}
+
+function allowedOrigin(request: IncomingMessage, allowed: readonly string[]): boolean {
+  const origin = request.headers.origin;
+  return origin === undefined || origin === "http://" + request.headers.host || allowed.includes(origin);
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    bytes += buffer.byteLength;
+    if (bytes > requestLimit) {
+      request.resume();
+      throw new RuntimeError("ERR_INVALID_INPUT");
+    }
+    chunks.push(buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf-8")) as unknown;
+  } catch {
+    throw new RuntimeError("ERR_INVALID_INPUT");
+  }
+}
+
+async function serveMcp(runtime: CampaignRuntime, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const token = bearer(request);
+  const role = runtime.credentialRole(token);
+  const server = createMcpServer(runtime, { role, token });
+  const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+  response.once("close", () => { void server.close(); });
+  await server.connect(transport);
+  if (request.method === "POST") await transport.handleRequest(request, response, await readJson(request));
+  else await transport.handleRequest(request, response);
+}
+
+const subscription = z.strictObject({ token: z.string().min(1), branch: z.string().min(1).max(160).default("main") });
+
+export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOptions = {}) {
+  const allowed = options.origins ?? [];
+  if (options.observerToken && runtime.credentialRole(options.observerToken) !== "spectator") {
+    throw new RuntimeError("ERR_SCOPE");
+  }
+  const ws = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const server = createServer(async (request, response) => {
+    try {
+      if (!trustedHost(request) || !allowedOrigin(request, allowed)) throw new RuntimeError("ERR_SCOPE");
+      const origin = request.headers.origin;
+      if (origin) {
+        response.setHeader("Access-Control-Allow-Origin", origin);
+        response.setHeader("Vary", "Origin");
+      }
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
+        }).end();
+        return;
+      }
+      const { pathname } = new URL(request.url ?? "/", "http://localhost");
+      if (pathname === "/mcp") {
+        await serveMcp(runtime, request, response);
+        return;
+      }
+      if (pathname === "/api/map/substrate" && request.method === "GET" && options.substrate) {
+        runtime.credentialRole(bearer(request));
+        json(response, 200, options.substrate);
+        return;
+      }
+      if (request.method === "POST" && pathname.startsWith("/observe/")) {
+        const name = pathname.slice("/observe/".length);
+        if (!options.observerToken || !observationTools.has(name)) {
+          json(response, 404, { code: "ERR_SCOPE", message: "当前接口不可用" });
+          return;
+        }
+        json(response, 200, await invokeOperation(runtime, options.observerToken, name, await readJson(request)));
+        return;
+      }
+      if (request.method === "POST" && /^\/api\/[a-z_]+$/u.test(pathname)) {
+        const token = bearer(request);
+        const result = await invokeOperation(runtime, token, pathname.slice("/api/".length), await readJson(request));
+        const code = result && typeof result === "object" && "kind" in result
+          ? result.kind === "validation" ? 409 : result.kind === "fault" ? 500 : 200 : 200;
+        json(response, code, result);
+        return;
+      }
+      json(response, 404, { code: "ERR_SCOPE", message: "当前接口不可用" });
+    } catch (error) {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      const projected = ErrorProjector.project(error);
+      json(response, error instanceof RuntimeError ? scopeStatus[projected.code] : 500,
+        { code: projected.code, message: projected.message });
+    }
+  });
+
+  server.on("upgrade", (request, socket, head) => {
+    if (request.url !== "/events" || !trustedHost(request) || !allowedOrigin(request, allowed)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    ws.handleUpgrade(request, socket, head, connection => ws.emit("connection", connection));
+  });
+
+  ws.on("connection", connection => {
+    let timer: NodeJS.Timeout | undefined;
+    const authentication = setTimeout(() => connection.close(4401, "会话无效"), 5000);
+    connection.on("error", () => connection.terminate());
+    connection.once("close", () => {
+      clearTimeout(authentication);
+      clearInterval(timer);
+    });
+    connection.once("message", data => {
+      clearTimeout(authentication);
+      let request: z.output<typeof subscription>;
+      try {
+        request = subscription.parse(JSON.parse(data.toString()));
+      } catch {
+        connection.close(4400, "订阅格式无效");
+        return;
+      }
+      let previous = "";
+      const update = () => {
+        try {
+          const next = JSON.stringify(runtime.roundStatus(request.token, request.branch));
+          if (previous !== next && connection.bufferedAmount < 64 * 1024) {
+            connection.send(next);
+            previous = next;
+          }
+        } catch (error) {
+          connection.close(ErrorProjector.project(error).code === "ERR_AUTHENTICATION" ? 4401 : 4403, "订阅结束");
+        }
+      };
+      update();
+      if (connection.readyState === connection.OPEN) timer = setInterval(update, 200);
+    });
+  });
+
+  return {
+    server,
+    close: async () => {
+      for (const connection of ws.clients) connection.terminate();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      ws.close();
+    },
+  };
+}

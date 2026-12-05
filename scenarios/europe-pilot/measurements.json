@@ -1,0 +1,5 @@
+{
+  "good_units": { "coal": "吨" },
+  "account_currency": "测试币",
+  "transport_load_unit": "载荷单位"
+}

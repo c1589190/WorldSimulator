@@ -1,0 +1,42 @@
+# WorldSimulator 模块设计总纲
+
+更新于 2026-12-05。项目定位、地区模型和路线图见[项目总纲](./WorldSimulator-项目总纲与技术架构.md)。本页索引各模块的目标、权威数据、接口和验收，实施状态见[开发工作流与进度](./WorldSimulator-开发工作流与进度.md)。
+
+## 总纲的设计和维护
+
+总纲按职责组织模块，一个代码包可以承担多个相互约束的模块。每个模块登记业务目标、权威记录及其来源、正常入口、权限边界、失败或恢复口径、规格与验收证据。涉及持久化、协议或编辑权的变更补上迁移与兼容口径。模块总纲自身按相同规则记录在下表。
+
+| 文档 | 用途 | 更新方式 |
+| --- | --- | --- |
+| 项目总纲和本页 | 项目目标、设计边界、模块清单和文档导航 | 新增模块或改变其职责与接口时同步更新。模块行至少链接到实现入口、详细设计或验收依据 |
+| OpenSpec 提案、设计、规格和任务 | 对变更记录动机、技术取舍、外部行为和可验证工作项 | 评审意见落回对应文档。已通过的任务依证据勾选，规范同步和归档后更新对应索引 |
+| 运行说明和 Skill | 供开发者、主持人、决策者执行的当前步骤 | 在相应接口已验证并投入使用时更新实际操作说明。拟变更的步骤标明评审状态 |
+| 进度记录 | 最新状态、工程判断、验收证据与拟做更新 | 从发现、裁定、评审、开发到验收都即时追加。外部依赖和缺证单独写明 |
+| 历史试算、探索和复审 | 保存假设、人工探针、历史规则和原始验证 | 更新索引或增加后续记录，保留原有口径和结论供对照 |
+
+用户对项目行为的具体裁定落入 OpenSpec。多个变更触及同一行为时在新设计登记冲突、影响和过渡入口。生效前以既有运行说明核对当前软件，生效后同步规范和操作规程。项目设计审查应可从总纲追到规格、入口与验收，从最新进度追到负责的变更。
+
+## 模块设计与现有证据
+
+| 模块与状态 | 设计目标与权威数据 | 入口、边界及证据 |
+| --- | --- | --- |
+| 世界状态与命令内核 · 已有实现 | 对同一快照和命令产生可复核的结算。运行规则检验操作者、权源、动作、客体和生效期。规范化快照、命令序列、断言和事实回执是重算依据 | `packages/core` 不承担 I/O 或主持叙事。见[内核入口](./packages/core/src/index.ts)、[命令总线](./packages/core/src/commands.ts)、[状态变迁规格](./openspec/changes/general-multi-industry-model/specs/simulation/state-transitions/spec.md) |
+| 生产、产业项目和劳动力 · 已有原型与 TS 基线 | 承接产能、投入品、人力、教育和项目进度。资金、物料、熟练用工等约束实际产量，统计结果按自身口径汇总 | 通过内核状态、命令和周期结算，供运行时读投影。见[经济设计](./openspec/changes/general-multi-industry-model/design.md)、[三国基准](./scenarios/three-nations/README.md)、[政治经济原型审查](./WorldSimulator-政治经济学原型审查.md) |
+| 市场、物流与域外账户 · 已有试点 | 以市场池出清、配给和通道容量反映供需与交割。市场区和通道、分段运力及在途批次组成货运依据。现有域外账户提供有限供需 | [市场入口](./packages/core/src/market.ts)、[物流入口](./packages/core/src/logistics.ts)、[法比回归](./scenarios/europe-pilot/README.md)。地图用路径及运力看物流，全球市场扩展另行立项 |
+| 财政、信用、账簿与统计 · 已有实现 | 通过现金、借贷、资产负债、生产及分配账户核对变化。货币、实物、运力分账。国家或主体由快照标识，单位由剧本设定 | [账簿](./packages/core/src/ledger.ts)、[信用规格](./openspec/changes/general-multi-industry-model/specs/economy/credit-and-debt/spec.md)、[账簿读投影](./packages/runtime/src/ledger-projection.ts)。试点核对名称、单位和期末账 |
+| 世界内权源、政治与军事空间 · 已有基础 | 保留法定归属、实控、权源、人员及军需实例。决策中的拟议行为经证据与授权变为确定性命令 | [权源规格](./openspec/changes/general-multi-industry-model/specs/governance/authority-and-claims/spec.md)、[实控](./packages/core/src/control.ts)、[军政主持规程](./skills/gm-military-operations/SKILL.md)。旧版编制、战斗记录和兵牌细化仍有对应后续事项 |
+| 地图与剧本叠层 · 已有实现 | 离线将源图编译成几何、邻接、铁路、补给节点。时代归属、市场区和控制由剧本与世界快照决定 | [地图导入入口](./packages/map-importer/src/index.ts)、[双层地图规格](./openspec/changes/workbench-spatial-and-gm-workflow/specs/spatial/dual-layer-europe-map/spec.md)、[本地导入说明](./README.md#导入本地地图)。授权地图源和派生产物与代码分开管理 |
+| 时间线、推演与 GM 服务 · 已有实现 | 以 SQLite 保存不可变节点、分支和冻结输入。主持依据原单裁定，通过隔离试跑检查再发布，支持撤回、重放及分叉 | [运行时服务](./packages/runtime/src/service.ts)、[工具注册](./packages/runtime/src/operations.ts)、[时间线与工作台规格](./openspec/changes/workbench-spatial-and-gm-workflow/specs/runtime/timeline-commit-and-workbench/spec.md)。下一变更计划补受控的期初修订 |
+| 席位权限、通信、受理 · 已有自动签发，改版待评审 | 独立校验操作者、可读视角和世界内行动权。拟增加 GM 审发、版本化通知和正式受理，席位以实发信息为知道的边界 | [现有席位规格](./openspec/changes/workbench-spatial-and-gm-workflow/specs/workflow/seats-and-visibility/spec.md)、[拟议 GM 投递规范](./openspec/changes/separate-decision-agents-and-gm-delivery/specs/workflow/gm-controlled-delivery/spec.md) |
+| 决策人运行 · 模型接入已试局，持久化改版待评审 | 让真人和模型按同一席位规则接收材料和交单。拟为每位参与者保存独立计划、已收材料与私记，通知、分支邀请和交接经 GM 审发 | [现有模型席入口](./packages/runtime/src/decision-agents.ts)、[决策人设计稿](./openspec/changes/separate-decision-agents-and-gm-delivery/design.md)、[拟议运行规范](./openspec/changes/separate-decision-agents-and-gm-delivery/specs/decision/agent-runtime/spec.md) |
+| 工作台 · 已有试点 | 默认地形和地图实体窗口，按权查看国家、部队、决策、运输、账本。在已发节点间回看，主持视角另有收单与审签 | [工作台设计与验收](./WorldSimulator-工作台设计.md)、[前端入口](./apps/workbench/src/main.ts)。拟增加主持整备和席位收件，保持角色权限复用运行时 |
+| 剧本、资料和试局 · 已有基准 | 用开局快照、时代叠层、席位、计量和历史资料组成可运行开局，区分史料、估算与试验参数 | [三国基准](./scenarios/three-nations/README.md)、[欧洲法比](./scenarios/europe-pilot/README.md)、[比荷卢 1936](./scenarios/benelux-1936/README.md)。现有部分历史资料从本地前作读取 |
+| 主持与决策规程 · 已有 Skill | 按版本记录裁定、经济审计、军政处理及席位互动规则。测试轮由执行 GM 作游戏内裁定，行为和证据通过运行时接口对应 | [主持规程](./skills/gm-turn-adjudication/SKILL.md)、[决策席规程](./skills/decision-seat-play/SKILL.md)。接口变化时与新版本一起迁移 |
+| 设计和进度管理 · 已建立索引 | 提案和规范管目标行为，进度记录证据，运行说明管当前操作。每项变更可查裁定、实施和验收 | [本页维护规则](#总纲的设计和维护)、[OpenSpec 配置](./openspec/config.yaml)、[开发工作流与进度](./WorldSimulator-开发工作流与进度.md) |
+
+## 文档盘点
+
+- **已有的详细资料。** [原型修复与验收](./WorldSimulator-原型修复与验收报告.md)、[三国模拟复审](./WorldSimulator-三国模拟复审.md)、[分配与生产关系变化](./WorldSimulator-分配与变迁.md)、[总推演工作流评审](./WorldSimulator-总推演工作流评审.md)、[早期探索记录](./WorldSimulator-探索记录.md) 继续作为特定阶段的设计和证据。独立的运行说明通过各剧本入口访问。
+- **本次补齐。** 登记模块职责及边界、总纲的维护规则、设计改动与当前实现的状态、Git 与评审流程、决策人完整 OpenSpec，以及关联的项目、工作台、剧本说明入口。
+- **待另立详设。** 编制和战斗史、全球市场、跨时代全量开局与史料生产流程需要独立变更。当前模块表列出接入点，后续每项工作在开始前登记自己的行为契约和验收。
+- **规范状态。** 当前项目的主规范目录为空，规范分布在未归档变更。经济变更的任务表仍未勾选，和已有 TS 功能分开记录。具体状态见[开发工作流与进度](./WorldSimulator-开发工作流与进度.md)。

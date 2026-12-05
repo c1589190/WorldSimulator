@@ -1,0 +1,29 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { invokeOperation, operations, type Role } from "./operations.js";
+import type { CampaignRuntime } from "./service.js";
+import { ErrorProjector } from "./visibility.js";
+
+type Credentials = { readonly role: Role; readonly token: string } | { readonly role: "seat" };
+
+export function createMcpServer(runtime: CampaignRuntime, credentials: Credentials): McpServer {
+  const server = new McpServer({ name: "worldsimulator", version: "0.1.0" }, { maxToolInputElements: 100_000 });
+  for (const [name, operation] of Object.entries(operations)) {
+    if (!operation.roles.includes(credentials.role)) continue;
+    const schema = "token" in credentials ? operation.schema : operation.schema.extend({ seat_token: z.string().min(1) });
+    server.registerTool(name, { description: operation.description, inputSchema: schema,
+      annotations: { readOnlyHint: operation.readOnly } }, async args => {
+      try {
+        const { seat_token, ...input } = args;
+        const token = "token" in credentials ? credentials.token : String(seat_token);
+        if (runtime.credentialRole(token) !== credentials.role) throw new Error("角色无效");
+        const result = await invokeOperation(runtime, token, name, input);
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      } catch (error) {
+        const projected = ErrorProjector.project(error);
+        return { isError: true, content: [{ type: "text", text: JSON.stringify({ code: projected.code, message: projected.message }) }] };
+      }
+    });
+  }
+  return server;
+}

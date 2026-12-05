@@ -1,0 +1,8 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/core" },
+    { "path": "./packages/map-importer" },
+    { "path": "./packages/runtime" }
+  ]
+}

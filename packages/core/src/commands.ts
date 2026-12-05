@@ -1,0 +1,481 @@
+import { newClaim } from "./claims.js";
+import { isEffective } from "./authority.js";
+import { applyProvinceMarkets, changeController } from "./control.js";
+import { SKILL_ORDER, type Id, type SkillTier } from "./domain.js";
+import { spendableMoney, transferMoney } from "./finance.js";
+import type { Journal } from "./ledger.js";
+import type { SeasonLogistics } from "./logistics.js";
+import { applyRecruitment, planRecruitment, requirePop } from "./manpower.js";
+import { cancelProject } from "./projects.js";
+import { canonicalizeJson, type JsonObject, type WorldState } from "./snapshot.js";
+import type { MapTopology } from "./spatial.js";
+import { addAmount, amount, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
+import { beginExpansion, convertReclaimedFund, splitPop, type ExpansionRequest, type ReclaimedFundRequest } from "./transitions.js";
+
+export type ApplyPhase = "pre_stage1" | "stage4_logistics" | "post_stage6";
+
+type Payloads = {
+  AdjustClimate: { readonly climate_factor: number };
+  SetMandateActive: { readonly active: boolean };
+  SetController: { readonly controller: Id; readonly market_zone_id: Id | null };
+  MoveForce: { readonly province_id: number };
+  OccupyProvince: { readonly force_id: Id; readonly market_zone_id: Id | null };
+  TransferInventory: { readonly recipient: Id; readonly good: Id; readonly qty: number;
+    readonly from_reserve?: boolean; readonly to_reserve?: boolean };
+  ReleaseReserve: { readonly recipient: Id; readonly good: Id; readonly qty: number };
+  StoreReserve: { readonly good: Id; readonly qty: number };
+  TransferMoney: { readonly recipient: Id; readonly qty: number };
+  SwitchRecipe: { readonly recipe: Id };
+  TransferFundRight: { readonly owner: Id; readonly operator: Id };
+  Recruit: { readonly owner: Id; readonly branch: Id; readonly tier: SkillTier; readonly qty: number };
+  CancelProject: { readonly salvage_fraction: number };
+  BeginExpansion: ExpansionRequest;
+  ConvertReclaimedFund: ReclaimedFundRequest;
+  SplitPop: { readonly child_id: Id; readonly qty: number };
+  SetParticipation: { readonly rate: number };
+  SetLaborBinding: { readonly id: Id; readonly pop_id: Id; readonly skill_tier: SkillTier; readonly requested_workers: number;
+    readonly priority: number; readonly wage_per_hour: number; readonly is_guaranteed: boolean };
+  RecordCasualties: { readonly killed: number; readonly disabled: number; readonly pension_per_disabled: number };
+  Demobilize: { readonly qty: number };
+  RecordPoliticalFriction: { readonly effect: Id; readonly ends_before_tick: number };
+};
+
+export type CommandKind = keyof Payloads;
+interface CommandBase {
+  readonly cmd_id: Id;
+  readonly source_ruling_id: Id;
+  readonly source_type: "seat_item" | "scenario_event" | "gm_override";
+  readonly apply_phase: ApplyPhase;
+  readonly authority_claim: {
+    readonly seat_id: Id | null;
+    readonly operator_id: Id;
+    readonly principal_id: Id;
+    readonly actor_id: Id;
+    readonly mandate_id: Id | null;
+    readonly target_id: Id;
+    readonly effective_tick: number;
+  };
+  readonly quantity_policy: "strict" | "best_effort";
+}
+export type WorldCommand = { [Kind in CommandKind]: CommandBase & {
+  readonly op_type: Kind; readonly payload: Payloads[Kind];
+} }[CommandKind];
+
+export interface CommandContext {
+  readonly seats: Readonly<Record<Id, {
+    readonly operator_id: Id;
+    readonly actor_ids: readonly Id[];
+    readonly mandate_ids?: readonly Id[];
+  }>>;
+  readonly host_operator_ids?: readonly Id[];
+  readonly scenario_events?: Readonly<Record<Id, {
+    readonly actor_id: Id;
+    readonly operator_id: Id;
+    readonly principal_id: Id;
+    readonly op_type: CommandKind;
+    readonly target_id: Id;
+    readonly effective_tick: number;
+    readonly payload: Payloads[CommandKind];
+  }>>;
+}
+
+export interface CommandReceipt {
+  readonly cmd_id: Id;
+  readonly source_ruling_id: Id;
+  readonly apply_phase: ApplyPhase;
+  readonly effective_tick: number;
+  readonly requested_qty: number;
+  readonly approved_qty: number;
+  readonly applied_qty: number;
+  readonly status: "applied" | "partially_applied" | "no_effect";
+  readonly details: JsonObject;
+}
+
+const actions = {
+  AdjustClimate: "adjust_climate", SetMandateActive: "manage_mandate", SetController: "set_controller",
+  MoveForce: "move_force", OccupyProvince: "occupy_province",
+  TransferInventory: "transfer_inventory", ReleaseReserve: "reserve_release", StoreReserve: "reserve_store",
+  TransferMoney: "transfer_money", SwitchRecipe: "switch_recipe", TransferFundRight: "transfer_fund_right",
+  Recruit: "conscript", CancelProject: "cancel_project", BeginExpansion: "begin_expansion",
+  ConvertReclaimedFund: "convert_reclaimed_fund", SplitPop: "split_pop", SetParticipation: "set_participation",
+  SetLaborBinding: "set_labor_binding", RecordCasualties: "record_casualties", Demobilize: "demobilize", RecordPoliticalFriction: "record_political_friction",
+} satisfies Record<CommandKind, string>;
+
+export class CommandRejection extends Error {
+  constructor(
+    readonly commandId: Id, readonly code: "unauthorized" | "invalid_input" | "insufficient_quantity",
+    message: string,
+  ) {
+    super(`${commandId} ${message}`);
+    this.name = "CommandRejection";
+  }
+}
+
+function reject(command: WorldCommand, code: CommandRejection["code"], message: string): never {
+  throw new CommandRejection(command.cmd_id, code, message);
+}
+
+function checkControlMarket(world: WorldState, command: WorldCommand, controller: Id, market: Id | null): void {
+  if (market !== null && lookup(world.market_zones, market)?.country_id !== controller) {
+    reject(command, "invalid_input", "指定市场区须存在且归实控方");
+  }
+}
+
+const requiredFields = {
+  AdjustClimate: { climate_factor: "number" },
+  SetMandateActive: { active: "boolean" },
+  SetController: { controller: "string", market_zone_id: "nullable_id" },
+  MoveForce: { province_id: "number" },
+  OccupyProvince: { force_id: "string", market_zone_id: "nullable_id" },
+  TransferInventory: { recipient: "string", good: "string", qty: "number" },
+  ReleaseReserve: { recipient: "string", good: "string", qty: "number" },
+  StoreReserve: { good: "string", qty: "number" },
+  TransferMoney: { recipient: "string", qty: "number" },
+  SwitchRecipe: { recipe: "string" },
+  TransferFundRight: { owner: "string", operator: "string" },
+  Recruit: { owner: "string", branch: "string", tier: "string", qty: "number" },
+  CancelProject: { salvage_fraction: "number" },
+  BeginExpansion: { order_id: "string", fund_id: "string", material_per_capacity: "amounts", cash_per_capacity: "number",
+    payout_actor_id: "string", build_ticks: "number", qty: "number" },
+  ConvertReclaimedFund: { new_fund_id: "string", target_unit_id: "string", pop_id: "string", skill_tier: "string",
+    wage_per_hour: "number", max_workers: "number", consented_hours: "number", qty: "number" },
+  SplitPop: { child_id: "string", qty: "number" },
+  SetParticipation: { rate: "number" },
+  SetLaborBinding: { id: "string", pop_id: "string", skill_tier: "string", requested_workers: "number",
+    priority: "number", wage_per_hour: "number", is_guaranteed: "boolean" },
+  RecordCasualties: { killed: "number", disabled: "number", pension_per_disabled: "number" },
+  Demobilize: { qty: "number" },
+  RecordPoliticalFriction: { effect: "string", ends_before_tick: "number" },
+} as const satisfies Record<CommandKind, Readonly<Record<string, string>>>;
+
+function validatePayload(command: WorldCommand): void {
+  const data = command.payload;
+  if (!data || typeof data !== "object" || Array.isArray(data)) reject(command, "invalid_input", "命令参数无效");
+  const required: Readonly<Record<Id, string>> = requiredFields[command.op_type];
+  const optional: Readonly<Record<Id, string>> = command.op_type === "TransferInventory"
+    ? { from_reserve: "boolean", to_reserve: "boolean" } : {};
+  const values = data as Readonly<Record<Id, unknown>>;
+  for (const key of Object.keys(values)) {
+    if (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key)) reject(command, "invalid_input", `未知命令参数 ${key}`);
+  }
+  for (const [key, kind] of Object.entries({ ...optional, ...required })) {
+    if (!Object.hasOwn(values, key) && !Object.hasOwn(required, key)) continue;
+    const value = values[key];
+    const valid = kind === "nullable_id" ? value === null || typeof value === "string" && value.length > 0 :
+      kind === "string" ? typeof value === "string" && value.trim().length > 0 :
+      kind === "number" ? typeof value === "number" && Number.isFinite(value) && value >= 0 :
+      kind === "amounts" ? typeof value === "object" && value !== null && !Array.isArray(value) &&
+        Object.values(value).every(item => typeof item === "number" && Number.isFinite(item) && item >= 0)
+        : typeof value === "boolean";
+    if (!valid) reject(command, "invalid_input", `命令参数无效 ${key}`);
+  }
+}
+
+export class CommandGate {
+  static validate(world: WorldState, command: WorldCommand, context: CommandContext): void {
+    const claim = command.authority_claim;
+    if (
+      typeof command.cmd_id !== "string" || !command.cmd_id ||
+      typeof command.source_ruling_id !== "string" || !command.source_ruling_id ||
+      !claim || !Object.hasOwn(actions, command.op_type) ||
+      !["pre_stage1", "stage4_logistics", "post_stage6"].includes(command.apply_phase) ||
+      !["strict", "best_effort"].includes(command.quantity_policy) || claim.effective_tick !== world.tick
+    ) reject(command, "invalid_input", "命令契约或生效期无效");
+    validatePayload(command);
+
+    if (command.source_type === "scenario_event") {
+      const event = lookup(context.scenario_events ?? {}, command.source_ruling_id);
+      if (
+        claim.seat_id !== null || !event || event.operator_id !== claim.operator_id ||
+        event.actor_id !== claim.actor_id || event.principal_id !== claim.principal_id ||
+        event.op_type !== command.op_type || event.target_id !== claim.target_id || event.effective_tick !== world.tick ||
+        canonicalizeJson(event.payload) !== canonicalizeJson(command.payload)
+      ) reject(command, "unauthorized", "剧本事件授权不匹配");
+      if (claim.mandate_id === null) return;
+    } else if (command.source_type === "seat_item") {
+      const seat = claim.seat_id ? lookup(context.seats, claim.seat_id) : undefined;
+      if (!seat || seat.operator_id !== claim.operator_id || !seat.actor_ids.includes(claim.actor_id) ||
+        (seat.mandate_ids !== undefined && (claim.mandate_id === null || !seat.mandate_ids.includes(claim.mandate_id)))) {
+        reject(command, "unauthorized", "席位操作者与受托主体不匹配");
+      }
+    } else if (command.source_type !== "gm_override" || claim.seat_id !== null ||
+      !context.host_operator_ids?.includes(claim.operator_id)) {
+      reject(command, "unauthorized", "主持操作者未获授权");
+    }
+
+    const action = command.op_type === "TransferInventory" && command.payload.from_reserve
+      ? actions.ReleaseReserve : command.op_type === "TransferInventory" && command.payload.to_reserve
+        ? actions.StoreReserve : actions[command.op_type];
+    const grant = claim.mandate_id ? lookup(world.mandates, claim.mandate_id) : undefined;
+    if (
+      !grant || !isEffective(grant, world.tick) || grant.principal_id !== claim.principal_id ||
+      grant.agent_id !== claim.actor_id || grant.target_ref !== claim.target_id || grant.action !== action
+    ) reject(command, "unauthorized", "行动权源、动作或客体不匹配");
+  }
+}
+
+export function executeCommand(
+  world: WorldState, command: WorldCommand, context: CommandContext, journal: Journal,
+  substrate?: MapTopology, logistics?: SeasonLogistics,
+): CommandReceipt {
+  CommandGate.validate(world, command, context);
+  const target = command.authority_claim.target_id;
+  const payload = command.payload;
+  const requested = "qty" in payload ? payload.qty :
+    command.op_type === "RecordCasualties" ? command.payload.killed + command.payload.disabled : 1;
+  finiteQuantity(requested, "命令申请量");
+  let applied = requested;
+  const details: JsonObject = { ...payload, target_id: target };
+  switch (command.op_type) {
+    case "AdjustClimate": {
+      const { climate_factor } = command.payload;
+      finiteQuantity(climate_factor, "气候系数");
+      if (command.apply_phase !== "pre_stage1") reject(command, "invalid_input", "气候冲击须在生产前生效");
+      requireEntry(world.nodes, target, "气候节点").climate_factor = climate_factor;
+      break;
+    }
+    case "SetMandateActive": {
+      if (typeof command.payload.active !== "boolean") reject(command, "invalid_input", "授权状态无效");
+      requireEntry(world.mandates, target, "授权").active = command.payload.active;
+      break;
+    }
+    case "SetController": {
+      const id = Number(target);
+      if (!Number.isSafeInteger(id) || id < 0 || String(id) !== target || !command.payload.controller ||
+        !lookup(world.overlay?.province_controls ?? {}, target) ||
+        command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "占领省号、实控方或执行阶段无效");
+      checkControlMarket(world, command, command.payload.controller, command.payload.market_zone_id);
+      details.market_zone_id = changeController(world, substrate, id, command.payload.controller, command.payload.market_zone_id);
+      applyProvinceMarkets(world, journal);
+      break;
+    }
+    case "MoveForce": {
+      const force = lookup(world.military_forces, target);
+      const destination = command.payload.province_id;
+      const from = substrate?.provinces.find(item => item.id === force?.province_id);
+      const to = substrate?.provinces.find(item => item.id === destination);
+      if (!force || force.owner_org_id !== command.authority_claim.actor_id || force.headcount <= 0) {
+        reject(command, "unauthorized", "编制归属或有效兵力不符");
+      }
+      if (command.apply_phase === "stage4_logistics" || from?.kind !== "land" || to?.kind !== "land" ||
+        !from.neighbor_ids.includes(destination) || !lookup(world.overlay?.province_controls ?? {}, String(destination))) {
+        reject(command, "invalid_input", "行军目标须是剧本中的相邻陆地省份");
+      }
+      details.origin_province_id = force.province_id;
+      force.province_id = destination;
+      break;
+    }
+    case "OccupyProvince": {
+      const id = Number(target);
+      const force = lookup(world.military_forces, command.payload.force_id);
+      if (!force || force.owner_org_id !== command.authority_claim.actor_id || force.headcount <= 0 || force.province_id !== id) {
+        reject(command, "unauthorized", "无获授权的在场编制");
+      }
+      if (String(id) !== target || command.apply_phase === "stage4_logistics" ||
+        !lookup(world.overlay?.province_controls ?? {}, target) ||
+        !substrate?.provinces.some(shape => shape.id === id && shape.kind === "land")) {
+        reject(command, "invalid_input", "占领目标须为剧本陆地省份并在军事阶段生效");
+      }
+      checkControlMarket(world, command, force.country_id, command.payload.market_zone_id);
+      details.market_zone_id = changeController(world, substrate, id, force.country_id, command.payload.market_zone_id);
+      details.controller_id = force.country_id;
+      applyProvinceMarkets(world, journal);
+      break;
+    }
+    case "TransferInventory":
+    case "ReleaseReserve":
+    case "StoreReserve": {
+      const args = command.payload;
+      const sender = requireEntry(world.actors, target, "来源账户");
+      const receiver = command.op_type === "StoreReserve" ? sender : requireEntry(world.actors, command.payload.recipient, "收货账户");
+      const from = command.op_type === "ReleaseReserve" || ("from_reserve" in args && args.from_reserve)
+        ? "isolated_reserves" : "inventory";
+      const to = command.op_type === "StoreReserve" || ("to_reserve" in args && args.to_reserve)
+        ? "isolated_reserves" : "inventory";
+      const commodity = requireEntry(world.commodities, args.good, "调拨商品");
+      if (commodity.kind !== "flow" || (sender.id === receiver.id && from === to)) {
+        reject(command, "invalid_input", "调拨账户或商品无效");
+      }
+      if (sender.market_zone_id !== receiver.market_zone_id) {
+        if (!logistics || command.apply_phase !== "stage4_logistics") {
+          reject(command, "invalid_input", "跨区调拨须通过当期物流");
+        }
+        const prior = logistics.result.dispatches.length;
+        applied = logistics.transferStock(sender, receiver, args.good, requested, from, to);
+        details.shipments = logistics.result.dispatches.slice(prior).map(batch => ({
+          batch_id: batch.batch_id, owner_id: batch.owner_id, consignee_id: batch.consignee_id,
+          qty: batch.qty, eta_tick: batch.eta_tick,
+        }));
+      } else {
+        applied = Math.min(requested, Math.max(0, amount(sender[from], args.good)));
+        if (applied > 0) {
+          addAmount(sender[from], args.good, -applied);
+          addAmount(receiver[to], args.good, applied);
+          journal.push({
+            type: "flow", category: "transfer", good: args.good, from_zone: sender.market_zone_id,
+            to_zone: receiver.market_zone_id, qty: applied, reference: command.cmd_id,
+          });
+        }
+      }
+      break;
+    }
+    case "TransferMoney": {
+      const payer = requireEntry(world.actors, target, "付款账户");
+      const payee = requireEntry(world.actors, command.payload.recipient, "收款账户");
+      applied = transferMoney(world, payer, payee, requested, "transfer", journal, command.cmd_id);
+      break;
+    }
+    case "SwitchRecipe": {
+      const unit = requireEntry(world.units, target, "产线");
+      const recipe = requireEntry(world.recipes, command.payload.recipe, "目标工艺");
+      if (unit.line_state !== "ACTIVE" || unit.active_recipe_id === recipe.id ||
+        !unit.bound_fund_ids.some(id => {
+          const fund = requireEntry(world.funds, id, "生产资料");
+          return fund.fund_type === recipe.fund_type &&
+            (fund.compatible_recipes.length === 0 || fund.compatible_recipes.includes(recipe.id));
+        })) reject(command, "invalid_input", "产线与转产工艺不兼容");
+      const owner = requireEntry(world.actors, unit.operator_id, "产线经营者");
+      const recipient = orderedValues(world.actors).find(actor => actor.id !== owner.id &&
+        actor.actor_type === "organization" && actor.org_kind === "state" && actor.country_id === owner.country_id);
+      if (recipe.conversion_cost > 0 && (!recipient || spendableMoney(owner) < recipe.conversion_cost)) {
+        applied = 0;
+      } else {
+        if (recipient) transferMoney(world, owner, recipient, recipe.conversion_cost, "capital_spending", journal, unit.id);
+        unit.line_state = "CONVERTING";
+        unit.converting_to_recipe_id = recipe.id;
+        unit.conversion_remaining_ticks = Math.max(1, recipe.conversion_ticks);
+      }
+      break;
+    }
+    case "TransferFundRight": {
+      const fund = requireEntry(world.funds, target, "生产资料");
+      requireEntry(world.actors, command.payload.owner, "新所有人");
+      requireEntry(world.actors, command.payload.operator, "新经营者");
+      if (fund.bound_project_id !== null) reject(command, "invalid_input", "建造占用的资产须先处理项目");
+      fund.owner_id = command.payload.owner;
+      fund.operator_id = command.payload.operator;
+      for (const unit of orderedValues(world.units)) {
+        if (unit.operator_id !== fund.operator_id) unit.bound_fund_ids = unit.bound_fund_ids.filter(id => id !== fund.id);
+      }
+      break;
+    }
+    case "Recruit": {
+      const { owner, branch, tier } = command.payload;
+      const actor = requireEntry(world.actors, owner, "征召方");
+      if (!SKILL_ORDER.includes(tier) || actor.country_id !== target || actor.actor_type !== "organization" ||
+        command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "兵源范围、技能或执行阶段无效");
+      const request = { country_id: target, skill_tier: tier, headcount: requested };
+      const plan = planRecruitment(world, request);
+      applied = plan.reduce((sum, source) => sum + source.headcount, 0);
+      applyRecruitment(world, request, owner, branch, plan);
+      details.sources = plan.map(source => ({ ...source }));
+      break;
+    }
+    case "RecordPoliticalFriction": {
+      const ends = command.payload.ends_before_tick;
+      if (!Number.isSafeInteger(ends) || ends <= world.tick) reject(command, "invalid_input", "政治影响期限无效");
+      world.political_effects ??= {};
+      Object.defineProperty(world.political_effects, command.cmd_id, {
+        value: { target, effect: command.payload.effect, starts_at_tick: world.tick, ends_before_tick: ends },
+        enumerable: true, configurable: true, writable: true,
+      });
+      break;
+    }
+    case "BeginExpansion": {
+      applied = beginExpansion(world, target, command.payload, journal);
+      break;
+    }
+    case "ConvertReclaimedFund": {
+      const result = convertReclaimedFund(world, target, command.payload);
+      applied = result.applied;
+      Object.assign(details, result);
+      break;
+    }
+    case "SplitPop": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "群体切分须在期界执行");
+      applied = splitPop(world, target, command.payload.child_id, requested);
+      break;
+    }
+    case "SetParticipation": {
+      if (command.payload.rate > 1 || command.apply_phase === "stage4_logistics") {
+        reject(command, "invalid_input", "劳动参与率须在期界设定为 0 至 1");
+      }
+      requirePop(world, target).participation_rate = command.payload.rate;
+      break;
+    }
+    case "SetLaborBinding": {
+      const unit = requireEntry(world.units, target, "用工单位");
+      const request = command.payload;
+      requirePop(world, request.pop_id);
+      if (!SKILL_ORDER.includes(request.skill_tier) || !Number.isSafeInteger(request.priority) ||
+        command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "岗位技能、顺位或时间无效");
+      const binding = unit.labor_bindings.find(item => item.id === request.id);
+      if (binding) {
+        if (binding.pop_id !== request.pop_id || binding.skill_tier !== request.skill_tier) {
+          reject(command, "invalid_input", "重订劳动合同须另设编号以保留旧欠");
+        }
+        Object.assign(binding, request);
+      } else unit.labor_bindings.push({
+        ...request, approved_workers: 0, contracted_hours: 0, actual_hours_worked: 0, guaranteed_pay: 0,
+        wage_accrued: 0, wage_paid_stage1: 0,
+      });
+      break;
+    }
+    case "RecordCasualties":
+    case "Demobilize": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "兵员结转须在期界执行");
+      const force = requireEntry(world.military_forces, target, "兵员编制");
+      const source = requirePop(world, force.pop_id);
+      const tier = force.skill_tier;
+      applied = Math.min(requested, force.headcount);
+      if (applied <= 0) break;
+      force.headcount -= applied;
+      source.alloc_military[tier] -= applied;
+      if (command.op_type === "Demobilize") {
+        source.alloc_idle_domestic[tier] += applied;
+        break;
+      }
+      const killed = applied * (command.payload.killed / requested);
+      const disabled = applied - killed;
+      source.working_age_by_tier[tier] -= applied;
+      source.elderly_disabled += disabled;
+      journal.push({ type: "population", pop: source.id, delta: -killed, reference: command.cmd_id });
+      details.killed = killed;
+      details.disabled = disabled;
+      if (disabled > 0 && command.payload.pension_per_disabled > 0) {
+        const id = "PENSION/" + [force.owner_org_id, source.id].map(encodeURIComponent).join("/");
+        const claim = lookup(world.claims, id) ?? newClaim(id, force.owner_org_id, source.id, "pension");
+        claim.priority = 2;
+        claim.rate_or_amount += disabled * command.payload.pension_per_disabled;
+        world.claims[id] = claim;
+        details.pension_claim_id = id;
+      }
+      break;
+    }
+    case "CancelProject": {
+      const project = requireEntry(world.projects, target, "项目");
+      const fraction = command.payload.salvage_fraction;
+      if (project.status !== "IN_PROGRESS" || !(fraction >= 0 && fraction <= 1)) {
+        reject(command, "invalid_input", "项目状态或回收比例无效");
+      }
+      cancelProject(world, project, fraction, journal);
+      break;
+    }
+  }
+
+  if (command.quantity_policy === "strict" && requested - applied > QUANTITY_EPSILON) {
+    reject(command, "insufficient_quantity", `申请 ${requested}，可执行 ${applied}`);
+  }
+  const status = applied <= 0 ? "no_effect" : requested - applied > QUANTITY_EPSILON ? "partially_applied" : "applied";
+  const receipt: CommandReceipt = {
+    cmd_id: command.cmd_id, source_ruling_id: command.source_ruling_id,
+    effective_tick: world.tick, apply_phase: command.apply_phase, requested_qty: requested,
+    approved_qty: requested, applied_qty: applied, status, details,
+  };
+  world.op_log.push({
+    op_id: command.cmd_id, tick: world.tick, actor_id: command.authority_claim.actor_id,
+    mandate_id: command.authority_claim.mandate_id, op_type: command.op_type, summary: status,
+    payload: { ...details, requested_qty: requested, applied_qty: applied, source_ruling_id: command.source_ruling_id },
+  });
+  return receipt;
+}

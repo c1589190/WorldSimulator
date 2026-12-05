@@ -1,0 +1,8 @@
+{
+  "name": "@worldsim/map-importer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/index.js",
+  "dependencies": { "@worldsim/core": "0.1.0" }
+}

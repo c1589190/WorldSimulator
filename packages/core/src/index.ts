@@ -1,0 +1,10 @@
+export type * from "./spatial.js";
+export * from "./domain.js";
+export * from "./snapshot.js";
+export { newWorld, copyWorld } from "./state.js";
+export { CommandGate, CommandRejection, type CommandReceipt, type CommandContext, type WorldCommand, type ApplyPhase } from "./commands.js";
+export { ConservationError } from "./audit.js";
+export { simulateTurn, type TurnOptions, type TurnPreview } from "./turn.js";
+export { strategicCapacity, type CapacityReport } from "./capacity.js";
+export type { EconomyPolicies, ReservePolicy, ExpansionPolicy } from "./policies.js";
+export { passageAvailable, passageBlocker, type LogisticsResult, type PassageBlocker } from "./logistics.js";
