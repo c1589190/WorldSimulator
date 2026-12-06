@@ -78,28 +78,28 @@ export const currencyNames = {
 
 export const historicalGoods = ["coal", "iron", "steel", "grain", "crude"];
 export const goods = {
-  grain: { name: "小麦", unit: "千吨", base: 22, tier: "L1", labor: 300 },
+  grain: { name: "小麦", unit: "千吨", base: 22, tier: "L1", labor: 1150 },
   coal: { name: "煤炭", unit: "千吨", base: 4, tier: "L2", labor: 18 },
   iron: { name: "生铁", unit: "千吨", base: 16, tier: "industrial", inputs: { coal: 1.4 }, labor: 50 },
   steel: { name: "粗钢", unit: "千吨", base: 38, tier: "industrial", inputs: { coal: 0.8, iron: 0.55 }, labor: 110 },
   crude: { name: "原油", unit: "千吨", base: 8, tier: "industrial", labor: 14 },
-  fuel: { name: "成品油折算品", unit: "千吨", base: 17, tier: "L2", inputs: { crude: 1.12 }, labor: 22 },
-  manufactures: { name: "民用制成品篮子", unit: "千吨等效", base: 66, tier: "L2", inputs: { coal: 0.1, steel: 0.42 }, labor: 650 },
-  services: { name: "民用服务篮子", unit: "千人季度服务", base: 35, tier: "L2", inputs: {}, labor: 120 },
+  fuel: { name: "成品油折算品", unit: "千吨", base: 17, tier: "L2", inputs: { crude: 1.12 }, labor: 60 },
+  manufactures: { name: "民用制成品篮子", unit: "千吨等效", base: 66, tier: "L2", inputs: { steel: 0.42, coal: 2.2 }, labor: 650 },
+  services: { name: "民用服务篮子", unit: "千人季度服务", base: 35, tier: "L2", inputs: { coal: 0.65 }, labor: 420 },
 };
 
 export const strata = {
-  farmers: { name: "自营农业住户", residence: "rural", cash: 24, grain: 0.031, coal: 0.023, manufactures: 0.0023, fuel: 0.002 },
-  workers: { name: "工矿工资住户", residence: "urban", cash: 18, grain: 0.031, coal: 0.035, manufactures: 0.0032, fuel: 0.006 },
-  service: { name: "商贸与服务工资住户", residence: "urban", cash: 28, grain: 0.031, coal: 0.030, manufactures: 0.0045, fuel: 0.008 },
-  owners: { name: "经营与资产持有住户", residence: "mixed", cash: 160, grain: 0.033, coal: 0.050, manufactures: 0.0095, fuel: 0.017 },
+  farmers: { name: "自营农业住户", residence: "rural", cash: 75, grain: 0.025, coal: 0.085, manufactures: 0.065, fuel: 0.012, services: 0.300 },
+  workers: { name: "工矿工资住户", residence: "urban", cash: 65, grain: 0.025, coal: 0.115, manufactures: 0.090, fuel: 0.018, services: 0.380 },
+  service: { name: "商贸与服务工资住户", residence: "urban", cash: 85, grain: 0.025, coal: 0.110, manufactures: 0.110, fuel: 0.022, services: 0.440 },
+  owners: { name: "经营与资产持有住户", residence: "mixed", cash: 420, grain: 0.026, coal: 0.160, manufactures: 0.220, fuel: 0.045, services: 0.800 },
 };
 
 // Institutional political-economy regime calibration for WorldState.state_economy (1936-01-01).
 export const stateEconomyCalibration = {
   GB: {
-    corporate_profit_tax: 0.12,
-    wealth_tax_rate: 0.002,
+    corporate_profit_tax: 0.06,
+    wealth_tax_rate: 0.0005,
     policy_rate: 0.004,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
@@ -113,8 +113,8 @@ export const stateEconomyCalibration = {
     rearmament_procurement: false,
   },
   US: {
-    corporate_profit_tax: 0.15,
-    wealth_tax_rate: 0.004,
+    corporate_profit_tax: 0.07,
+    wealth_tax_rate: 0.0008,
     policy_rate: 0.003,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
@@ -128,8 +128,8 @@ export const stateEconomyCalibration = {
     rearmament_procurement: false,
   },
   FR: {
-    corporate_profit_tax: 0.14,
-    wealth_tax_rate: 0.005,
+    corporate_profit_tax: 0.07,
+    wealth_tax_rate: 0.001,
     policy_rate: 0.006,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
@@ -143,8 +143,8 @@ export const stateEconomyCalibration = {
     rearmament_procurement: false,
   },
   DE: {
-    corporate_profit_tax: 0.16,
-    wealth_tax_rate: 0.003,
+    corporate_profit_tax: 0.08,
+    wealth_tax_rate: 0.0006,
     policy_rate: 0.005,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
@@ -158,8 +158,8 @@ export const stateEconomyCalibration = {
     rearmament_procurement: true,
   },
   BE: {
-    corporate_profit_tax: 0.12,
-    wealth_tax_rate: 0.002,
+    corporate_profit_tax: 0.06,
+    wealth_tax_rate: 0.0005,
     policy_rate: 0.004,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
@@ -173,8 +173,8 @@ export const stateEconomyCalibration = {
     rearmament_procurement: false,
   },
   NL: {
-    corporate_profit_tax: 0.11,
-    wealth_tax_rate: 0.002,
+    corporate_profit_tax: 0.06,
+    wealth_tax_rate: 0.0005,
     policy_rate: 0.005,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
@@ -188,15 +188,15 @@ export const stateEconomyCalibration = {
     rearmament_procurement: false,
   },
   LU: {
-    corporate_profit_tax: 0.10,
-    wealth_tax_rate: 0.001,
+    corporate_profit_tax: 0.05,
+    wealth_tax_rate: 0.0003,
     policy_rate: 0.004,
     min_reserve_ratio: 0.10,
     discount_window_enabled: true,
     lolr_collateral_haircut: 0.15,
     deposit_insurance: false,
     monetization_share: 0,
-    fx_regime: "floating",
+    fx_regime: "fixed",
     collective_bargaining_weight: 0.20,
     ban_portfolio_exchange: false,
     social_transfer: false,

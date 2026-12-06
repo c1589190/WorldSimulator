@@ -572,9 +572,13 @@ export class SeasonLogistics {
       }
     }
     if (qty <= QUANTITY_EPSILON) return undefined;
+    const scoreTarget = connected && bid.request.desired_qty > QUANTITY_EPSILON
+      ? Math.min(effectiveTarget, bid.request.budget / bid.request.desired_qty)
+      : effectiveTarget;
+    const scoreMargin = scoreTarget - price;
     const rank = local ? 0 : Math.max(...authorizedPriority.map(pass => pass.params.transport_priority ?? 0));
-    const reportingMargin = world.monetary ? exchange(world, margin, targetCurr, world.monetary.reference_currency) : margin;
-    return { offer, bid, route, quantity: qty, originPrice, score: (reportingMargin ?? margin) / good.unit_transport_load,
+    const reportingMargin = world.monetary ? exchange(world, scoreMargin, targetCurr, world.monetary.reference_currency) : scoreMargin;
+    return { offer, bid, route, quantity: qty, originPrice, score: (reportingMargin ?? scoreMargin) / good.unit_transport_load,
       ...(reportingMargin === undefined ? { score_currency: targetCurr } : {}), ...(payment ? { payment } : {}),
       rank: foodPriority ? Math.min(-1, rank) : rank, corridor };
   }

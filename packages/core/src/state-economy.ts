@@ -1268,8 +1268,11 @@ export function finalizeFiscalSnapshots(
     const totalPop = pops.reduce((s, p) => s + population(p), 0);
     t.avg_l1_satisfaction = totalPop > 0 ? pops.reduce((s, p) => s + population(p) * p.l1_satisfaction, 0) / totalPop : 1;
     const active = pops.reduce((s, p) => s + sumAmounts(p.alloc_active_labor), 0);
-    const idle = pops.reduce((s, p) => s + sumAmounts(p.alloc_idle_domestic), 0);
-    t.unemployment_rate = active + idle > 0 ? idle / (active + idle) : 0;
+    const laborForce = pops.reduce(
+      (s, p) => s + (sumAmounts(p.alloc_active_labor) + sumAmounts(p.alloc_idle_domestic)) * p.participation_rate,
+      0,
+    );
+    t.unemployment_rate = laborForce > QUANTITY_EPSILON ? Math.max(0, 1 - active / laborForce) : 0;
 
     const zones = orderedValues(world.market_zones).filter(z => z.country_id === countryId);
     let ratioSum = 0;

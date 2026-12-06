@@ -42,7 +42,7 @@ function households(world, country, zone, count, serviceCount) {
       savings_propensity: key === "owners" ? 0.27 : 0.12, l1_satisfaction: 1,
       labor_efficiency_mod: 1, unrest: 0, derived_class: "unclassified", derived_stratum: "unclassified",
       cash_endurance_ticks: 0, income_history: [], l1_per_capita: { grain: profile.grain / 1000 },
-      l2_per_capita: { coal: profile.coal / 1000, manufactures: profile.manufactures / 1000, fuel: profile.fuel / 1000 },
+      l2_per_capita: { coal: profile.coal / 1000, manufactures: profile.manufactures / 1000, fuel: profile.fuel / 1000, services: profile.services / 1000 },
       l3_per_capita: {},
     };
     world.actors[pop.id] = pops[key] = pop;
@@ -78,7 +78,7 @@ function plant(world, { country, zone, good, capacity, operator, owner, labor, w
     public_sponsor_org_id: null, last_scale: 0, last_installed_scale: 0, last_outputs: {}, last_bottleneck: "",
     last_shortfall_scale: 0, last_wc_borrowed: 0,
   };
-  if (output && world.commodities[output].kind === "flow") operator.inventory[output] = (operator.inventory[output] ?? 0) + capacity * 0.24;
+  if (output && output !== "services" && world.commodities[output].kind === "flow") operator.inventory[output] = (operator.inventory[output] ?? 0) + capacity * 0.24;
   for (const [input, qty] of Object.entries(world.recipes[id].flow_inputs)) {
     operator.inventory[input] = (operator.inventory[input] ?? 0) + capacity * qty * 0.9;
   }
@@ -87,9 +87,10 @@ function plant(world, { country, zone, good, capacity, operator, owner, labor, w
   }
   if (operator.id !== owner.id) {
     const claim = id + "/rent";
+    const rentFactor = good === "manufactures" || good === "fuel" ? 0.08 : 0.14;
     world.claims[claim] = {
       ...newClaim(claim, operator.id, owner.id, "fixed"), unit_id: id,
-      rate_or_amount: cashIn(country, capacity * (goods[good].base * 0.018)),
+      rate_or_amount: cashIn(country, capacity * (goods[good].base * rentFactor)),
     };
   }
 }
@@ -98,13 +99,14 @@ export function openEconomy(world, country, zones, capital) {
   const capitalZone = zones[0];
   const total = country.population.value;
   const military = country.defense.personnel.value;
-  const treasury = organization(world, country, capitalZone, "treasury", country.name + "中央国库", total * 0.008, "state");
+  const treasury = organization(world, country, capitalZone, "treasury", country.name + "中央国库", total * 0.035, "state");
   const issuer = organization(world, country, capitalZone, "issuer", country.name + "中央银行发行部", 0, "issuer");
-  const service = organization(world, country, capitalZone, "military", country.name + "军务总账", Math.max(military * 0.45, total * 0.0002), "state");
-  const reserve = organization(world, country, capitalZone, "fx", country.name + "外汇清算账户", total * 0.004, "fx_reserve");
+  const service = organization(world, country, capitalZone, "military", country.name + "军务总账", Math.max(military * 0.45, total * 0.002), "state");
+  const histValue = historicalGoods.reduce((s, g) => s + ((country.production[g]?.value ?? 0) / 4) * goods[g].base, 0);
+  const reserve = organization(world, country, capitalZone, "fx", country.name + "外汇清算账户", Math.max(total * 0.06, histValue * 1.5), "fx_reserve");
   const bank = {
-    ...account(country, capitalZone, "bank", country.name + "本币信贷池", total * 0.015),
-    actor_type: "credit_pool", deposits_in: {}, loans_out: {}, capital_equity: cashIn(country, total * 0.015),
+    ...account(country, capitalZone, "bank", country.name + "本币信贷池", total * 0.06),
+    actor_type: "credit_pool", deposits_in: {}, loans_out: {}, capital_equity: cashIn(country, total * 0.06),
     reserve_ratio: 0.15, min_capital_ratio: 0.08, base_interest_rate: 0.018, deposit_interest_rate: 0.003, next_loan_seq: 1,
   };
   world.actors[bank.id] = bank;
@@ -124,8 +126,8 @@ export function openEconomy(world, country, zones, capital) {
       exchange_rate: rate, price_history: [], price_caps: {}, ration_tiers: {},
       prices: Object.fromEntries(Object.entries(goods).map(([good, row]) => [good, row.base / rate])),
     };
-    const local = organization(world, country, zone, "local", zone.name + "地方公库", count * 0.0017, "state");
-    const carrier = organization(world, country, zone, "carrier", zone.name + "承运部门", count * 0.001, "enterprise");
+    const local = organization(world, country, zone, "local", zone.name + "地方公库", count * 0.006, "state");
+    const carrier = organization(world, country, zone, "carrier", zone.name + "承运部门", count * 0.004, "enterprise");
     const pops = households(world, country, zone, count, index === 0 ? military : 0);
     if (index === 0) capitalWorkersId = pops.workers.id;
     for (const pop of Object.values(pops)) pop.preferred_credit_pool_id = bank.id;
@@ -133,7 +135,7 @@ export function openEconomy(world, country, zones, capital) {
       const historicalIndex = historicalGoods.indexOf(good);
       const capacity = historicalIndex >= 0
         ? (country.production[good]?.value ?? 0) / 4 * zone.output[historicalIndex]
-        : count * ({ services: 0.0003, fuel: 0.000020, manufactures: 0.0000033 }[good]);
+        : count * ({ services: (1 - zone.farm * 0.5) * 0.00048, fuel: 0.000035, manufactures: 0.00009 }[good]);
       if (capacity <= 0) continue;
       const farm = good === "grain";
       const services = good === "services";
@@ -146,11 +148,12 @@ export function openEconomy(world, country, zones, capital) {
         Object.assign(firm, {
           tax_rate: 0.12, tax_recipient_id: treasury.id,
           tax_cash_buffer: firm.cash * 0.8, preferred_credit_pool_id: bank.id,
+          ...(services ? { stock_spoilage_rates: { services: 1 } } : {}),
         });
       }
       plant(world, {
         country, zone, good, capacity, operator: firm, owner: farm ? firm : stateOwned ? treasury : pops.owners,
-        labor: farm ? pops.farmers : services ? pops.service : pops.workers, wage: farm ? 0 : services ? 0.32 : 0.26,
+        labor: farm ? pops.farmers : services ? pops.service : pops.workers, wage: farm ? 0 : services ? 0.036 : 0.024,
         treasuryId: treasury.id,
       });
     }
@@ -164,7 +167,7 @@ export function openEconomy(world, country, zones, capital) {
       };
       plant(world, {
         country, zone, good: "public-maintenance", capacity: military / 1500, operator: service, owner: service,
-        labor: pops.service, wage: 0.29, output: null, inputs: { grain: 0.09, coal: 0.21, steel: 0.11, fuel: 0.08 },
+        labor: pops.service, wage: 0.030, output: null, inputs: { grain: 0.09, coal: 0.21, steel: 0.11, fuel: 0.08 },
         treasuryId: treasury.id,
       });
     }
@@ -174,27 +177,36 @@ export function openEconomy(world, country, zones, capital) {
   const cfg = stateEconomyCalibration[country.id];
   if (cfg) {
     const treasuryOpening = treasury.cash;
+    const steelPrice = goods.steel.base / country.usd_per_currency.value;
     const budgetLines = [
       {
-        kind: "public_service", priority: 1, monthly_cap: treasuryOpening * 0.04,
-        recipient_unit_ids: [capitalZone.id + "/services"],
+        kind: "public_service", priority: 1, monthly_cap: treasuryOpening * 0.06,
+        recipient_unit_ids: zones.map(z => z.id + "/services"),
       },
       {
         kind: "military_upkeep", priority: 2, monthly_cap: treasuryOpening * 0.05,
-        pay_per_personnel: cashIn(country, 0.02),
+        pay_per_personnel: cashIn(country, 0.025),
+      },
+      {
+        kind: "public_works", priority: 3, monthly_cap: treasuryOpening * 0.035,
+        contractor_id: capitalZone.id + "/manufactures-operator",
+        wage_transfer_pop_id: capitalWorkersId,
+        wage_share: 0.65,
+        good_id: "steel",
+        qty: Math.max(5, Math.round((country.production.steel?.value ?? 0) / 80)),
+        max_price: steelPrice * 1.4,
       },
     ];
     if (cfg.social_transfer) {
       budgetLines.push({
-        kind: "social_transfer", priority: 3, monthly_cap: treasuryOpening * 0.04,
-        max_l1_satisfaction: 0.92, per_capita_amount: cashIn(country, 0.002),
+        kind: "social_transfer", priority: 4, monthly_cap: treasuryOpening * 0.04,
+        max_l1_satisfaction: 0.92, per_capita_amount: cashIn(country, 0.003),
       });
     }
     if (cfg.rearmament_procurement) {
-      const steelPrice = goods.steel.base / country.usd_per_currency.value;
       const qty = Math.max(1, Math.round((country.production.steel?.value ?? 0) / 120));
       budgetLines.push({
-        kind: "procurement", priority: 3, monthly_cap: treasuryOpening * 0.08,
+        kind: "procurement", priority: 4, monthly_cap: treasuryOpening * 0.06,
         good_id: "steel", qty, max_price: steelPrice * 1.5, delivery_months: 1, to_reserve: true,
       });
     }

@@ -129,7 +129,7 @@ export function defaultOpening() {
     const service = id === "services";
     world.commodities[id] = {
       id, name: row.name, base_price: row.base, tier: row.tier,
-      kind: service ? "service" : "flow", trade_access: service ? "non_market" : "public", unit_transport_load: 1,
+      kind: "flow", trade_access: "public", unit_transport_load: service ? 1e15 : 1,
     };
   }
 
