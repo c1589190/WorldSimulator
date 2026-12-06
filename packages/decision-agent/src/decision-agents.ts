@@ -343,3 +343,6 @@ export async function runDecisionAgents(options: DecisionAgentOptions, seats: re
     return results;
   } finally { memory.close(); }
 }
+
+export * from "./workspace.js";
+export * from "./search/index.js";
