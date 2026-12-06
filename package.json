@@ -11,6 +11,7 @@
     "scenario:default": "tsc -b && node scenarios/default/serve.mjs",
     "scenario:default:generate": "tsc -b && node scenarios/default/generate.mjs --write",
     "scenario:default:verify": "tsc -b && node scenarios/default/verify.mjs",
+    "scenario:default:baseline": "tsc -b && node scenarios/default/baseline-12m.mjs",
     "scenario:three-nations": "tsc -b && node scenarios/three-nations/run.mjs",
     "scenario:three-nations:table": "tsc -b && node scenarios/three-nations/prepare-table.mjs",
     "scenario:three-nations:review": "tsc -b && node scenarios/three-nations/review.mjs",

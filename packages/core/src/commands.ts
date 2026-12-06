@@ -2,16 +2,19 @@ import { newClaim } from "./claims.js";
 import { isEffective } from "./authority.js";
 import { applyProvinceMarkets, changeController } from "./control.js";
 import { SKILL_ORDER, type Id, type SkillTier } from "./domain.js";
-import { spendableMoney, transferMoney } from "./finance.js";
+import { spendableMoney, spendableMoneyInCurrency, transferMoney } from "./finance.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
 import type { SeasonLogistics } from "./logistics.js";
 import { applyRecruitment, planRecruitment, requirePop } from "./manpower.js";
+import { marketUnitCurrency, resolveMarketDecree, type MarketDecree } from "./market-decree.js";
 import { sameCurrency } from "./monetary.js";
+import type { FxPressure } from "./portfolio-exchange.js";
 import { cancelProject } from "./projects.js";
+import { executeCurrencyExchange } from "./settlement.js";
 import { canonicalizeJson, type JsonObject, type WorldState } from "./snapshot.js";
 import type { MapTopology } from "./spatial.js";
-import { addAmount, amount, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
+import { addAmount, amount, economicTick, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
 import { beginExpansion, convertReclaimedFund, splitPop, type ExpansionRequest, type ReclaimedFundRequest } from "./transitions.js";
 
 export type ApplyPhase = "pre_stage1" | "stage4_logistics" | "post_stage6";
@@ -43,6 +46,8 @@ type Payloads = {
   SetTariff: { readonly unit_tariff: number };
   SetPolicyRate: { readonly policy_rate: number; readonly min_reserve_ratio?: number };
   InjectBankCapital: { readonly qty: number };
+  SetMarketDecree: Partial<MarketDecree>;
+  ExchangeCurrency: { readonly from_currency: Id; readonly to_currency: Id; readonly qty: number };
 };
 
 export type CommandKind = keyof Payloads;
@@ -107,6 +112,7 @@ const actions = {
   ConvertReclaimedFund: "convert_reclaimed_fund", SplitPop: "split_pop", SetParticipation: "set_participation",
   SetLaborBinding: "set_labor_binding", RecordCasualties: "record_casualties", Demobilize: "demobilize", RecordPoliticalFriction: "record_political_friction",
   SetTariff: "set_tariff", SetPolicyRate: "set_policy_rate", InjectBankCapital: "inject_bank_capital",
+  SetMarketDecree: "set_market_decree", ExchangeCurrency: "exchange_currency",
 } satisfies Record<CommandKind, string>;
 
 export class CommandRejection extends Error {
@@ -157,11 +163,26 @@ const requiredFields = {
   SetTariff: { unit_tariff: "number" },
   SetPolicyRate: { policy_rate: "number" },
   InjectBankCapital: { qty: "number" },
+  SetMarketDecree: {},
+  ExchangeCurrency: { from_currency: "string", to_currency: "string", qty: "number" },
 } as const satisfies Record<CommandKind, Readonly<Record<string, string>>>;
+
+const marketDecreeKeys = new Set([
+  "unit_of_account", "tax_currencies", "settlement_policy", "fiscal_account_id", "tax_code",
+  "minimum_wage", "wage_priority", "collective_bargaining_weight", "price_caps", "ration_tiers",
+  "ltv_limit", "min_reserve_ratio", "deposit_insurance", "ban_inventory_investment",
+  "ban_portfolio_exchange", "open_offer_shares", "public_pricing_owners", "governance_status",
+]);
 
 function validatePayload(command: WorldCommand): void {
   const data = command.payload;
   if (!data || typeof data !== "object" || Array.isArray(data)) reject(command, "invalid_input", "命令参数无效");
+  if (command.op_type === "SetMarketDecree") {
+    for (const key of Object.keys(data)) {
+      if (!marketDecreeKeys.has(key)) reject(command, "invalid_input", `未知市场法令参数 ${key}`);
+    }
+    return;
+  }
   const required: Readonly<Record<Id, string>> = requiredFields[command.op_type];
   const optional: Readonly<Record<Id, string>> = command.op_type === "TransferInventory"
     ? { from_reserve: "boolean", to_reserve: "boolean" }
@@ -244,16 +265,16 @@ export class CommandGate {
 
 export function executeCommand(
   world: WorldState, command: WorldCommand, context: CommandContext, journal: Journal,
-  substrate?: MapTopology, logistics?: SeasonLogistics,
+  substrate?: MapTopology, logistics?: SeasonLogistics, fxPressures?: FxPressure[],
 ): CommandReceipt {
   CommandGate.validate(world, command, context);
   const target = command.authority_claim.target_id;
   const payload = command.payload;
-  const requested = "qty" in payload ? payload.qty :
+  const requested = "qty" in payload && typeof payload.qty === "number" ? payload.qty :
     command.op_type === "RecordCasualties" ? command.payload.killed + command.payload.disabled : 1;
   finiteQuantity(requested, "命令申请量");
   let applied = requested;
-  const details: JsonObject = { ...payload, target_id: target };
+  const details: JsonObject = { ...(payload as unknown as JsonObject), target_id: target };
   switch (command.op_type) {
     case "AdjustClimate": {
       const { climate_factor } = command.payload;
@@ -536,6 +557,94 @@ export function executeCommand(
       applied = transferMoney(world, actor, pool, due, "transfer", journal, command.cmd_id);
       details.pool = pool.id;
       details.injected = applied;
+      break;
+    }
+    case "SetMarketDecree": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "市场法令须在期界调整");
+      const actor = requireEntry(world.actors, command.authority_claim.actor_id, "法令执行主体");
+      const zone = requireEntry(world.market_zones, target, "市场区");
+      if (zone.country_id !== actor.country_id) reject(command, "unauthorized", "只能调整本方实控市场区的法令");
+      const patch = command.payload;
+      const base = resolveMarketDecree(world, target);
+      const oldUnitCurr = marketUnitCurrency(zone);
+      const next: MarketDecree = {
+        ...base,
+        ...patch,
+        tax_code: patch.tax_code ? { ...base.tax_code, ...patch.tax_code } : base.tax_code,
+        price_caps: patch.price_caps ? { ...patch.price_caps } : base.price_caps,
+        ration_tiers: patch.ration_tiers ? structuredClone(patch.ration_tiers) : base.ration_tiers,
+        open_offer_shares: patch.open_offer_shares ? { ...patch.open_offer_shares } : base.open_offer_shares,
+        public_pricing_owners: patch.public_pricing_owners ? [...patch.public_pricing_owners] : base.public_pricing_owners,
+        tax_currencies: patch.tax_currencies ? [...patch.tax_currencies] : base.tax_currencies,
+      };
+      if (!next.tax_currencies.length) reject(command, "invalid_input", "市场法令须至少指定一种纳税币种");
+      if (world.monetary) {
+        const known = world.monetary.currencies;
+        if (!lookup(known, next.unit_of_account) || next.tax_currencies.some(code => !lookup(known, code))) {
+          reject(command, "invalid_input", "市场法币或纳税币种未登记");
+        }
+        if (next.settlement_policy.mode === "multi_currency" && next.settlement_policy.allowed_currencies !== "any" &&
+          next.settlement_policy.allowed_currencies.some(code => !lookup(known, code))) {
+          reject(command, "invalid_input", "允许结算币种未登记");
+        }
+      }
+      if (next.fiscal_account_id !== null && !lookup(world.actors, next.fiscal_account_id)) {
+        reject(command, "invalid_input", "市场财政收款账户不存在");
+      }
+      const checkFraction = (v: number | undefined, label: string) => {
+        if (v !== undefined && (!Number.isFinite(v) || v < 0 || v > 1)) reject(command, "invalid_input", `${label}须在 0 至 1 之间`);
+      };
+      checkFraction(next.tax_code.corporate_profit_tax, "企业利润税率");
+      checkFraction(next.tax_code.wealth_tax_rate, "财产税率");
+      checkFraction(next.tax_code.inventory_tax_rate, "库存税率");
+      for (const r of Object.values(next.tax_code.sales_tax_by_good ?? {})) checkFraction(r, "商品流转税率");
+      for (const r of Object.values(next.tax_code.sales_tax_by_tier ?? {})) checkFraction(r, "层级流转税率");
+      checkFraction(next.collective_bargaining_weight, "集体协商权重");
+      checkFraction(next.ltv_limit, "LTV上限");
+      checkFraction(next.min_reserve_ratio, "法定准备金率");
+      if (next.min_reserve_ratio >= 1) reject(command, "invalid_input", "法定准备金率须小于 1");
+      if (!Number.isFinite(next.minimum_wage) || next.minimum_wage < 0) reject(command, "invalid_input", "最低工资无效");
+      for (const cap of Object.values(next.price_caps)) {
+        if (!Number.isFinite(cap) || cap <= 0) reject(command, "invalid_input", "限价须为正数");
+      }
+      if (next.unit_of_account !== oldUnitCurr && zone.price_currency === undefined && Object.keys(zone.prices).length > 0) {
+        zone.price_currency = oldUnitCurr;
+      }
+      zone.decree = next;
+      zone.currency = next.unit_of_account;
+      details.market_zone_id = zone.id;
+      details.before_currency = oldUnitCurr;
+      details.after_currency = next.unit_of_account;
+      break;
+    }
+    case "ExchangeCurrency": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "显式换汇须在期界执行");
+      const actor = requireEntry(world.actors, target, "换汇账户");
+      const { from_currency, to_currency, qty } = command.payload;
+      const result = executeCurrencyExchange(world, actor, from_currency, to_currency, qty, journal, command.cmd_id);
+      applied = result.bought;
+      details.from_currency = from_currency;
+      details.to_currency = to_currency;
+      details.sold = result.sold;
+      details.bought = result.bought;
+      details.month = economicTick(world);
+      if (result.reason) details.unfilled_reason = result.reason;
+      if (fxPressures && result.bought > QUANTITY_EPSILON) {
+        fxPressures.push({
+          code: to_currency,
+          ...(result.reserveId ? { reserve_id: result.reserveId } : {}),
+          demand: result.bought,
+          supply: result.reserveId
+            ? spendableMoneyInCurrency(world.actors[result.reserveId]!, to_currency, world) + result.bought
+            : 0,
+        });
+        fxPressures.push({
+          code: from_currency,
+          demand: 0,
+          supply: result.sold,
+          source_sale: true,
+        });
+      }
       break;
     }
   }

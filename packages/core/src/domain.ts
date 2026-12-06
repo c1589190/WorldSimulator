@@ -1,3 +1,5 @@
+import type { MarketDecree } from "./market-decree.js";
+
 export type Id = string;
 export type Amounts = Record<Id, number>;
 export type SkillTier = "T0" | "T1" | "T2" | "T3";
@@ -31,6 +33,8 @@ export interface MarketZone {
   ration_tiers: Record<Id, Amounts>;
   price_history: Amounts[];
   funded_shortfall?: Amounts;
+  decree?: MarketDecree;
+  price_currency?: Id;
 }
 
 export interface TransitBatch {
@@ -124,6 +128,7 @@ export interface Recipe {
 
 interface ActorAccount {
   currency?: Id;
+  cash_by_currency?: Amounts;
   foreign_wallets?: Record<Id, Id>;
   invoice_wallets?: Id[];
   trading_inventory?: Amounts;
@@ -381,6 +386,7 @@ export interface Claim {
   payer_id: Id;
   payee_id: Id;
   rule_type: string;
+  currency?: Id;
   delivery_good_id?: Id;
   asset: Id;
   rate_or_amount: number;

@@ -1,8 +1,8 @@
-import { openingPrice, priceFloor } from "./monetary.js";
+import { currencyAuthority, openingPrice, priceFloor } from "./monetary.js";
 import { effectiveMandates } from "./authority.js";
 import { CommandGate, executeCommand, type ApplyPhase, type WorldCommand } from "./commands.js";
 import type { Amounts, Id, Mandate, Pop } from "./domain.js";
-import { lendingCapacity, originateLoan, spendableMoney, transferMoney } from "./finance.js";
+import { addCashInCurrency, cashInCurrency, lendingCapacity, originateLoan, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { LocalMarketPolicy } from "./local-pricing.js";
 import type { LaborMarketPolicy } from "./production.js";
@@ -73,9 +73,11 @@ export function settleTreasuryMoney(world: WorldState, rules: EconomyPolicies, j
     const authority = requireEntry(world.mandates, rule.mandate_id, "货币发行授权");
     const issuer = requireEntry(world.actors, authority.agent_id, "发行主体");
     const treasury = requireEntry(world.actors, rule.treasury_id, "国库账户");
+    const auth = currencyAuthority(world, issuer.currency);
+    const sameIssuerCountry = issuer.country_id === treasury.country_id || auth?.issuer_country_id === treasury.country_id;
     if (!world.monetary || !issuer.currency || issuer.actor_type !== "organization" || issuer.org_kind !== "issuer" ||
       treasury.actor_type !== "organization" || treasury.org_kind !== "state" ||
-      issuer.country_id !== treasury.country_id || issuer.currency !== treasury.currency ||
+      !sameIssuerCountry ||
       !effectiveMandates(world, rule.operation === "issue" ? "currency_issue" : "currency_redeem", treasury.id)
         .some(grant => grant.id === authority.id)) throw new Error("发行、回笼授权或原币归属无效");
     const grid = 10 ** requireEntry(world.monetary.currencies, issuer.currency, "发行币种").decimals;
@@ -91,18 +93,18 @@ export function settleTreasuryMoney(world: WorldState, rules: EconomyPolicies, j
     const bonds = issuer.public_bonds ??= {};
     const liabilities = treasury.public_debt ??= {};
     const issuing = rule.operation === "issue";
-    if (!issuing && (rule.amount > amount(bonds, treasury.id) || rule.amount > treasury.cash ||
+    if (!issuing && (rule.amount > amount(bonds, treasury.id) || rule.amount > cashInCurrency(treasury, issuer.currency) ||
       rule.amount > (issuer.issued_currency_liability ?? 0))) {
       throw new Error("回笼缺少对应本金或国库基础货币");
     }
     const delta = rule.amount * (issuing ? 1 : -1);
-    treasury.cash += delta;
+    addCashInCurrency(treasury, issuer.currency, delta);
     issuer.issued_currency_liability = (issuer.issued_currency_liability ?? 0) + delta;
     addAmount(bonds, treasury.id, delta);
     addAmount(liabilities, issuer.id, delta);
     const reference = `CURRENCY/${world.tick}/${world.op_log.length}`;
     journal.push({ type: "money", category: "transfer", payer: issuing ? null : treasury.id,
-      payee: issuing ? treasury.id : null, qty: rule.amount, minor_units: minorUnits, reference, currency: treasury.currency!,
+      payee: issuing ? treasury.id : null, qty: rule.amount, minor_units: minorUnits, reference, currency: issuer.currency,
       payer_liquid_delta: issuing ? 0 : delta, payee_liquid_delta: issuing ? delta : 0, base_delta: delta });
     world.op_log.push({ op_id: reference, tick: world.tick, actor_id: issuer.id, mandate_id: authority.id,
       op_type: issuing ? "PublicCurrencyIssue" : "PublicCurrencyRedemption", summary: "基础货币与国债镜像变动",
@@ -129,7 +131,7 @@ function validatedFraction(value: number, label: string) {
 export function settleOperatingTaxes(world: WorldState, journal: Journal): void {
   for (const actor of orderedValues(world.actors)) {
     if (actor.actor_type !== "organization" || actor.tax_rate <= 0 || !actor.tax_recipient_id) continue;
-    if (world.economy_month !== undefined && world.state_economy?.[actor.country_id]) continue;
+    if (world.economy_month !== undefined && (world.state_economy?.[actor.country_id] || world.market_zones[actor.market_zone_id]?.decree)) continue;
     const recipient = requireEntry(world.actors, actor.tax_recipient_id, "财税接收方");
     const base = Math.min(Math.max(0, spendableMoney(actor, world) - (actor.tax_cash_buffer ?? 0)),
       Math.max(0, actor.tick_operating_income * 0.5));

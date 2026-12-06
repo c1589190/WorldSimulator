@@ -22,9 +22,11 @@ import { changeProjects, placeServices } from "./projects.js";
 import { consumeAndSave, demographicRollover, deriveClasses, graduateCohorts, trainCohorts } from "./reproduction.js";
 import { runMarketRounds } from "./rounds.js";
 import { canonicalStateHash, hashCanonicalJson, type CanonicalWorldSnapshot, type JsonObject } from "./snapshot.js";
+import { resolveMarketDecree } from "./market-decree.js";
 import {
   collectDirectStateTaxes, executeStandingBudgets, finalizeFiscalSnapshots, fundTreasuryDeficits, initFiscalTrackers,
-  resolveDynamicPolicies, serviceLolrAdvances, serviceSovereignBonds, settleMarketFiscalEffects, updateBankInterestRates,
+  initMarketTrackers, resolveDynamicPolicies, serviceLolrAdvances, serviceSovereignBonds, settleMarketFiscalEffects,
+  updateBankInterestRates,
 } from "./state-economy.js";
 import type { MapTopology } from "./spatial.js";
 import { addAmount, amount, copyWorld, orderedKeys, orderedValues } from "./state.js";
@@ -144,10 +146,11 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     commandIds.add(command.cmd_id);
   }
 
+  const commandFxPressures: FxPressure[] = [];
   function execute(phase: ApplyPhase, logistics?: SeasonLogistics) {
     for (const command of commands) {
       if (command.apply_phase !== phase) continue;
-      const receipt = executeCommand(world, command, options.authority ?? { seats: {} }, journal, options.substrate, logistics);
+      const receipt = executeCommand(world, command, options.authority ?? { seats: {} }, journal, options.substrate, logistics, commandFxPressures);
       receipts.push(world.economy_month === undefined ? receipt : { ...receipt, economy_month: world.economy_month });
     }
   }
@@ -187,6 +190,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     }
   }
   const fiscalTrackers = dynamic ? initFiscalTrackers(world) : new Map();
+  const marketTrackers = dynamic ? initMarketTrackers(world) : new Map();
   if (dynamic) {
     updateBankInterestRates(world);
     processBankRuns(world, effectivePolicies ?? {}, journal, fiscalTrackers, false);
@@ -233,7 +237,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     portfolio.length || fx ? projected => { fxPressure = exchangePortfolioBalances(world, portfolio, projected, journal); } : undefined,
     allocation ?? (positions?.length ? commodityPositions(world, positions, journal) : undefined), effectivePolicies?.procurement,
     effectivePolicies?.open_offer, budgetBids);
-  if (dynamic) settleMarketFiscalEffects(world, logistics, fiscalTrackers, journal);
+  if (dynamic) settleMarketFiscalEffects(world, logistics, fiscalTrackers, journal, marketTrackers);
   for (const actor of orderedValues(world.actors)) {
     if (actor.actor_type !== "organization" || !actor.stock_spoilage_rates) continue;
     for (const good of orderedKeys(actor.stock_spoilage_rates)) {
@@ -249,9 +253,11 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   const capital = effectivePolicies?.capital;
   const moneyClaims = orderedValues(world.claims).filter(claim => claim.asset === "money");
   const wageZones = new Set(effectivePolicies?.labor_market?.wage_priority_zones ?? []);
-  const protectedWages = new Set(moneyClaims.filter(claim =>
-    (claim.rule_type === "wage_post_sale" || claim.rule_type === "wage_prepaid") &&
-    wageZones.has(world.actors[claim.payer_id]!.market_zone_id)));
+  const protectedWages = new Set(moneyClaims.filter(claim => {
+    const payerZone = world.actors[claim.payer_id]!.market_zone_id;
+    return (claim.rule_type === "wage_post_sale" || claim.rule_type === "wage_prepaid") &&
+      (wageZones.has(payerZone) || resolveMarketDecree(world, payerZone).wage_priority);
+  }));
   if (protectedWages.size) settleClaims(world, [...protectedWages], journal);
   const maintenance = capital && payPlantMaintenance(world, capital, journal);
   if (dynamic) {
@@ -266,7 +272,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   settleClaims(world, moneyClaims.filter(claim => !protectedWages.has(claim)), journal);
   settleOperatingTaxes(world, journal);
   if (dynamic) {
-    collectDirectStateTaxes(world, production.units, logistics, fiscalTrackers, journal);
+    collectDirectStateTaxes(world, production.units, logistics, fiscalTrackers, journal, marketTrackers);
     distributeBatchIncome(world, journal);
     drawHouseholdStock(world, journal);
   }
@@ -287,7 +293,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   deriveClasses(world);
   carryInventoryAccounts(world);
   for (const zone of orderedValues(world.market_zones)) zone.price_history.push({ ...zone.prices });
-  if (dynamic) finalizeFiscalSnapshots(world, fiscalTrackers, journal);
+  if (dynamic) finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers);
 
   const conservation = verifyTurn(world, baseline, journal);
   for (const [id, ratio] of priorReserveRatios) {
@@ -300,7 +306,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     if (!options.next_date || !/^\d{4}-\d{2}-\d{2}$/u.test(options.next_date)) throw new Error("浮动报价缺少下期生效日");
     if (dynamic && world.monetary) (world.monetary.rate_history ??= []).push(Object.fromEntries(
       Object.entries(world.monetary.rates).map(([currency, quote]) => [currency, quote.rate])));
-    updateFxQuotes(world, fx, [...fxPressure, ...(allocation?.fx ?? []), ...(dynamic ? clearedCurrencySales(logistics.result) : [])], options.next_date);
+    updateFxQuotes(world, fx, [...commandFxPressures, ...fxPressure, ...(allocation?.fx ?? []), ...(dynamic ? clearedCurrencySales(logistics.result) : [])], options.next_date);
   }
   const snapshot: CanonicalWorldSnapshot = world;
   const state_hash = await canonicalStateHash(snapshot);

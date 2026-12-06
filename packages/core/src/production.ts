@@ -3,11 +3,12 @@ import {
   SKILL_ORDER, type Actor, type Amounts, type FundAsset, type Id, type LaborBinding, type Pop, type ProductionUnit,
   type Recipe, type SkillCounts,
 } from "./domain.js";
-import { originateLoan, requirePool, spendableMoney, transferMoney } from "./finance.js";
+import { marketSpendableBudget, originateLoan, payMarketObligation, requirePool, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
+import { marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
 import { requirePop, resetAllocations } from "./manpower.js";
-import { openingPrice, quantizeMoney } from "./monetary.js";
+import { exchange, liveParityPrice, quantizeMoney } from "./monetary.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import { countryCollectiveBargaining } from "./state-economy.js";
 import {
@@ -79,7 +80,7 @@ export interface LaborMarketPolicy {
 
 function marketPrice(world: WorldState, zone: Id, id: Id): number {
   return lookup(world.market_zones[zone]!.prices, id) ??
-    openingPrice(world, zone, requireEntry(world.commodities, id, "工艺商品"));
+    liveParityPrice(world, zone, requireEntry(world.commodities, id, "工艺商品"));
 }
 
 export function reservationWage(world: WorldState, pop: Pop, jobRatio: number, hhiLabor = 0): number {
@@ -167,7 +168,11 @@ function renewalWage(
   const competition = Math.max(0, 1 - hhiLabor);
   const bid = jobRatio >= 1 ? Math.max(binding.wage_per_hour,
     Math.min(ceiling, binding.wage_per_hour + (ceiling - binding.wage_per_hour) * (1 - 1 / jobRatio) * competition)) : outside;
-  const wage = Math.max(outside, bid, amount(policy.minimum_wages ?? {}, unit.market_zone_id));
+  const minWage = Math.max(
+    amount(policy.minimum_wages ?? {}, unit.market_zone_id),
+    world.market_zones[unit.market_zone_id]?.decree ? resolveMarketDecree(world, unit.market_zone_id).minimum_wage : 0,
+  );
+  const wage = Math.max(outside, bid, minWage);
   if (wage > ceiling + QUANTITY_EPSILON) return false;
   if (world.economy_month !== undefined) binding.signed_month = world.economy_month;
   if (wage !== binding.wage_per_hour) {
@@ -224,7 +229,10 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
     if (laborSupply <= 0) return false;
     const recipe = requireEntry(world.recipes, item.unit.active_recipe_id, "生产工艺");
     const rawHhi = hhiByPop.get(item.pop.id) ?? 0;
-    const effectiveHhi = rawHhi * (1 - countryCollectiveBargaining(world, item.pop.country_id));
+    const zoneBargaining = world.market_zones[item.unit.market_zone_id]?.decree
+      ? resolveMarketDecree(world, item.unit.market_zone_id).collective_bargaining_weight
+      : countryCollectiveBargaining(world, item.pop.country_id);
+    const effectiveHhi = rawHhi * (1 - zoneBargaining);
     return renewalWage(world, item, recipe, policy, (demand.get(item.pop.id) ?? 0) / laborSupply, effectiveHhi);
   }) : all;
   openings.sort((a, b) => a.binding.priority - b.binding.priority ||
@@ -259,8 +267,11 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
     const operator = requireEntry(world.actors, unit.operator_id, "经营者");
     const bill = group.reduce((sum, item) => sum + item.binding.contracted_hours * item.binding.wage_per_hour, 0);
     if (unit.wage_regime === "post_sale" || bill === 0) continue;
+    const unitZone = world.market_zones[unit.market_zone_id];
+    const hasDecree = Boolean(unitZone?.decree);
+    const operatorAvail = () => hasDecree ? marketSpendableBudget(world, operator, unit.market_zone_id) : spendableMoney(operator, world);
     const held = amount(casualWageCommitments, operator.id);
-    let shortfall = Math.max(0, bill - spendableMoney(operator, world) + held);
+    let shortfall = Math.max(0, bill - operatorAvail() + held);
     if (shortfall > 0 && unit.is_public_education && unit.public_sponsor_org_id) {
       const sponsor = requireEntry(world.actors, unit.public_sponsor_org_id, "公共教育出资人");
       shortfall -= transferMoney(world, sponsor, operator, shortfall, "transfer", journal, unit.id);
@@ -269,7 +280,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
       unit.last_wc_borrowed = originateLoan(world, requirePool(world, unit.credit_pool_id), operator, shortfall,
         { workingCapital: true }, journal)?.principal ?? 0;
     }
-    const ratio = Math.min(1, Math.max(0, spendableMoney(operator, world) - held) / bill);
+    const ratio = Math.min(1, Math.max(0, operatorAvail() - held) / bill);
     for (const { binding, pop, bySource } of group) {
       binding.approved_workers *= ratio;
       binding.contracted_hours *= ratio;
@@ -279,12 +290,22 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
         pop.alloc_idle_domestic[tier] += returned;
       }
 
-      const pay = quantizeMoney(world, operator.currency, binding.contracted_hours * binding.wage_per_hour, "round").qty;
+      const unitCurr = unitZone ? marketUnitCurrency(unitZone) : operator.currency;
+      const pay = quantizeMoney(world, unitCurr, binding.contracted_hours * binding.wage_per_hour, "round").qty;
       if (binding.is_guaranteed) {
         binding.guaranteed_pay = pay;
         binding.wage_accrued = pay;
-        binding.wage_paid_stage1 = transferMoney(world, operator, pop, pay, "wage", journal, unit.id);
-        pop.tick_wage_income += binding.wage_paid_stage1;
+        if (hasDecree) {
+          const paid = payMarketObligation(world, operator, pop, unit.market_zone_id, pay, "wage", journal, unit.id);
+          binding.wage_paid_stage1 = paid.paidInUnit;
+          const wageIncome = world.monetary && unitCurr && pop.currency && pop.currency !== unitCurr
+            ? (exchange(world, paid.paidInUnit, unitCurr, pop.currency) ?? paid.paidInUnit)
+            : paid.paidInUnit;
+          pop.tick_wage_income += wageIncome;
+        } else {
+          binding.wage_paid_stage1 = transferMoney(world, operator, pop, pay, "wage", journal, unit.id);
+          pop.tick_wage_income += binding.wage_paid_stage1;
+        }
       } else addAmount(casualWageCommitments, operator.id, pay);
     }
   }
@@ -301,12 +322,15 @@ function applyWages(
     const utilization = available > 0 ? Math.min(1, scale * (recipe.labor_reqs[tier] ?? 0) / available) : 0;
     for (const binding of active) binding.actual_hours_worked = binding.contracted_hours * utilization;
   }
+  const unitZone = world.market_zones[unit.market_zone_id];
+  const hasDecree = Boolean(unitZone?.decree);
+  const unitCurr = unitZone ? marketUnitCurrency(unitZone) : operator.currency;
   let accrued = 0;
   for (const binding of bindings) {
     if (binding.pop_id === operator.id) continue;
     const pop = requirePop(world, binding.pop_id);
     const hours = binding.is_guaranteed ? binding.contracted_hours : binding.actual_hours_worked;
-    const due = quantizeMoney(world, operator.currency, hours * binding.wage_per_hour, "round").qty;
+    const due = quantizeMoney(world, unitCurr, hours * binding.wage_per_hour, "round").qty;
     binding.wage_accrued = due;
     accrued += due;
     if (unit.wage_regime === "post_sale") {
@@ -314,11 +338,20 @@ function applyWages(
       const id = "WAGE/" + [unit.id, binding.id, pop.id].map(encodeURIComponent).join("/");
       const claim = world.claims[id] ?? newClaim(id, operator.id, pop.id, "wage_post_sale", unit.id);
       claim.rate_or_amount = due;
+      if (hasDecree && unitCurr) claim.currency = unitCurr;
       world.claims[id] = claim;
     } else if (!binding.is_guaranteed && due > 0) {
-      const paid = transferMoney(world, operator, pop, due, "wage", journal, unit.id);
-      if (due - paid > QUANTITY_EPSILON) throw new Error(`预付工资未按核定金额支付 ${unit.id}/${binding.id}`);
-      pop.tick_wage_income += paid;
+      if (hasDecree) {
+        const paid = payMarketObligation(world, operator, pop, unit.market_zone_id, due, "wage", journal, unit.id);
+        const wageIncome = world.monetary && unitCurr && pop.currency && pop.currency !== unitCurr
+          ? (exchange(world, paid.paidInUnit, unitCurr, pop.currency) ?? paid.paidInUnit)
+          : paid.paidInUnit;
+        pop.tick_wage_income += wageIncome;
+      } else {
+        const paid = transferMoney(world, operator, pop, due, "wage", journal, unit.id);
+        if (due - paid > QUANTITY_EPSILON) throw new Error(`预付工资未按核定金额支付 ${unit.id}/${binding.id}`);
+        pop.tick_wage_income += paid;
+      }
     }
   }
   return accrued;
@@ -388,20 +421,20 @@ export function produce(
         actualCost += withdrawInventoryCost(world, operator, good, qty, "inventory", unit.node_id);
         addAmount(operator.inventory, good, -qty);
         setAmount(inputs, good, qty);
-        intermediateValue += qty * (zone.prices[good] ?? openingPrice(world, zone.id, requireEntry(world.commodities, good, "投入品")));
+        intermediateValue += qty * (zone.prices[good] ?? liveParityPrice(world, zone.id, requireEntry(world.commodities, good, "投入品")));
         journal.push({ type: "flow", category: "input", good, from_zone: operator.market_zone_id,
           to_zone: null, qty, reference: unit.id });
       }
       const outputWeight = orderedKeys(recipe.flow_outputs).reduce((total, id) => total +
-        amount(recipe.flow_outputs, id) * (zone.prices[id] ?? openingPrice(world, zone.id, world.commodities[id]!)), 0);
+        amount(recipe.flow_outputs, id) * (zone.prices[id] ?? liveParityPrice(world, zone.id, world.commodities[id]!)), 0);
       for (const id of orderedKeys(recipe.flow_outputs)) {
         const good = requireEntry(world.commodities, id, "产成品");
         const qty = amount(recipe.flow_outputs, id) * scale * climate;
         if (qty <= 0) continue;
         setAmount(outputs, id, qty);
-        currentValue += qty * (zone.prices[id] ?? openingPrice(world, zone.id, good));
+        currentValue += qty * (zone.prices[id] ?? liveParityPrice(world, zone.id, good));
         realValue += qty * good.base_price;
-        const price = zone.prices[id] ?? openingPrice(world, zone.id, good);
+        const price = zone.prices[id] ?? liveParityPrice(world, zone.id, good);
         const cost = world.economy_month !== undefined && outputWeight > 0
           ? (actualCost + wages) * amount(recipe.flow_outputs, id) * price / outputWeight : undefined;
         if (good.kind === "service") {

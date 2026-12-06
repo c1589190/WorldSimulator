@@ -1,9 +1,10 @@
-import type { Actor, CreditPool, Id, LoanRecord, ResolutionRule } from "./domain.js";
+import type { Actor, Amounts, CreditPool, Id, LoanRecord, ResolutionRule } from "./domain.js";
 import { moneyEntry, type Journal, type MoneyCategory } from "./ledger.js";
-import { actorCurrency, allocateMinorUnits, currencyScale, quantizeMoney, sameCurrency } from "./monetary.js";
+import { acceptedMarketCurrencies, marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
+import { actorCurrency, allocateMinorUnits, currencyScale, exchange, quantizeMoney, sameCurrency } from "./monetary.js";
 import type { EconomyPolicies } from "./policies.js";
 import { compareIds, type WorldState } from "./snapshot.js";
-import { countryDepositInsurance, provideLolrLiquidity, type CountryFiscalSnapshot } from "./state-economy.js";
+import { provideLolrLiquidity, type CountryFiscalSnapshot } from "./state-economy.js";
 import {
   addAmount, amount, economicTick, finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount, sumAmounts,
 } from "./state.js";
@@ -30,6 +31,128 @@ export function spendableMoney(actor: Readonly<Actor>, world?: Readonly<WorldSta
     : sumAmounts(actor.deposits);
   if (actor.actor_type !== "credit_pool" || actor.reserve_ratio < 1) return actor.cash + usableDeposits;
   return Math.max(0, actor.cash - sumAmounts(actor.deposits_in)) + usableDeposits;
+}
+
+export function cashInCurrency(actor: Readonly<Actor>, currency: Id | undefined): number {
+  if (!currency || actor.currency === currency) return actor.cash;
+  return amount(actor.cash_by_currency ?? {}, currency);
+}
+
+export function addCashInCurrency(actor: Actor, currency: Id | undefined, delta: number): void {
+  if (!currency || actor.currency === currency) {
+    actor.cash += delta;
+    return;
+  }
+  const bag = actor.cash_by_currency ??= {};
+  const next = amount(bag, currency) + delta;
+  if (next <= QUANTITY_EPSILON) {
+    delete bag[currency];
+    if (!orderedKeys(bag).length) delete actor.cash_by_currency;
+  } else {
+    setAmount(bag, currency, next);
+  }
+}
+
+export function spendableMoneyInCurrency(actor: Readonly<Actor>, currency: Id | undefined, world?: Readonly<WorldState>): number {
+  if (!currency || actor.currency === currency) return spendableMoney(actor, world);
+  return cashInCurrency(actor, currency);
+}
+
+export function transferCashInCurrency(
+  world: WorldState, payer: Actor, payee: Actor, currency: Id, requested: number,
+  category: MoneyCategory, journal?: Journal, reference: Id | null = null,
+): number {
+  if (!world.monetary || (payer.currency === currency && payee.currency === currency)) {
+    return transferMoney(world, payer, payee, requested, category, journal, reference);
+  }
+  finiteQuantity(requested, "支付量");
+  if (payer.id === payee.id || requested === 0) return 0;
+  const scale = currencyScale(world, currency);
+  const quantizedRequest = quantizeMoney(world, currency, requested, "round");
+  const remaining = quantizedRequest.qty;
+  if (remaining <= 0) return 0;
+
+  const currentVault = () => payer.actor_type === "credit_pool" && payer.currency === currency && payer.reserve_ratio >= 1
+    ? Math.max(0, payer.cash - sumAmounts(payer.deposits_in))
+    : cashInCurrency(payer, currency);
+  let vault = currentVault();
+  if (vault + QUANTITY_EPSILON < remaining && payer.currency === currency) {
+    for (const poolId of orderedKeys(payer.deposits)) {
+      if (vault + QUANTITY_EPSILON >= remaining) break;
+      const pool = requirePool(world, poolId);
+      if (pool.liquidity_suspended || pool.currency !== currency) continue;
+      const drawn = withdrawCash(world, payer, pool, remaining - vault, journal, reference ?? pool.id);
+      if (drawn > 0) vault = currentVault();
+    }
+  }
+  const rawPaid = Math.min(remaining, vault);
+  const actualPaid = scale ? quantizeMoney(world, currency, rawPaid, "floor").qty : rawPaid;
+  if (actualPaid <= 0) return 0;
+
+  addCashInCurrency(payer, currency, -actualPaid);
+  addCashInCurrency(payee, currency, actualPaid);
+
+  const creditAsEquity = category !== "loan_repayment" && category !== "bond_purchase" &&
+    category !== "bond_redemption" && category !== "lolr_advance" && category !== "lolr_repayment";
+  if (creditAsEquity) {
+    if (payer.actor_type === "credit_pool" && payer.currency === currency) payer.capital_equity -= actualPaid;
+    if (payee.actor_type === "credit_pool" && payee.currency === currency) payee.capital_equity += actualPaid;
+  }
+  const minorUnits = scale ? Math.round(actualPaid * scale) : undefined;
+  moneyEntry(journal, category, payer.id, payee.id, actualPaid, reference, -actualPaid, actualPaid, currency, minorUnits);
+  return actualPaid;
+}
+
+export function marketSpendableBudget(world: Readonly<WorldState>, actor: Readonly<Actor>, zoneId: Id): number {
+  const zone = requireEntry(world.market_zones, zoneId, "市场区");
+  if (!zone.decree) {
+    if (!world.monetary) return spendableMoney(actor, world);
+    let budget = spendableMoney(actor, world);
+    for (const code of Object.keys(actor.foreign_wallets ?? {})) {
+      if (world.economy_month !== undefined && actor.invoice_wallets && !actor.invoice_wallets.includes(code)) continue;
+      const walletId = actor.foreign_wallets?.[code];
+      const wallet = walletId ? world.actors[walletId] : undefined;
+      if (wallet) budget += exchange(world, spendableMoney(wallet, world), code, actor.currency!) ?? 0;
+    }
+    return budget;
+  }
+  const unitCurr = marketUnitCurrency(zone);
+  let total = 0;
+  for (const code of acceptedMarketCurrencies(world, zoneId)) {
+    const avail = spendableMoneyInCurrency(actor, code, world);
+    if (avail <= QUANTITY_EPSILON) continue;
+    total += exchange(world, avail, code, unitCurr) ?? 0;
+  }
+  return total;
+}
+
+export function payMarketObligation(
+  world: WorldState, payer: Actor, payee: Actor, zoneId: Id, amountInUnitCurrency: number,
+  category: MoneyCategory, journal?: Journal, reference: Id | null = null,
+): { paidInUnit: number; byCurrency: Amounts } {
+  const zone = requireEntry(world.market_zones, zoneId, "市场区");
+  const unitCurr = marketUnitCurrency(zone);
+  if (!world.monetary) {
+    const paid = transferMoney(world, payer, payee, amountInUnitCurrency, category, journal, reference);
+    return { paidInUnit: paid, byCurrency: paid > 0 ? { [unitCurr]: paid } : {} };
+  }
+  let remainingInUnit = Math.max(0, amountInUnitCurrency);
+  let paidInUnit = 0;
+  const byCurrency: Amounts = {};
+  for (const curr of acceptedMarketCurrencies(world, zoneId)) {
+    if (remainingInUnit <= QUANTITY_EPSILON) break;
+    const dueInCurr = exchange(world, remainingInUnit, unitCurr, curr);
+    if (dueInCurr === undefined || dueInCurr <= QUANTITY_EPSILON) continue;
+    const availInCurr = spendableMoneyInCurrency(payer, curr, world);
+    if (availInCurr <= QUANTITY_EPSILON) continue;
+    const paidInCurr = transferCashInCurrency(world, payer, payee, curr, Math.min(dueInCurr, availInCurr), category, journal, reference);
+    if (paidInCurr <= QUANTITY_EPSILON) continue;
+    addAmount(byCurrency, curr, paidInCurr);
+    const equiv = exchange(world, paidInCurr, curr, unitCurr) ?? 0;
+    paidInUnit += equiv;
+    remainingInUnit = Math.max(0, remainingInUnit - equiv);
+  }
+  return { paidInUnit, byCurrency };
 }
 
 export function requirePool(world: WorldState, id: Id): CreditPool {
@@ -317,7 +440,7 @@ export function processBankRuns(
       continue;
     }
 
-    if (!allowNewRun || countryDepositInsurance(world, pool.country_id, Boolean(policies.deposit_insurance)) || deposits <= QUANTITY_EPSILON) continue;
+    if (!allowNewRun || resolveMarketDecree(world, pool.market_zone_id).deposit_insurance || Boolean(policies.deposit_insurance) || deposits <= QUANTITY_EPSILON) continue;
     const insolvent = pool.capital_equity <= QUANTITY_EPSILON;
     const undercapitalized = loans > QUANTITY_EPSILON && pool.capital_equity < minCapital;
     const thinLiquidity = pool.capital_equity < deposits * 0.05 && pool.cash < deposits * Math.max(pool.reserve_ratio, 0.10);

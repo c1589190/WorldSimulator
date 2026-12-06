@@ -15,8 +15,14 @@ export function effectiveMandates(world: Pick<WorldState, "mandates" | "tick">, 
 }
 
 export function effectivePriceCap(world: WorldState, zone: Id, good: Id): number | undefined {
+  const market = world.market_zones[zone];
+  if (market?.decree) {
+    const cap = market.decree.price_caps[good];
+    if (cap !== undefined && (!Number.isFinite(cap) || cap <= 0)) throw new Error(`限价须为正数 ${zone}/${good}`);
+    return cap;
+  }
   if (!effectiveMandates(world, "price_cap", zone).length) return undefined;
-  const cap = world.market_zones[zone]?.price_caps[good];
+  const cap = market?.price_caps[good];
   if (cap !== undefined && (!Number.isFinite(cap) || cap <= 0)) throw new Error(`限价须为正数 ${zone}/${good}`);
   return cap;
 }

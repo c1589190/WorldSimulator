@@ -64,6 +64,7 @@ function collectIntents(world: WorldState, orders: readonly PortfolioExchangePol
 
 export interface FxMarketPolicy {
   readonly regime: "floating" | "fixed" | "managed";
+  readonly regimes_by_currency?: Readonly<Record<Id, "floating" | "fixed" | "managed">>;
   readonly upper_rates?: Readonly<Record<Id, number>>;
   readonly lower_rates?: Readonly<Record<Id, number>>;
   readonly adjustment?: number;
@@ -216,8 +217,12 @@ export function updateFxQuotes(world: WorldState, policy: FxMarketPolicy, pressu
       book.supply = effectiveSupply;
       const activity = book.demand + book.private_sales;
       if (activity <= QUANTITY_EPSILON) continue;
-      const depth = Math.max(book.window_depth, 0.35 * (book.demand + effectiveSupply), QUANTITY_EPSILON);
       const imbalance = book.demand - effectiveSupply;
+      const effectiveWindow =
+        imbalance < 0 && book.demand <= QUANTITY_EPSILON && book.private_sales > 0
+          ? Math.min(book.window_depth, book.private_sales * 1.5)
+          : book.window_depth;
+      const depth = Math.max(effectiveWindow, 0.35 * (book.demand + effectiveSupply), QUANTITY_EPSILON);
       const z = imbalance / (book.demand + effectiveSupply + depth);
       const g = Math.sign(imbalance) * Math.log1p(Math.abs(imbalance) / (Math.min(book.demand, effectiveSupply) + depth));
       const logDelta = adjustment * (0.18 * z + 0.20 * g);
@@ -230,14 +235,17 @@ export function updateFxQuotes(world: WorldState, policy: FxMarketPolicy, pressu
   if (monthly) money.order_book = Object.fromEntries([...books].map(([code, book]) => [
     code, { demand: book.demand, supply: book.supply, private_sales: book.private_sales, thin: !mark.has(code) },
   ]));
-  if (policy.regime === "fixed") return;
   const numeraire = mark.get(money.reference_currency) ?? 1;
+  let anyNonFixed = false;
   for (const [code, quote] of Object.entries(money.rates)) {
+    const currRegime = policy.regimes_by_currency?.[code] ?? policy.regime;
+    if (currRegime === "fixed") continue;
+    anyNonFixed = true;
     if (code === money.reference_currency) continue;
     if (monthly && !mark.has(code) && numeraire === 1) continue;
     const candidate = quote.rate * (mark.get(code) ?? 1) / numeraire;
-    const cap = policy.regime === "managed" ? policy.upper_rates?.[code] : undefined;
-    const floor = policy.regime === "managed" ? policy.lower_rates?.[code] : undefined;
+    const cap = currRegime === "managed" ? policy.upper_rates?.[code] : undefined;
+    const floor = currRegime === "managed" ? policy.lower_rates?.[code] : undefined;
     if ((cap !== undefined && (!(cap > 0) || !Number.isFinite(cap))) ||
       (floor !== undefined && (!(floor > 0) || !Number.isFinite(floor))) || (cap ?? Infinity) < (floor ?? 0)) {
       throw new Error("管理浮动目标区间无效 " + code);
@@ -248,5 +256,5 @@ export function updateFxQuotes(world: WorldState, policy: FxMarketPolicy, pressu
     money.rates[code] = { rate: next, source: "有资换汇订单与柜台流动性",
       effective_date: date, version: "market/" + (world.economy_month ?? world.tick) + "/" + code };
   }
-  money.version = "market-v1";
+  if (anyNonFixed) money.version = "market-v1";
 }

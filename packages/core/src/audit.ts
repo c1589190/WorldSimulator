@@ -40,8 +40,18 @@ export function takeBalances(world: WorldState): Balances {
   let headcount = 0;
   for (const actor of orderedValues(world.actors)) {
     baseCash += actor.cash;
-    if (world.monetary) addAmount(cashByCurrency, actor.currency!, actor.cash);
-    addAmount(liquid, actor.id, liquidMoney(actor));
+    if (world.monetary) {
+      addAmount(cashByCurrency, actor.currency!, actor.cash);
+      addAmount(liquid, key(actor.id, actor.currency!), liquidMoney(actor));
+      for (const code of orderedKeys(actor.cash_by_currency ?? {})) {
+        const qty = amount(actor.cash_by_currency ?? {}, code);
+        baseCash += qty;
+        addAmount(cashByCurrency, code, qty);
+        addAmount(liquid, key(actor.id, code), qty);
+      }
+    } else {
+      addAmount(liquid, actor.id, liquidMoney(actor));
+    }
     if (actor.actor_type === "pop") headcount += population(actor);
     for (const stock of [actor.inventory, actor.isolated_reserves, actor.trading_inventory ?? {}]) for (const good of orderedKeys(stock)) {
       const qty = amount(stock, good);
@@ -195,12 +205,11 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
         addAmount(flow, event.good, event.from_zone === null ? event.qty : -event.qty);
       }
     } else if (event.type === "money") {
-      if (world.monetary && (!event.currency ||
-        [event.payer, event.payee].some(id => id !== null && world.actors[id]?.currency !== event.currency))) {
-        throw new Error("流水币种与账户不一致 " + event.reference);
+      if (world.monetary && (!event.currency || !lookup(world.monetary.currencies, event.currency))) {
+        throw new Error("流水币种无效 " + event.reference);
       }
-      if (event.payer !== null) addAmount(liquid, event.payer, event.payer_liquid_delta);
-      if (event.payee !== null) addAmount(liquid, event.payee, event.payee_liquid_delta);
+      if (event.payer !== null) addAmount(liquid, world.monetary ? key(event.payer, event.currency!) : event.payer, event.payer_liquid_delta);
+      if (event.payee !== null) addAmount(liquid, world.monetary ? key(event.payee, event.currency!) : event.payee, event.payee_liquid_delta);
       if (event.base_delta !== undefined) {
         if (!world.monetary || !event.currency) throw new Error("基础货币发行缺少原币");
         addAmount(issued, event.currency, event.base_delta);

@@ -1,14 +1,15 @@
 import type { Actor, Commodity, Id, Pop, Recipe } from "./domain.js";
 import type { commodityPositions } from "./commodity-positions.js";
-import { spendableMoney } from "./finance.js";
+import { marketSpendableBudget, spendableMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { quoteLocalMarket, type LocalMarketPolicy, type LocalOffer } from "./local-pricing.js";
 import { effectiveMandates, effectivePriceCap } from "./authority.js";
+import { marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
 import type { EconomyPolicies } from "./policies.js";
 import { cheapestRoutes, SeasonLogistics, type FreightBid, type FreightOffer, type LogisticsResult } from "./logistics.js";
 import { atPrice, canBuy, clearPool, offerLimit, type Fill, type MarketClearing, type SellOffer } from "./market.js";
 import { installedScale, type UnitProduction } from "./production.js";
-import { exchange, openingPrice, priceFloor } from "./monetary.js";
+import { exchange, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
 import { settlementBudget } from "./settlement.js";
 import type { WorldState } from "./snapshot.js";
 import { countryOpenOfferShare, isPublicPricingOwner } from "./state-economy.js";
@@ -18,7 +19,12 @@ type Round = "L1" | "production" | "consumption";
 
 export function referencePrice(world: WorldState, zone: Id, good: Id): number {
   const commodity = requireEntry(world.commodities, good, "商品");
-  return Math.max(priceFloor(world, zone), lookup(world.market_zones[zone]?.prices ?? {}, good) ?? openingPrice(world, zone, commodity));
+  const market = world.market_zones[zone];
+  const unitCurr = market ? marketUnitCurrency(market) : undefined;
+  if (market?.price_currency && unitCurr && market.price_currency !== unitCurr) {
+    return Math.max(priceFloor(world, zone), liveParityPrice(world, zone, commodity));
+  }
+  return Math.max(priceFloor(world, zone), lookup(market?.prices ?? {}, good) ?? liveParityPrice(world, zone, commodity));
 }
 
 function householdNeed(pop: Pop, good: Commodity): number {
@@ -59,7 +65,7 @@ function desired(
   actor: Actor, world: WorldState, good: Commodity, purpose: Id, qty: number, budget: number, maxPrice: number,
 ): FreightBid[] {
   if (qty <= 0 || budget <= 0 || maxPrice <= 0 || !canBuy(world, actor, good)) return [];
-  const tiers = world.market_zones[actor.market_zone_id]?.ration_tiers[good.id];
+  const tiers = resolveMarketDecree(world, actor.market_zone_id).ration_tiers[good.id];
   return [{
     good_id: good.id, buyer_id: actor.id, purpose, intent_seq: 0, desired_qty: qty, budget, max_price: maxPrice,
     priority_tier: lookup(tiers ?? {}, actor.id) ?? (good.trade_access === "restricted" ? 0 : 2),
@@ -67,26 +73,42 @@ function desired(
 }
 
 function householdBids(world: WorldState, pop: Pop, goods: readonly Commodity[], round: Round, localPricing: boolean): FreightBid[] {
+  const zone = world.market_zones[pop.market_zone_id];
+  const unitCurr = zone ? marketUnitCurrency(zone) : undefined;
   const pending = goods.filter(good => round === "L1" ? good.tier === "L1" : good.tier === "L2" || good.tier === "L3")
     .map(good => {
       const floor = good.tier === "L1" ? inputRetention(world, pop, good.id) : 0;
       let qty = Math.max(0, householdNeed(pop, good) - Math.max(0, amount(pop.inventory, good.id) - floor));
       const price = referencePrice(world, pop.market_zone_id, good.id);
       const open = Math.max(priceFloor(world, pop.market_zone_id), openingPrice(world, pop.market_zone_id, good));
-      if (world.economy_month !== undefined && round === "consumption" && price > open * 3) {
-        qty *= Math.sqrt((open * 3) / price);
+      let anchor = open;
+      if (world.economy_month !== undefined) {
+        const liveAnchor = Math.max(priceFloor(world, pop.market_zone_id), liveParityPrice(world, pop.market_zone_id, good));
+        let recentAvg = 0;
+        if (zone && (!zone.price_currency || zone.price_currency === unitCurr)) {
+          const samples = zone.price_history.slice(-3)
+            .map(row => amount(row, good.id))
+            .filter(val => val > QUANTITY_EPSILON);
+          if (samples.length) recentAvg = samples.reduce((sum, val) => sum + val, 0) / samples.length;
+        }
+        anchor = Math.max(liveAnchor, recentAvg);
       }
-      return { good, qty, weighting: qty * price, price, open };
+      if (world.economy_month !== undefined && round === "consumption" && price > anchor * 3) {
+        qty *= Math.sqrt((anchor * 3) / price);
+      }
+      return { good, qty, weighting: qty * price, price, anchor };
     });
-  const money = world.economy_month === undefined ? spendableMoney(pop, world) : settlementBudget(world, pop);
+  const money = world.economy_month === undefined
+    ? spendableMoney(pop, world)
+    : zone?.decree ? marketSpendableBudget(world, pop, pop.market_zone_id) : settlementBudget(world, pop);
   const weights = pending.reduce((sum, row) => sum + row.weighting, 0);
   const limit = round === "L1" ? money : Math.max(0, money * (1 - pop.savings_propensity));
-  return weights > 0 ? pending.flatMap(({ good, qty, weighting, price, open }) => {
+  return weights > 0 ? pending.flatMap(({ good, qty, weighting, price, anchor }) => {
     const budget = limit * weighting / weights;
     const rawMax = localPricing ? lookup(pop.market_max_prices ?? {}, good.id) ??
-      budget / Math.min(1, qty || 1) : Math.max(open * 12, price);
+      budget / Math.min(1, qty || 1) : Math.max(anchor * 12, price);
     const max = world.economy_month !== undefined && round === "consumption" && lookup(pop.market_max_prices ?? {}, good.id) === undefined
-      ? Math.min(rawMax, Math.max(open * 8, price * 2))
+      ? Math.min(rawMax, Math.max(anchor * 8, price * 2))
       : rawMax;
     return desired(pop, world, good, round === "L1" ? "subsistence" : "household", qty, budget, max);
   }) : [];
@@ -200,8 +222,11 @@ function inputBids(
         const qty = Math.max(0, need - owned);
         if (qty <= QUANTITY_EPSILON) continue;
         const ref = referencePrice(world, operator.market_zone_id, goodId);
-        const maxPrice = Math.max(ref * 1.5, openingPrice(world, operator.market_zone_id, good) * 2);
-        const bids = desired(operator, world, good, `upkeep/${unit.id}`, qty, Math.min(spendableMoney(operator, world) * 0.25, qty * maxPrice), maxPrice);
+        const maxPrice = Math.max(ref * 1.5, liveParityPrice(world, operator.market_zone_id, good) * 2);
+        const opCash = world.market_zones[operator.market_zone_id]?.decree
+          ? marketSpendableBudget(world, operator, operator.market_zone_id)
+          : spendableMoney(operator, world);
+        const bids = desired(operator, world, good, `upkeep/${unit.id}`, qty, Math.min(opCash * 0.25, qty * maxPrice), maxPrice);
         const connected = routing === "connected" && (externalSupply.has(supplyKey(operator.market_zone_id, goodId)) ||
           inTransit.has(supplyKey(operator.id, goodId)));
         all.push(...bids.map(bid => connected ? { ...bid, restock_within_ticks: restockWithin } : bid));
@@ -223,7 +248,9 @@ function runUnifiedMarkets(
   for (const actor of actors) if (actor.actor_type === "pop") {
     const household = householdBids(world, actor, goods, "L1", true);
     const daily = householdBids(world, actor, goods, "consumption", true);
-    const cash = settlementBudget(world, actor);
+    const cash = world.market_zones[actor.market_zone_id]?.decree
+      ? marketSpendableBudget(world, actor, actor.market_zone_id)
+      : settlementBudget(world, actor);
     const afterFood = Math.max(0, cash - household.reduce((sum, bid) =>
       sum + Math.min(bid.budget, bid.desired_qty * referencePrice(world, actor.market_zone_id, bid.good_id)), 0));
     orders.push(...household.map(bid => ({ ...bid, restock_within_ticks: 0, priority_tier: 0 })));
@@ -253,8 +280,12 @@ function runUnifiedMarkets(
     for (const good of goods) for (const offer of localSupplies(world, locals, good)) {
       const actor = world.actors[offer.seller_id]!;
       const cost = costs.get(supplyKey(zone.id, good.id))?.get(actor.id);
-      const minimum = Math.max(cost ? cost.value / cost.volume : 0,
-        actor.actor_type === "organization" ? amount(actor.market_min_prices ?? {}, good.id) : 0);
+      const rawMin = actor.actor_type === "organization" ? amount(actor.market_min_prices ?? {}, good.id) : 0;
+      const zoneCurr = marketUnitCurrency(zone);
+      const convertedMin = rawMin > 0 && world.monetary && zone.decree && actor.currency && actor.currency !== zoneCurr
+        ? (exchange(world, rawMin, actor.currency, zoneCurr) ?? rawMin)
+        : rawMin;
+      const minimum = Math.max(cost ? cost.value / cost.volume : 0, convertedMin);
       offers.push({ ...offer, good_id: good.id, ...(minimum > 0 && { minimum_price: minimum }) });
     }
   }
@@ -303,7 +334,10 @@ function runUnifiedMarkets(
     zone.funded_shortfall![first.good_id] = buys.reduce((sum, buy) => sum + buy.affordable_qty - buy.bought_qty, 0);
     const payments = buys.reduce((sum, buy) => sum + buy.paid_money, 0);
     const price = volume > QUANTITY_EPSILON ? payments / volume : comparison;
-    if (volume > QUANTITY_EPSILON) zone.prices[first.good_id] = price;
+    if (volume > QUANTITY_EPSILON) {
+      zone.prices[first.good_id] = price;
+      if (zone.decree) zone.price_currency = marketUnitCurrency(zone);
+    }
     const supply = listed.filter(offer => offer.good_id === first.good_id && world.actors[offer.seller_id]!.market_zone_id === zone.id)
       .reduce((sum, offer) => sum + offer.qty, 0);
     return { zone_id: zone.id, good_id: first.good_id, price, volume, payments, supply, buys,
@@ -345,25 +379,31 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
           if (!route) continue;
           const cargo = Math.min(source.qty, ...route.links.map(id =>
             (remaining.get(id) ?? 0) / world.commodities[good]!.unit_transport_load));
-          const native = world.market_zones[owner.market_zone_id]!.currency;
-          const channel = world.monetary?.channels?.find(row => row.from === zone.currency && row.to === native);
+          const native = marketUnitCurrency(world.market_zones[owner.market_zone_id]!);
+          const zoneCurr = marketUnitCurrency(zone);
+          const channel = world.monetary?.channels?.find(row => row.from === zoneCurr && row.to === native);
           const window = world.monetary?.channels ? channel?.pay_account : world.monetary?.reserves[native];
-          const financed = !world.monetary || zone.currency === native ? cargo : window
+          const financed = !world.monetary || zoneCurr === native ? cargo : window
             ? Math.min(cargo, spendableMoney(world.actors[window]!, world) / reference) : 0;
           if (financed > 0) local.push({ seller_id: JSON.stringify(["import", source.seller_id, source.stock_bucket]),
-            qty: financed, ask: (exchange(world, reference, native, zone.currency) ?? reference) + route.cost,
+            qty: financed, ask: (exchange(world, reference, native, zoneCurr) ?? reference) + route.cost,
             holding_cost: 0, competitive_only: true });
           continue;
         }
         const blocks = owner.actor_type === "organization" ? owner.control_blocks ?? {} : {};
-        const mandatory = Math.max(mandatoryShares.get(owner.id) ?? 0, countryOpenOfferShare(world, owner.id, owner.country_id));
+        const ownerZone = world.market_zones[owner.market_zone_id];
+        const ownerDecree = resolveMarketDecree(world, owner.market_zone_id);
+        const mandatory = Math.max(mandatoryShares.get(owner.id) ?? 0,
+          ownerZone?.decree ? amount(ownerDecree.open_offer_shares, owner.id) : countryOpenOfferShare(world, owner.id, owner.country_id));
         const shares = source.forced || source.stock_bucket ? [] : orderedKeys(blocks).map(id => [id, blocks[id]! * (1 - mandatory)] as const);
         const remainingShare = 1 - shares.reduce((sum, [, share]) => sum + share, 0);
         for (const [control, share] of [...shares, [null, remainingShare] as const]) {
           if (share <= 0) continue;
           const id = JSON.stringify([source.seller_id, source.stock_bucket, control]);
           const qty = source.qty * share;
-          const publicControl = control !== null && isPublicPricingOwner(world, control, owner.country_id);
+          const publicControl = control !== null && (ownerZone?.decree
+            ? ownerDecree.public_pricing_owners.includes(control)
+            : isPublicPricingOwner(world, control, owner.country_id));
           local.push({ seller_id: id, qty, ask, holding_cost: owner.actor_type === "organization"
             ? reference * amount(owner.stock_spoilage_rates ?? {}, good) : 0,
           competitive_only: publicControl || (control === null && (mandatory > 0 || owner.actor_type !== "organization" || owner.org_kind !== "enterprise")),
@@ -373,7 +413,8 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
       }
       const previous = referencePrice(world, zone.id, good);
       const cap = effectivePriceCap(world, zone.id, good);
-      const tick = world.monetary ? 10 ** -(world.monetary.currencies[zone.currency]?.decimals ?? 6) : 1e-6;
+      const unitCurr = marketUnitCurrency(zone);
+      const tick = world.monetary ? 10 ** -(world.monetary.currencies[unitCurr]?.decimals ?? 6) : 1e-6;
       const outcome = quoteLocalMarket(orders, local, previous, cap, tick, { mode: "strategic" });
       for (const listing of outcome.listed) {
         const original = controlled.get(listing.seller_id);
@@ -405,7 +446,10 @@ function reserveBudgets(world: WorldState, requests: readonly FreightBid[]): Fre
   return requests.map(row => {
     const buyer = requireEntry(world.actors, row.buyer_id, "买方");
     const total = sums.get(buyer.id)!;
-    const fraction = Math.min(1, settlementBudget(world, buyer) / total);
+    const cap = world.market_zones[buyer.market_zone_id]?.decree
+      ? marketSpendableBudget(world, buyer, buyer.market_zone_id)
+      : settlementBudget(world, buyer);
+    const fraction = Math.min(1, cap / total);
     return { ...row, budget: row.budget * fraction };
   });
 }

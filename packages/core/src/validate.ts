@@ -41,6 +41,12 @@ export function validateOpening(world: WorldState): void {
     requireEntry(world.nodes, actor.node_id, "账户节点");
     requireEntry(world.market_zones, actor.market_zone_id, "账户市场区");
     finiteQuantity(actor.cash, `${actor.id}现金`);
+    if (actor.cash_by_currency) {
+      if (!world.monetary && orderedKeys(actor.cash_by_currency).length) {
+        throw new Error(`无多币账本时不得登记外币现金 ${actor.id}`);
+      }
+      counts(actor.cash_by_currency, `${actor.id}多币现金`);
+    }
     store(actor.inventory, actor.id);
     if (actor.trading_inventory) store(actor.trading_inventory, actor.id + "/商业存货");
     if (actor.invoice_wallets?.some(currency => !actor.foreign_wallets?.[currency])) throw new Error("未登记消费钱包 " + actor.id);
@@ -175,5 +181,23 @@ export function validateOpening(world: WorldState): void {
       fraction(regime.regulation.collective_bargaining_weight, `${countryId}集体协商权重`);
     }
     if (regime.regulation.ltv_limit !== undefined) fraction(regime.regulation.ltv_limit, `${countryId}LTV上限`);
+  }
+  for (const zone of orderedValues(world.market_zones)) {
+    const decree = zone.decree;
+    if (!decree) continue;
+    fraction(decree.tax_code.corporate_profit_tax, `${zone.id}市场企业利润税率`);
+    if (decree.tax_code.wealth_tax_rate !== undefined) fraction(decree.tax_code.wealth_tax_rate, `${zone.id}市场财产税率`);
+    if (decree.tax_code.inventory_tax_rate !== undefined) fraction(decree.tax_code.inventory_tax_rate, `${zone.id}市场库存税率`);
+    for (const [good, rate] of Object.entries(decree.tax_code.sales_tax_by_good ?? {})) fraction(rate, `${zone.id}流转税/${good}`);
+    for (const [tier, rate] of Object.entries(decree.tax_code.sales_tax_by_tier ?? {})) fraction(rate, `${zone.id}层级税/${tier}`);
+    finiteQuantity(decree.minimum_wage, `${zone.id}最低工资`);
+    fraction(decree.collective_bargaining_weight, `${zone.id}集体协商权重`);
+    fraction(decree.min_reserve_ratio, `${zone.id}法定准备金率`);
+    if (decree.min_reserve_ratio >= 1) throw new RangeError(`${zone.id}法定准备金率须小于 1`);
+    if (decree.ltv_limit !== undefined) fraction(decree.ltv_limit, `${zone.id}LTV上限`);
+    for (const [good, cap] of Object.entries(decree.price_caps)) {
+      if (!Number.isFinite(cap) || cap <= 0) throw new RangeError(`${zone.id}限价须为正数/${good}`);
+    }
+    if (decree.fiscal_account_id !== null) requireEntry(world.actors, decree.fiscal_account_id, "市场财政收款账户");
   }
 }

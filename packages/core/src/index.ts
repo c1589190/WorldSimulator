@@ -22,7 +22,11 @@ export * from "./political-authority.js";
 export * from "./political-rules.js";
 export { countElection, simulateBallots } from "./election-count.js";
 
-export { exchange, actorCurrency, type MonetarySystem } from "./monetary.js";
+export { exchange, actorCurrency, type CurrencyAuthority, type MonetarySystem } from "./monetary.js";
+export {
+  acceptedMarketCurrencies, resolveMarketDecree, type CurrencySettlementPolicy, type GovernanceStatus,
+  type MarketDecree, type MarketMonthlyReport, type MarketTaxCode,
+} from "./market-decree.js";
 export type { CurrencyPayment } from "./settlement.js";
 export type {
   BudgetLine, CentralBankState, CountryEconomicRegime, CountryFiscalSnapshot, MarketRegulation,

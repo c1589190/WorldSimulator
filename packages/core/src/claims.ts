@@ -1,6 +1,6 @@
 import { effectiveMandates, isEffective } from "./authority.js";
 import type { Actor, Claim, Id } from "./domain.js";
-import { spendableMoney, transferMoney } from "./finance.js";
+import { spendableMoney, transferCashInCurrency, transferMoney } from "./finance.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
 import { exchange, quantizeMoney } from "./monetary.js";
@@ -69,7 +69,7 @@ function payClaim(world: WorldState, payer: Actor, due: ClaimDue, journal: Journ
   if (claim.rule_type === "foreign_payable" && !due.executable) return;
   const payee = requireEntry(world.actors, claim.payee_id, "索取权人");
   const asset = claim.asset;
-  const curr = asset === "money" ? payer.currency : undefined;
+  const curr = asset === "money" ? (claim.currency ?? payer.currency) : undefined;
   const qAccrued = asset === "money" ? quantizeMoney(world, curr, accrued, "round").qty : accrued;
   const qAlloc = asset === "money" ? quantizeMoney(world, curr, due.allocation, "round").qty : due.allocation;
   const commission = agent && agent.id !== payee.id
@@ -80,19 +80,32 @@ function payClaim(world: WorldState, payer: Actor, due: ClaimDue, journal: Journ
     claim.rule_type === "readiness_subsidy" ? "readiness_subsidy" :
     claim.rule_type === "acceptance_payment" ? "procurement" : "claim";
   const nominal = Math.max(0, qAlloc - commission);
+  const multiCurr = asset === "money" && world.monetary && curr && (payer.currency !== curr || payee.currency !== curr);
   const net = asset === "money"
-    ? transferMoney(world, payer, payee, nominal, category, journal, claim.id)
+    ? (multiCurr
+        ? transferCashInCurrency(world, payer, payee, curr, nominal, category, journal, claim.id)
+        : transferMoney(world, payer, payee, nominal, category, journal, claim.id))
     : sendInKind(world, payer, payee, asset, nominal, journal, claim.id);
   const paidFee = agent && commission > 0
     ? asset === "money"
-      ? transferMoney(world, payer, agent, commission, "wage", journal, claim.id)
+      ? (curr && (payer.currency !== curr || agent.currency !== curr)
+          ? transferCashInCurrency(world, payer, agent, curr, commission, "wage", journal, claim.id)
+          : transferMoney(world, payer, agent, commission, "wage", journal, claim.id))
       : sendInKind(world, payer, agent, asset, commission, journal, claim.id)
     : 0;
   const price = asset === "money" ? 1 :
     world.market_zones[payer.market_zone_id]?.prices[asset] ?? world.commodities[asset]?.base_price ?? 0;
-  if (wage) payee.tick_wage_income += net * price;
-  else if (claim.rule_type !== "foreign_payable") payee.tick_claim_income += net * price;
-  if (agent) agent.tick_wage_income += paidFee * price;
+  const payeeCredit = asset === "money" && world.monetary && curr && payee.currency && curr !== payee.currency
+    ? (exchange(world, net, curr, payee.currency) ?? net)
+    : net * price;
+  if (wage) payee.tick_wage_income += payeeCredit;
+  else if (claim.rule_type !== "foreign_payable") payee.tick_claim_income += payeeCredit;
+  if (agent) {
+    const agentCredit = asset === "money" && world.monetary && curr && agent.currency && curr !== agent.currency
+      ? (exchange(world, paidFee, curr, agent.currency) ?? paidFee)
+      : paidFee * price;
+    agent.tick_wage_income += agentCredit;
+  }
 
   let paid = net + paidFee;
   if (due.executable && asset === "money" && claim.allow_cross_asset && paid < accrued + claim.arrears) {

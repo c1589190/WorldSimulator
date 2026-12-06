@@ -7,6 +7,7 @@ import type { GovernmentRegister } from "./government.js";
 import type { MonetarySystem } from "./monetary.js";
 import type { ScenarioOverlay } from "./spatial.js";
 import type { CountryEconomicRegime } from "./state-economy.js";
+import type { MarketMonthlyReport } from "./market-decree.js";
 
 export type JsonValue = null | boolean | string | number | JsonValue[] | JsonObject;
 export interface JsonObject { [key: string]: JsonValue }
@@ -45,6 +46,7 @@ export interface WorldState {
   politics?: PoliticalRegister;
   state_economy?: Record<Id, CountryEconomicRegime>;
   fiscal_reports?: JsonObject[];
+  market_reports?: MarketMonthlyReport[];
   op_log: StateOp[];
   political_effects?: Record<Id, { target: Id; effect: Id; starts_at_tick: number; ends_before_tick: number }>;
   conservation_reports: Amounts[];

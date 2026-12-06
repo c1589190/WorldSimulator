@@ -5,14 +5,14 @@ import type { Journal } from "./ledger.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { cheapestRoutes, type SeasonLogistics } from "./logistics.js";
 import { offerLimit, type BuyIntent, type SellOffer } from "./market.js";
-import { currencyScale, exchange, sameCurrency } from "./monetary.js";
+import { resolveMarketDecree } from "./market-decree.js";
+import { currencyAuthority, currencyScale, exchange, sameCurrency } from "./monetary.js";
 import type { EconomyPolicies } from "./policies.js";
 import type { FxPressure } from "./portfolio-exchange.js";
 import { installedScale, type UnitProduction } from "./production.js";
 import { inputRetention, referencePrice } from "./rounds.js";
 import { payableQuantity, settlePayments } from "./settlement.js";
 import { compareIds, type WorldState } from "./snapshot.js";
-import { countryBanInventory, countryBanPortfolioExchange, countryLtvLimit } from "./state-economy.js";
 import { addAmount, amount, economicTick, orderedKeys, orderedValues, population, QUANTITY_EPSILON } from "./state.js";
 import { beginExpansion } from "./transitions.js";
 
@@ -72,7 +72,11 @@ function popWealth(world: WorldState, pop: Pop): { total: number; ownedCapital: 
     if (!wallet || !pop.currency) return sum;
     return sum + (exchange(world, spendableMoney(wallet, world), code, pop.currency) ?? 0);
   }, 0);
-  return { total: liquid + ownedCapital + trading + foreign, ownedCapital };
+  const foreignCash = Object.entries(pop.cash_by_currency ?? {}).reduce((sum, [code, qty]) => {
+    if (!pop.currency || qty <= QUANTITY_EPSILON) return sum;
+    return sum + (exchange(world, qty, code, pop.currency) ?? 0);
+  }, 0);
+  return { total: liquid + foreignCash + ownedCapital + trading + foreign, ownedCapital };
 }
 
 /** Compute live traded-goods purchasing-power ratio of `target` currency relative to `base` currency (values < 1 mean `target` is overvalued vs goods). */
@@ -203,7 +207,8 @@ function startInvestment(
   const publicPipeline = disclosure ? orderedValues(world.expansion_orders).filter(order => order.operator_id === enterprise.id &&
     (order.started_month ?? -Infinity) + visibleAfter <= economicTick(world))
     .reduce((sum, order) => sum + order.delta_capacity / recipe.fund_per_scale, 0) : 0;
-  const banFx = countryBanPortfolioExchange(world, pop.country_id, Boolean(policies.ban_portfolio_exchange));
+  const popDecree = world.market_zones[pop.market_zone_id]?.decree;
+  const banFx = policies.ban_portfolio_exchange ?? popDecree?.ban_portfolio_exchange ?? false;
   const same = sameCurrency(world, enterprise, pop);
   const rate = same ? 1 : exchange(world, 1, pop.currency!, enterprise.currency!);
   if (!rate || (!same && (banFx || !reserveWindow(world, pop.currency!, enterprise.currency!)))) return false;
@@ -217,7 +222,8 @@ function startInvestment(
   const bank = pool?.actor_type === "credit_pool" && sameCurrency(world, pool, enterprise) ? pool : undefined;
   const capitalCost = terms.cost_per_capacity;
   const value = Math.max(capitalCost * 0.35, original.valuation_per_unit);
-  const ltvLimit = countryLtvLimit(world, enterprise.country_id, policies.ltv_limit);
+  const entDecree = resolveMarketDecree(world, enterprise.market_zone_id);
+  const ltvLimit = policies.ltv_limit ?? entDecree.ltv_limit;
   const debtPerCapacity = Math.min(capitalCost * 0.75, value * (ltvLimit ?? 0.7));
   const plannedCapacity = Math.max(0, choice.quantity * recipe.fund_per_scale - publicPipeline * recipe.fund_per_scale);
   const leverage = bank ? lendingCapacity(bank, plannedCapacity * debtPerCapacity) : 0;
@@ -352,9 +358,10 @@ export function allocateHouseholdCapital(world: WorldState, policies: EconomyPol
       popInfo.perCapita >= 1.8 * zoneStats.mean ||
       popInfo.ownedCapital / Math.max(1, population(pop)) >= 1.8 * zoneStats.mean
     );
-    const banFx = countryBanPortfolioExchange(world, pop.country_id, Boolean(policies.ban_portfolio_exchange));
-    const banInv = countryBanInventory(world, pop.country_id, Boolean(policies.ban_inventory_investment));
-    const ltvLimit = countryLtvLimit(world, pop.country_id, policies.ltv_limit);
+    const decree = resolveMarketDecree(world, zone.id);
+    const banFx = Boolean(policies.ban_portfolio_exchange ?? decree.ban_portfolio_exchange);
+    const banInv = Boolean(policies.ban_inventory_investment ?? decree.ban_inventory_investment);
+    const ltvLimit = policies.ltv_limit ?? decree.ltv_limit;
     const options: Opportunity[] = riskEligible ? industrial.filter(choice => {
       const issuer = world.actors[choice.unit.operator_id]!;
       return sameCurrency(world, issuer, pop) || (!banFx && pop.currency && issuer.currency &&
@@ -451,6 +458,7 @@ export function allocateHouseholdCapital(world: WorldState, policies: EconomyPol
     const money = world.monetary;
     if (money && pop.currency && !banFx) for (const code of orderedKeys(money.currencies)) {
       if (code === pop.currency) continue;
+      if (currencyAuthority(world, code)?.fx_regime === "fixed") continue;
       const price = exchange(world, 1, code, pop.currency);
       const history = money.rate_history?.at(-2);
       const old = history?.[code] && history[pop.currency] ? history[code]! / history[pop.currency]! : price;

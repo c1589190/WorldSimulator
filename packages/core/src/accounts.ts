@@ -107,16 +107,26 @@ export function recordAccounts(
     const publicBonds = sumAmounts(actor.public_bonds ?? {});
     const publicDebt = sumAmounts(actor.public_debt ?? {});
     const issued = actor.issued_currency_liability ?? 0;
-    const netWorth = liquidMoney(actor) + closingValue + loanAssets + fundValue + receivables + publicBonds -
+    const foreignCashInNative = world.monetary && actor.currency && actor.cash_by_currency
+      ? orderedKeys(actor.cash_by_currency).reduce((sum, code) =>
+          sum + (exchange(world, amount(actor.cash_by_currency!, code), code, actor.currency!) ?? 0), 0)
+      : 0;
+    const netWorth = liquidMoney(actor) + foreignCashInNative + closingValue + loanAssets + fundValue + receivables + publicBonds -
       sumAmounts(actor.loans) - depositLiabilities - payables - publicDebt - issued;
     const reference = world.monetary?.reporting_currency ?? world.monetary?.reference_currency;
     const rate = reference && actor.currency ? exchange(world, 1, actor.currency, reference) : undefined;
     const oldRate = reference && actor.currency ? (priorRates.get(actor.id) ?? exchange(opening, 1, actor.currency, reference)) : undefined;
+    const openingForeignCash = world.monetary && actor.currency && original?.cash_by_currency
+      ? orderedKeys(original.cash_by_currency).reduce((sum, code) =>
+          sum + (exchange(opening, amount(original.cash_by_currency!, code), code, actor.currency!) ?? 0), 0)
+      : 0;
+    const hasForeignCash = Boolean(actor.cash_by_currency && orderedKeys(actor.cash_by_currency).length > 0);
     return {
       ...(reference ? { currency: actor.currency!, reporting_currency: reference, reporting_rate: rate ?? null,
-        reporting_cash: rate === undefined ? null : actor.cash * rate,
+        reporting_cash: rate === undefined ? null : (actor.cash + foreignCashInNative) * rate,
         reporting_net_worth: rate === undefined ? null : netWorth * rate,
-        opening_cash_fx_revaluation: rate === undefined || oldRate === undefined ? null : (original?.cash ?? 0) * (rate - oldRate) } : {}),
+        opening_cash_fx_revaluation: rate === undefined || oldRate === undefined ? null : ((original?.cash ?? 0) + openingForeignCash) * (rate - oldRate) } : {}),
+      ...(hasForeignCash ? { cash_by_currency: actor.cash_by_currency } : {}),
       tick: world.tick, actor_id: actor.id, country_id: actor.country_id, actor_type: actor.actor_type,
       ...(world.economy_month === undefined ? {} : { month: world.economy_month, public_bonds: publicBonds, public_debt: publicDebt,
         issued_currency_liability: issued, inventory_cost_of_sales: amount(tradingByActor, actor.id) }),

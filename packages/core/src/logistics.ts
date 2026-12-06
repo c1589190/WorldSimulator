@@ -1,13 +1,14 @@
 import { effectiveMandates, effectivePriceCap, isEffective } from "./authority.js";
-import type { Actor, Commodity, Id, Mandate, TransitBatch, TransportLink } from "./domain.js";
-import { spendableMoney, transferMoney } from "./finance.js";
+import type { Actor, Amounts, Commodity, Id, Mandate, TransitBatch, TransportLink } from "./domain.js";
+import { marketSpendableBudget, payMarketObligation, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { canBuy, compareIntents, debitSale, offerLimit, type BuyIntent, type SellOffer } from "./market.js";
-import { exchange, linkFees, openingPrice, priceFloor } from "./monetary.js";
+import { marketUnitCurrency } from "./market-decree.js";
+import { exchange, linkFees, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
 import { payableQuantity, settlementBudget, settlePayments, shippingPayments, shippingReserveDemand, type CurrencyPayment, type Payment } from "./settlement.js";
 import { compareIds, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
-import { addAmount, copyWorld, economicTick, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
+import { addAmount, amount, copyWorld, economicTick, finiteQuantity, lookup, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
 
 export interface Route {
   readonly zone: Id;
@@ -201,6 +202,7 @@ function compareCandidates(a: Candidate, b: Candidate): number {
 export class SeasonLogistics {
   readonly localPurchases: { bid: FreightBid; seller_id: Id; qty: number; paid: number }[] = [];
   readonly filledOrders: { bid: FreightBid; seller_id: Id; qty: number; paid: number; seller_received: number; sale_basis: number }[] = [];
+  readonly turnoverByZoneCurrency = new Map<Id, Amounts>();
   readonly #remaining: Map<Id, number>;
   readonly #world: WorldState;
   readonly #journal: Journal;
@@ -306,7 +308,17 @@ export class SeasonLogistics {
     else recipient.tick_claim_income += paid;
   }
 
-  #dispatch(candidate: Candidate) {
+  #recordTurnover(zoneId: Id, currency: Id, qty: number): void {
+    if (!currency || qty <= QUANTITY_EPSILON) return;
+    let bucket = this.turnoverByZoneCurrency.get(zoneId);
+    if (!bucket) {
+      bucket = {};
+      this.turnoverByZoneCurrency.set(zoneId, bucket);
+    }
+    addAmount(bucket, currency, qty);
+  }
+
+  #dispatch(candidate: Candidate): boolean {
     const { offer, bid, route, quantity: qty, originPrice } = candidate;
     const world = this.#world;
     const { seller } = offer;
@@ -315,16 +327,44 @@ export class SeasonLogistics {
     const paymentType = bid.request.purpose.startsWith("procurement/") ? "procurement" : "market_trade";
     if (!route.links.length) {
       const reference = `LOCAL-${economicTick(world)}-${this.localPurchases.length + 1}`;
+      const buyerZone = world.market_zones[buyer.market_zone_id];
+      if (buyerZone?.decree) {
+        const unitCurr = marketUnitCurrency(buyerZone);
+        const targetCost = qty * originPrice;
+        const settled = payMarketObligation(world, buyer, seller, buyerZone.id, targetCost, paymentType, this.#journal, reference);
+        for (const curr of orderedKeys(settled.byCurrency)) {
+          this.#recordTurnover(buyerZone.id, curr, amount(settled.byCurrency, curr));
+        }
+        const actualQty = targetCost > QUANTITY_EPSILON ? qty * Math.min(1, settled.paidInUnit / targetCost) : 0;
+        if (actualQty <= QUANTITY_EPSILON) return false;
+        const sellerUnitCurr = world.monetary ? (seller.currency ?? unitCurr) : unitCurr;
+        const sellerCredit = world.monetary && sellerUnitCurr !== unitCurr
+          ? (exchange(world, settled.paidInUnit, unitCurr, sellerUnitCurr) ?? settled.paidInUnit)
+          : settled.paidInUnit;
+        seller.tick_operating_income += sellerCredit;
+        const basis = withdrawInventoryCost(world, seller, good.id, actualQty, offer.request.stock_bucket);
+        debitSale(seller, good.id, actualQty, offer.request.stock_bucket);
+        receiveInventory(world, buyer, good.id, actualQty, bid.request.destination_bucket, settled.paidInUnit);
+        const fill = { bid: bid.request, seller_id: seller.id, qty: actualQty, paid: settled.paidInUnit, seller_received: settled.paidInUnit, sale_basis: basis };
+        this.localPurchases.push(fill);
+        this.filledOrders.push(fill);
+        offer.remaining = Math.max(0, offer.remaining - actualQty);
+        bid.remaining = Math.max(0, bid.remaining - actualQty);
+        bid.budget = Math.max(0, bid.budget - settled.paidInUnit);
+        return true;
+      }
       let cost = qty * originPrice;
       let received = cost;
       if (candidate.payment) {
         const settled = settlePayments(world, buyer, candidate.payment, qty, this.#journal, reference);
         cost = settled.cost;
         received = settled.payments.reduce((sum, line) => sum + line.received, 0);
+        for (const line of settled.payments) this.#recordTurnover(buyer.market_zone_id, line.payer_currency, line.paid);
       } else {
         const paid = transferMoney(world, buyer, seller, cost, paymentType, this.#journal, reference);
         if (cost - paid > QUANTITY_EPSILON) throw new Error(`本地补库扣款不符 ${reference}`);
         seller.tick_operating_income += paid;
+        if (world.monetary && buyer.currency) this.#recordTurnover(buyer.market_zone_id, buyer.currency, paid);
       }
       const basis = withdrawInventoryCost(world, seller, good.id, qty, offer.request.stock_bucket);
       debitSale(seller, good.id, qty, offer.request.stock_bucket);
@@ -335,7 +375,7 @@ export class SeasonLogistics {
       offer.remaining -= qty;
       bid.remaining -= qty;
       bid.budget = Math.max(0, bid.budget - cost);
-      return;
+      return true;
     }
     const path = route.links.map(id => requireEntry(world.transport_links, id, "通道"));
     for (const link of path) {
@@ -393,6 +433,7 @@ export class SeasonLogistics {
     bid.remaining -= qty;
     bid.budget = Math.max(0, bid.budget - cost);
     this.filledOrders.push({ bid: bid.request, seller_id: seller.id, qty, paid: cost, seller_received: received, sale_basis: basis });
+    return true;
   }
 
   transferStock(
@@ -479,16 +520,18 @@ export class SeasonLogistics {
     const connected = bid.request.restock_within_ticks !== undefined;
     const local = route.links.length === 0;
     if (local && offer.seller.id === bid.buyer.id) return undefined;
-    const localPrice = Math.max(priceFloor(world, origin.id), lookup(origin.prices, good.id) ?? openingPrice(world, origin.id, good));
-    const targetPrice = Math.max(priceFloor(world, target.id), lookup(target.prices, good.id) ?? openingPrice(world, target.id, good));
+    const originCurr = marketUnitCurrency(origin);
+    const targetCurr = marketUnitCurrency(target);
+    const localPrice = Math.max(priceFloor(world, origin.id), lookup(origin.prices, good.id) ?? liveParityPrice(world, origin.id, good));
+    const targetPrice = Math.max(priceFloor(world, target.id), lookup(target.prices, good.id) ?? liveParityPrice(world, target.id, good));
     const cap = effectivePriceCap(world, target.id, good.id) ?? Infinity;
     const terms = world.monetary?.invoices?.filter(item => item.from_zone === origin.id && item.to_zone === target.id);
     const invoice = terms?.find(item => item.good_id === good.id) ?? terms?.find(item => !item.good_id);
-    const invoiceCurrency = local ? origin.currency : invoice?.currency ?? origin.currency;
+    const invoiceCurrency = local ? originCurr : invoice?.currency ?? originCurr;
     const asking = connected ? offer.request.quote ?? Math.max(localPrice, offer.request.minimum_price ?? 0) : localPrice;
-    const quote = local ? asking : invoice?.unit_price ?? exchange(world, asking, origin.currency, invoiceCurrency);
+    const quote = local ? asking : invoice?.unit_price ?? exchange(world, asking, originCurr, invoiceCurrency);
     const originPrice = world.monetary && quote !== undefined
-      ? exchange(world, quote, invoiceCurrency, target.currency) : world.monetary ? undefined : asking;
+      ? exchange(world, quote, invoiceCurrency, targetCurr) : world.monetary ? undefined : asking;
     const block = JSON.stringify([origin.id, good.id]);
     if (originPrice === undefined || quote === undefined) {
       this.#blocked.set(block, "missing_quote");
@@ -509,27 +552,30 @@ export class SeasonLogistics {
     const convergenceLimit = connected ? Infinity :
       offer.request.qty * Math.min(1, 0.25 + 0.45 * margin / originPrice);
     const maxLoad = Math.min(...route.links.map(id => this.#remaining.get(id)!));
+    const buyerBudgetCap = local && origin.decree
+      ? marketSpendableBudget(world, bid.buyer, origin.id)
+      : settlementBudget(world, bid.buyer);
     let qty = Math.min(
       offer.remaining, offerLimit(offer.seller, good.id, offer.request.stock_bucket), bid.remaining,
-      Math.min(bid.budget, settlementBudget(world, bid.buyer)) / price, maxLoad / good.unit_transport_load,
+      Math.min(bid.budget, buyerBudgetCap) / price, maxLoad / good.unit_transport_load,
       Math.max(0, convergenceLimit - (used.get(corridor) ?? 0)),
     );
     let payment: Payment[] | undefined;
-    if (world.monetary) {
+    if (world.monetary && !(local && origin.decree)) {
       payment = [{ recipient: offer.seller, category: bid.request.purpose.startsWith("procurement/") ? "procurement" : "market_trade",
         currency: invoiceCurrency, perUnit: quote },
         ...shippingPayments(world, bid.buyer, route.links.map(id => world.transport_links[id]!))];
       if (!quoteOnly) {
-        const payable = payableQuantity(world, bid.buyer, payment, qty, bid.budget);
+        const payable = payableQuantity(world, bid.buyer, payment, qty, bid.budget, this.#journal);
         qty = payable.qty;
         if (qty <= QUANTITY_EPSILON && payable.reason) this.#blocked.set(block, payable.reason);
       }
     }
     if (qty <= QUANTITY_EPSILON) return undefined;
     const rank = local ? 0 : Math.max(...authorizedPriority.map(pass => pass.params.transport_priority ?? 0));
-    const reportingMargin = world.monetary ? exchange(world, margin, target.currency, world.monetary.reference_currency) : margin;
+    const reportingMargin = world.monetary ? exchange(world, margin, targetCurr, world.monetary.reference_currency) : margin;
     return { offer, bid, route, quantity: qty, originPrice, score: (reportingMargin ?? margin) / good.unit_transport_load,
-      ...(reportingMargin === undefined ? { score_currency: target.currency } : {}), ...(payment ? { payment } : {}),
+      ...(reportingMargin === undefined ? { score_currency: targetCurr } : {}), ...(payment ? { payment } : {}),
       rank: foodPriority ? Math.min(-1, rank) : rank, corridor };
   }
 
@@ -560,9 +606,11 @@ export class SeasonLogistics {
       for (const qty of [request.desired_qty, request.budget, request.max_price]) finiteQuantity(qty, "运输需求");
       const buyer = requireEntry(world.actors, request.buyer_id, "进口方");
       const good = requireEntry(world.commodities, request.good_id, "商品");
-      const price = world.market_zones[buyer.market_zone_id]?.prices[good.id] ?? openingPrice(world, buyer.market_zone_id, good);
+      const buyerZone = world.market_zones[buyer.market_zone_id];
+      const price = buyerZone?.prices[good.id] ?? openingPrice(world, buyer.market_zone_id, good);
       const eligible = good.trade_access === "public" || (world.economy_month !== undefined && request.restock_within_ticks !== undefined);
-      const qty = (!world.monetary || buyer.currency === world.market_zones[buyer.market_zone_id]?.currency) && canBuy(world, buyer, good) && eligible && request.max_price > 0
+      const currencyOk = !world.monetary || Boolean(buyerZone?.decree) || buyer.currency === buyerZone?.currency;
+      const qty = currencyOk && canBuy(world, buyer, good) && eligible && request.max_price > 0
         ? request.restock_within_ticks !== undefined ? request.desired_qty :
           Math.min(request.desired_qty, request.budget / Math.min(Math.max(priceFloor(world, buyer.market_zone_id), price), request.max_price)) : 0;
       this.#diagnostic(buyer.market_zone_id, good.id).effective_demand += qty;
@@ -588,7 +636,8 @@ export class SeasonLogistics {
         else if (!best || compareCandidates(candidate, best) < 0) best = candidate;
       };
       for (const offer of stock) {
-        if (offer.remaining <= QUANTITY_EPSILON || (world.monetary && offer.seller.currency !== world.market_zones[offer.seller.market_zone_id]?.currency)) continue;
+        const sellerZone = world.market_zones[offer.seller.market_zone_id];
+        if (offer.remaining <= QUANTITY_EPSILON || (world.monetary && !sellerZone?.decree && offer.seller.currency !== sellerZone?.currency)) continue;
         const origin = offer.seller.market_zone_id;
         for (const buyer of ordersByGood.get(offer.request.good_id) ?? []) {
           if (buyer.remaining <= QUANTITY_EPSILON || (world.economy_month !== undefined && buyer.budget <= QUANTITY_EPSILON)) continue;
@@ -616,15 +665,16 @@ export class SeasonLogistics {
           if (offer.remaining <= QUANTITY_EPSILON || bid.remaining <= QUANTITY_EPSILON || bid.budget <= QUANTITY_EPSILON) continue;
           const candidate = this.#candidate(offer, bid, route, used);
           if (!candidate) continue;
-          this.#dispatch(candidate);
-          used.set(candidate.corridor, (used.get(candidate.corridor) ?? 0) + candidate.quantity);
-          cleared = true;
+          if (this.#dispatch(candidate)) {
+            used.set(candidate.corridor, (used.get(candidate.corridor) ?? 0) + candidate.quantity);
+            cleared = true;
+          }
         }
         if (cleared) continue;
         break;
       }
       if (!best) break;
-      this.#dispatch(best);
+      if (!this.#dispatch(best)) break;
       used.set(best.corridor, (used.get(best.corridor) ?? 0) + best.quantity);
     }
 

@@ -2,18 +2,37 @@ import type { Actor, Commodity, Id, TransportLink } from "./domain.js";
 import type { CanonicalWorldSnapshot, WorldState } from "./snapshot.js";
 import { lookup, orderedValues, requireEntry } from "./state.js";
 
+export interface CurrencyAuthority {
+  readonly currency_id: Id;
+  readonly issuer_country_id: Id;
+  readonly issuer_org_id: Id;
+  readonly reserve_org_id?: Id | null;
+  policy_rate: number;
+  discount_window_enabled: boolean;
+  lolr_collateral_haircut: number;
+  lolr_monthly_limit: number;
+  monetization_limit_per_quarter: number;
+  fx_regime: "floating" | "managed" | "fixed";
+  fx_band?: { lower: number | null; upper: number | null };
+}
+
 export interface MonetarySystem {
   version: "fixed-v1" | "market-v1";
   reference_currency: Id;
   reporting_currency?: Id;
-  currencies: Record<Id, { name: string; decimals: number; opening_rate: number }>;
+  currencies: Record<Id, { name: string; decimals: number; opening_rate: number; issuer_country_id?: Id }>;
   rates: Record<Id, { rate: number; source: string; effective_date: string; version: Id }>;
   reserves: Record<Id, Id>;
   /** When present, only these directed conversions can be executed. */
-  channels?: { from: Id; to: Id; receive_account: Id; pay_account: Id }[];
+  channels?: { from: Id; to: Id; receive_account: Id; pay_account: Id; monthly_quota?: number }[];
   invoices?: { from_zone: Id; to_zone: Id; good_id?: Id; currency: Id; unit_price?: number }[];
   order_book?: Record<Id, { demand: number; supply: number; private_sales?: number; thin: boolean }>;
   rate_history?: Record<Id, number>[];
+  authorities?: Record<Id, CurrencyAuthority>;
+}
+
+export function currencyAuthority(world: CanonicalWorldSnapshot, currencyId: Id | undefined): CurrencyAuthority | undefined {
+  return currencyId ? lookup(world.monetary?.authorities ?? {}, currencyId) : undefined;
 }
 
 export function actorCurrency(world: CanonicalWorldSnapshot, actor: Readonly<Actor>): Id | undefined {
@@ -78,14 +97,31 @@ export function exchange(world: CanonicalWorldSnapshot, qty: number, from: Id, t
 }
 
 export function openingPrice(world: CanonicalWorldSnapshot, zone: Id, good: Readonly<Commodity>): number {
-  const currency = world.market_zones[zone]?.currency;
+  const market = world.market_zones[zone];
+  const currency = market?.decree?.unit_of_account ?? market?.currency;
   const rate = world.monetary && currency ? lookup(world.monetary.currencies, currency)?.opening_rate : undefined;
   return good.base_price / (rate ?? 1);
 }
 
+export function liveParityPrice(world: CanonicalWorldSnapshot, zone: Id, good: Readonly<Commodity>): number {
+  const market = world.market_zones[zone];
+  const currency = market?.decree?.unit_of_account ?? market?.currency;
+  const rate = world.monetary && currency
+    ? (world.economy_month !== undefined
+        ? lookup(world.monetary.rates, currency)?.rate ?? lookup(world.monetary.currencies, currency)?.opening_rate
+        : lookup(world.monetary.currencies, currency)?.opening_rate)
+    : undefined;
+  return good.base_price / (rate ?? 1);
+}
+
 export function priceFloor(world: CanonicalWorldSnapshot, zone: Id): number {
-  const currency = world.market_zones[zone]?.currency;
-  const rate = world.monetary && currency ? lookup(world.monetary.currencies, currency)?.opening_rate : undefined;
+  const market = world.market_zones[zone];
+  const currency = market?.decree?.unit_of_account ?? market?.currency;
+  const rate = world.monetary && currency
+    ? (world.economy_month !== undefined
+        ? lookup(world.monetary.rates, currency)?.rate ?? lookup(world.monetary.currencies, currency)?.opening_rate
+        : lookup(world.monetary.currencies, currency)?.opening_rate)
+    : undefined;
   return 0.05 / (rate ?? 1);
 }
 
@@ -130,14 +166,54 @@ export function validateMonetary(world: WorldState): void {
   for (const row of money.channels ?? []) {
     const key = JSON.stringify([row.from, row.to]);
     if (row.from === row.to || channels.has(key)) throw new Error("重复或同币清算渠道");
+    if (row.monthly_quota !== undefined && (!Number.isFinite(row.monthly_quota) || row.monthly_quota < 0)) {
+      throw new Error("外汇通道月配额无效");
+    }
     channels.add(key);
     reserve(row.from, row.receive_account);
     reserve(row.to, row.pay_account);
   }
-  for (const zone of orderedValues(world.market_zones)) currency(zone.currency);
+  for (const [id, auth] of Object.entries(money.authorities ?? {})) {
+    if (id !== auth.currency_id) throw new Error(`货币发行权限键不一致 ${id}`);
+    currency(auth.currency_id);
+    const issuer = requireEntry(world.actors, auth.issuer_org_id, "货币发行机构");
+    if (issuer.actor_type !== "organization" || issuer.org_kind !== "issuer" || issuer.currency !== auth.currency_id) {
+      throw new Error(`货币发行机构无效 ${id}`);
+    }
+    if (auth.reserve_org_id) {
+      const res = requireEntry(world.actors, auth.reserve_org_id, "货币储备账户");
+      if (res.actor_type !== "organization" || res.currency !== auth.currency_id) {
+        throw new Error(`货币储备账户无效 ${id}`);
+      }
+    }
+    if (!Number.isFinite(auth.policy_rate) || auth.policy_rate < 0 ||
+      !Number.isFinite(auth.lolr_collateral_haircut) || auth.lolr_collateral_haircut < 0 || auth.lolr_collateral_haircut > 1 ||
+      !Number.isFinite(auth.lolr_monthly_limit) || auth.lolr_monthly_limit < 0 ||
+      !Number.isFinite(auth.monetization_limit_per_quarter) || auth.monetization_limit_per_quarter < 0 ||
+      !["floating", "managed", "fixed"].includes(auth.fx_regime)) {
+      throw new Error(`货币制度参数无效 ${id}`);
+    }
+  }
+  for (const zone of orderedValues(world.market_zones)) {
+    currency(zone.currency);
+    if (zone.price_currency !== undefined) currency(zone.price_currency);
+    if (zone.decree) {
+      currency(zone.decree.unit_of_account);
+      if (!zone.decree.tax_currencies.length) throw new Error(`市场法令缺少纳税币种 ${zone.id}`);
+      for (const code of zone.decree.tax_currencies) currency(code);
+      if (zone.decree.settlement_policy.mode === "multi_currency" && zone.decree.settlement_policy.allowed_currencies !== "any") {
+        for (const code of zone.decree.settlement_policy.allowed_currencies) currency(code);
+      }
+    }
+  }
   const ownedWallets = new Set<Id>();
   for (const actor of orderedValues(world.actors)) {
     currency(actor.currency);
+    for (const [code, qty] of Object.entries(actor.cash_by_currency ?? {})) {
+      currency(code);
+      if (code === actor.currency) throw new Error(`多币钱包不得重复存放记账本币 ${actor.id}/${code}`);
+      if (!Number.isFinite(qty) || qty < 0) throw new RangeError(`多币钱包余额无效 ${actor.id}/${code}`);
+    }
     const check = (id: Id) => {
       if (!sameCurrency(world, actor, requireEntry(world.actors, id, "本币合同主体"))) throw new Error(`本币合同币种不符 ${actor.id}/${id}`);
     };
@@ -164,9 +240,16 @@ export function validateMonetary(world: WorldState): void {
   for (const claim of orderedValues(world.claims)) {
     const payer = requireEntry(world.actors, claim.payer_id, "索取支付方");
     const payee = requireEntry(world.actors, claim.payee_id, "索取权人");
-    if (claim.asset === "money" && !sameCurrency(world, payer, payee)) throw new Error(`仅支持本币索取权 ${claim.id}`);
+    if (claim.currency !== undefined) currency(claim.currency);
+    else if (claim.asset === "money" &&
+      !world.market_zones[payer.market_zone_id]?.decree &&
+      !world.market_zones[payee.market_zone_id]?.decree &&
+      !sameCurrency(world, payer, payee)) {
+      throw new Error(`仅支持本币索取权 ${claim.id}`);
+    }
   }
   for (const unit of orderedValues(world.units)) {
+    if (world.market_zones[unit.market_zone_id]?.decree !== undefined) continue;
     const operator = requireEntry(world.actors, unit.operator_id, "经营者");
     if (operator.currency !== world.market_zones[unit.market_zone_id]?.currency ||
       unit.labor_bindings.some(binding => !sameCurrency(world, operator, requireEntry(world.actors, binding.pop_id, "工人")))) {

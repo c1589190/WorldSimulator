@@ -1,10 +1,11 @@
 import type { Actor, Amounts, CreditPool, Id, Pop } from "./domain.js";
 import { householdRiskSurplus } from "./dynamic-capital.js";
-import { poolLoans, spendableMoney, transferMoney } from "./finance.js";
+import { poolLoans, spendableMoney, spendableMoneyInCurrency, transferCashInCurrency, transferMoney } from "./finance.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
 import type { FreightBid, SeasonLogistics } from "./logistics.js";
-import { actorCurrency, currencyScale, exchange, quantizeMoney, sameCurrency } from "./monetary.js";
+import { hasMarketDecrees, marketUnitCurrency, resolveMarketDecree, type MarketMonthlyReport } from "./market-decree.js";
+import { actorCurrency, currencyAuthority, currencyScale, exchange, quantizeMoney, sameCurrency } from "./monetary.js";
 import type { EconomyPolicies, ReservePolicy } from "./policies.js";
 import type { UnitProduction } from "./production.js";
 import { referencePrice } from "./rounds.js";
@@ -186,10 +187,12 @@ export interface CountryFiscalSnapshot {
   avg_price_index: number;
 }
 
-/** Merge persistent country regimes from `world.state_economy` with explicit per-turn `options.policies` overrides. */
+/** Merge persistent country regimes from `world.state_economy` and `zone.decree` with explicit per-turn `options.policies` overrides. */
 export function resolveDynamicPolicies(world: WorldState, override?: EconomyPolicies): EconomyPolicies {
-  const regimes = world.state_economy;
-  if (!regimes || !orderedKeys(regimes).length) return override ?? {};
+  const regimes = world.state_economy ?? {};
+  const decreeZones = orderedValues(world.market_zones).filter(zone => zone.decree !== undefined);
+  const hasAuthorities = Boolean(world.monetary?.authorities && orderedKeys(world.monetary.authorities).length);
+  if (!orderedKeys(regimes).length && !decreeZones.length && !hasAuthorities) return override ?? {};
 
   const minimumWages: Amounts = {};
   const wagePriorityZones = new Set<Id>(override?.labor_market?.wage_priority_zones ?? []);
@@ -200,6 +203,10 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
   let banInventory = override?.ban_inventory_investment;
   let banPortfolio = override?.ban_portfolio_exchange;
   let fxMarket = override?.fx_market;
+
+  const regimesByCurrency: Record<Id, "floating" | "managed" | "fixed"> = {};
+  const lowerRates: Record<Id, number> = {};
+  const upperRates: Record<Id, number> = {};
 
   for (const countryId of orderedKeys(regimes)) {
     const regime = regimes[countryId]!;
@@ -223,19 +230,62 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
         }
       }
     }
-    if (!fxMarket && world.monetary) {
-      const zone = orderedValues(world.market_zones).find(z => z.country_id === countryId);
-      const code = zone?.currency;
-      if (regime.central_bank.fx_regime === "fixed") {
-        fxMarket = { regime: "fixed" };
-      } else if (regime.central_bank.fx_regime === "managed" && code && regime.central_bank.fx_band) {
-        fxMarket = {
-          regime: "managed",
-          ...(regime.central_bank.fx_band.lower !== null && { lower_rates: { [code]: regime.central_bank.fx_band.lower } }),
-          ...(regime.central_bank.fx_band.upper !== null && { upper_rates: { [code]: regime.central_bank.fx_band.upper } }),
-        };
+    if (world.monetary) {
+      const countryZones = orderedValues(world.market_zones).filter(z => z.country_id === countryId);
+      const codes = new Set<Id>(countryZones.map(z => marketUnitCurrency(z)));
+      for (const [code, spec] of Object.entries(world.monetary.currencies)) {
+        if (spec.issuer_country_id === countryId) codes.add(code);
+      }
+      for (const code of codes) {
+        regimesByCurrency[code] = regime.central_bank.fx_regime;
+        if (regime.central_bank.fx_regime === "managed" && regime.central_bank.fx_band) {
+          if (regime.central_bank.fx_band.lower !== null) lowerRates[code] = regime.central_bank.fx_band.lower;
+          if (regime.central_bank.fx_band.upper !== null) upperRates[code] = regime.central_bank.fx_band.upper;
+        }
       }
     }
+  }
+
+  for (const zone of decreeZones) {
+    const decree = zone.decree!;
+    if (decree.minimum_wage > 0) minimumWages[zone.id] = Math.max(minimumWages[zone.id] ?? 0, decree.minimum_wage);
+    if (decree.wage_priority) wagePriorityZones.add(zone.id);
+    if (decree.ltv_limit !== undefined && ltvLimit === undefined) ltvLimit = decree.ltv_limit;
+    if (decree.deposit_insurance && depositInsurance === undefined) depositInsurance = true;
+    if (decree.ban_inventory_investment && banInventory === undefined) banInventory = true;
+    if (decree.ban_portfolio_exchange && banPortfolio === undefined) banPortfolio = true;
+    if (decree.min_reserve_ratio > 0) {
+      for (const actor of orderedValues(world.actors)) {
+        if (actor.actor_type === "credit_pool" && actor.market_zone_id === zone.id) {
+          minReserveRatio[actor.id] = Math.max(minReserveRatio[actor.id] ?? 0, decree.min_reserve_ratio);
+        }
+      }
+    }
+  }
+
+  if (world.monetary?.authorities) {
+    for (const code of orderedKeys(world.monetary.authorities)) {
+      const auth = world.monetary.authorities[code]!;
+      regimesByCurrency[code] = auth.fx_regime;
+      if (auth.fx_regime === "managed" && auth.fx_band) {
+        if (auth.fx_band.lower !== null) lowerRates[code] = auth.fx_band.lower;
+        if (auth.fx_band.upper !== null) upperRates[code] = auth.fx_band.upper;
+      } else {
+        delete lowerRates[code];
+        delete upperRates[code];
+      }
+    }
+  }
+
+  if (!fxMarket && world.monetary && orderedKeys(regimesByCurrency).length) {
+    const uniqueRegimes = new Set(Object.values(regimesByCurrency));
+    const topRegime = uniqueRegimes.size === 1 ? [...uniqueRegimes][0]! : "floating";
+    fxMarket = {
+      regime: topRegime,
+      regimes_by_currency: regimesByCurrency,
+      ...(orderedKeys(lowerRates).length ? { lower_rates: lowerRates } : {}),
+      ...(orderedKeys(upperRates).length ? { upper_rates: upperRates } : {}),
+    };
   }
 
   for (const [zoneId, wage] of Object.entries(override?.labor_market?.minimum_wages ?? {})) {
@@ -262,24 +312,30 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
   };
 }
 
+function bankCentralBankPolicy(world: WorldState, pool: CreditPool) {
+  const auth = currencyAuthority(world, pool.currency);
+  if (auth) return auth;
+  return world.state_economy?.[pool.country_id]?.central_bank;
+}
+
 /**
  * Endogenously update commercial bank lending and deposit rates from central bank policy rate,
- * loan-to-deposit liquidity pressure, and solvency cushion (active for countries with `state_economy`).
+ * loan-to-deposit liquidity pressure, and solvency cushion (active for countries with `state_economy` or currency authorities).
  */
 export function updateBankInterestRates(world: WorldState): void {
-  const regimes = world.state_economy;
-  if (!regimes || world.economy_month === undefined) return;
+  if (world.economy_month === undefined) return;
   for (const actor of orderedValues(world.actors)) {
     if (actor.actor_type !== "credit_pool") continue;
-    const regime = regimes[actor.country_id];
-    if (!regime) continue;
+    const cb = bankCentralBankPolicy(world, actor);
+    if (!cb) continue;
     const pool: CreditPool = actor;
-    const cb = regime.central_bank;
+    const minReserve = Math.max(pool.reserve_ratio, resolveMarketDecree(world, pool.market_zone_id).min_reserve_ratio,
+      "min_reserve_ratio" in cb ? cb.min_reserve_ratio : 0);
     const deposits = sumAmounts(pool.deposits_in);
     const loans = poolLoans(pool);
     const ldr = deposits > QUANTITY_EPSILON ? loans / deposits : 0;
     const excessLiquidity = deposits > QUANTITY_EPSILON
-      ? Math.max(0, (pool.cash - deposits * Math.max(pool.reserve_ratio, cb.min_reserve_ratio)) / deposits)
+      ? Math.max(0, (pool.cash - deposits * minReserve) / deposits)
       : pool.cash > QUANTITY_EPSILON ? 0.5 : 0;
     const minCap = loans * Math.max(pool.min_capital_ratio, 0.04);
     const capitalStress = minCap > QUANTITY_EPSILON && pool.capital_equity < minCap * 1.5
@@ -834,9 +890,8 @@ export function provideLolrLiquidity(
   trackers: Map<Id, CountryFiscalSnapshot> | undefined, journal: Journal,
 ): number {
   if (world.economy_month === undefined || !world.monetary || shortfallCash <= QUANTITY_EPSILON) return 0;
-  const regime = world.state_economy?.[pool.country_id];
-  if (!regime || !regime.central_bank.discount_window_enabled) return 0;
-  const cb = regime.central_bank;
+  const cb = bankCentralBankPolicy(world, pool);
+  if (!cb || !cb.discount_window_enabled) return 0;
   const issuer = world.actors[cb.issuer_org_id];
   if (!issuer || issuer.actor_type !== "organization" || issuer.org_kind !== "issuer" || !sameCurrency(world, issuer, pool)) {
     return 0;
@@ -884,49 +939,128 @@ export function provideLolrLiquidity(
 
 /** Service and amortize outstanding Central Bank LOLR discount advances when banks hold excess cash. */
 export function serviceLolrAdvances(world: WorldState, journal: Journal): void {
-  const regimes = world.state_economy;
-  if (!regimes || world.economy_month === undefined || !world.monetary) return;
-  for (const countryId of orderedKeys(regimes)) {
-    const cb = regimes[countryId]!.central_bank;
+  if (world.economy_month === undefined || !world.monetary) return;
+  for (const pool of orderedValues(world.actors)) {
+    if (pool.actor_type !== "credit_pool") continue;
+    const cb = bankCentralBankPolicy(world, pool);
+    if (!cb) continue;
     const issuer = world.actors[cb.issuer_org_id];
-    if (!issuer || issuer.actor_type !== "organization" || issuer.org_kind !== "issuer") continue;
-    for (const pool of orderedValues(world.actors)) {
-      if (pool.actor_type !== "credit_pool" || pool.country_id !== countryId) continue;
-      const owed = amount(pool.public_debt ?? {}, issuer.id);
-      if (owed <= QUANTITY_EPSILON) continue;
-      const curr = actorCurrency(world, pool);
-      const scale = currencyScale(world, curr);
-      // Penalty Bagehot interest rate
-      const interest = quantizeMoney(world, curr, owed * (cb.policy_rate + 0.005), "round").qty;
-      if (interest > 0 && pool.cash >= interest) {
-        transferMoney(world, pool, issuer, interest, "loan_interest", journal, `LOLRINT/${pool.id}`);
-      }
-      if (pool.liquidity_suspended) continue;
-      const deposits = sumAmounts(pool.deposits_in);
-      const excessCash = Math.max(0, pool.cash - deposits * Math.max(pool.reserve_ratio, cb.min_reserve_ratio, 0.15));
-      const repay = quantizeMoney(world, curr, Math.min(owed, owed * 0.25, excessCash), "floor").qty;
-      if (repay <= QUANTITY_EPSILON || repay > (issuer.issued_currency_liability ?? 0)) continue;
-      pool.cash -= repay;
-      issuer.issued_currency_liability = (issuer.issued_currency_liability ?? 0) - repay;
-      addAmount(issuer.public_bonds ??= {}, pool.id, -repay);
-      addAmount(pool.public_debt ??= {}, issuer.id, -repay);
-      const minorUnits = scale ? Math.round(repay * scale) : undefined;
-      journal.push({
-        type: "money", category: "lolr_repayment", payer: pool.id, payee: null, qty: repay,
-        ...(minorUnits !== undefined ? { minor_units: minorUnits } : {}),
-        reference: `LOLRREPAY/${pool.id}`, currency: pool.currency!,
-        payer_liquid_delta: -repay, payee_liquid_delta: 0, base_delta: -repay,
-      });
+    if (!issuer || issuer.actor_type !== "organization" || issuer.org_kind !== "issuer" || !sameCurrency(world, issuer, pool)) continue;
+    const owed = amount(pool.public_debt ?? {}, issuer.id);
+    if (owed <= QUANTITY_EPSILON) continue;
+    const curr = actorCurrency(world, pool);
+    const scale = currencyScale(world, curr);
+    const interest = quantizeMoney(world, curr, owed * (cb.policy_rate + 0.005), "round").qty;
+    if (interest > 0 && pool.cash >= interest) {
+      transferMoney(world, pool, issuer, interest, "loan_interest", journal, `LOLRINT/${pool.id}`);
+    }
+    if (pool.liquidity_suspended) continue;
+    const deposits = sumAmounts(pool.deposits_in);
+    const minReserve = Math.max(pool.reserve_ratio, resolveMarketDecree(world, pool.market_zone_id).min_reserve_ratio, 0.15);
+    const excessCash = Math.max(0, pool.cash - deposits * minReserve);
+    const repay = quantizeMoney(world, curr, Math.min(owed, owed * 0.25, excessCash), "floor").qty;
+    if (repay <= QUANTITY_EPSILON || repay > (issuer.issued_currency_liability ?? 0)) continue;
+    pool.cash -= repay;
+    issuer.issued_currency_liability = (issuer.issued_currency_liability ?? 0) - repay;
+    addAmount(issuer.public_bonds ??= {}, pool.id, -repay);
+    addAmount(pool.public_debt ??= {}, issuer.id, -repay);
+    const minorUnits = scale ? Math.round(repay * scale) : undefined;
+    journal.push({
+      type: "money", category: "lolr_repayment", payer: pool.id, payee: null, qty: repay,
+      ...(minorUnits !== undefined ? { minor_units: minorUnits } : {}),
+      reference: `LOLRREPAY/${pool.id}`, currency: pool.currency!,
+      payer_liquid_delta: -repay, payee_liquid_delta: 0, base_delta: -repay,
+    });
+  }
+}
+
+export function initMarketTrackers(world: WorldState): Map<Id, MarketMonthlyReport> {
+  const trackers = new Map<Id, MarketMonthlyReport>();
+  if (world.economy_month === undefined) return trackers;
+  const month = economicTick(world);
+  for (const zone of orderedValues(world.market_zones)) {
+    const decree = resolveMarketDecree(world, zone.id);
+    trackers.set(zone.id, {
+      zone_id: zone.id,
+      month,
+      unit_of_account: decree.unit_of_account,
+      governance_status: decree.governance_status,
+      assessed_tax: 0,
+      collected_tax: 0,
+      turnover_by_currency: {},
+    });
+  }
+  return trackers;
+}
+
+function collectMarketTax(
+  world: WorldState, taxpayer: Actor, zoneId: Id, assessedInUnit: number, ref: Id, journal: Journal,
+  marketTrackers: Map<Id, MarketMonthlyReport> | undefined, fiscalTrackers: Map<Id, CountryFiscalSnapshot>,
+  taxKind: "sales" | "corporate" | "wealth" | "inventory",
+): number {
+  if (assessedInUnit <= QUANTITY_EPSILON) return 0;
+  const decree = resolveMarketDecree(world, zoneId);
+  const fiscal = decree.fiscal_account_id ? world.actors[decree.fiscal_account_id] : undefined;
+  if (!fiscal || taxpayer.id === fiscal.id) return 0;
+
+  const mTracker = marketTrackers?.get(zoneId);
+  if (mTracker) mTracker.assessed_tax += assessedInUnit;
+
+  const unitCurr = decree.unit_of_account;
+  let remainingInUnit = assessedInUnit;
+  let paidInUnit = 0;
+
+  if (!world.monetary) {
+    paidInUnit = transferMoney(world, taxpayer, fiscal, assessedInUnit, "tax", journal, ref);
+  } else {
+    for (const taxCurr of decree.tax_currencies) {
+      if (remainingInUnit <= QUANTITY_EPSILON) break;
+      const dueInTaxCurr = exchange(world, remainingInUnit, unitCurr, taxCurr);
+      if (dueInTaxCurr === undefined || dueInTaxCurr <= QUANTITY_EPSILON) continue;
+      const avail = spendableMoneyInCurrency(taxpayer, taxCurr, world);
+      if (avail <= QUANTITY_EPSILON) continue;
+      const paid = transferCashInCurrency(world, taxpayer, fiscal, taxCurr, Math.min(dueInTaxCurr, avail), "tax", journal, ref);
+      if (paid <= QUANTITY_EPSILON) continue;
+      const equiv = exchange(world, paid, taxCurr, unitCurr) ?? 0;
+      paidInUnit += equiv;
+      remainingInUnit = Math.max(0, remainingInUnit - equiv);
     }
   }
+
+  if (paidInUnit > QUANTITY_EPSILON) {
+    const fiscalCurr = fiscal.currency;
+    const fiscalCredit = world.monetary && fiscalCurr && fiscalCurr !== unitCurr
+      ? (exchange(world, paidInUnit, unitCurr, fiscalCurr) ?? paidInUnit)
+      : paidInUnit;
+    fiscal.tick_claim_income += fiscalCredit;
+    if (mTracker) mTracker.collected_tax += paidInUnit;
+    const fTracker = fiscalTrackers.get(fiscal.country_id);
+    if (fTracker) {
+      if (taxKind === "sales") fTracker.tax_sales += fiscalCredit;
+      else if (taxKind === "corporate") fTracker.tax_corporate += fiscalCredit;
+      else if (taxKind === "wealth") fTracker.tax_wealth += fiscalCredit;
+      else fTracker.tax_inventory += fiscalCredit;
+    }
+  }
+  return paidInUnit;
 }
 
 /** Collect market-stage sales/excise taxes and record actual market spending on standing budget procurements. */
 export function settleMarketFiscalEffects(
   world: WorldState, logistics: SeasonLogistics, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
+  marketTrackers?: Map<Id, MarketMonthlyReport>,
 ): void {
-  const regimes = world.state_economy;
-  if (!regimes || world.economy_month === undefined) return;
+  if (world.economy_month === undefined) return;
+  const regimes = world.state_economy ?? {};
+  const hasDecrees = hasMarketDecrees(world);
+  if (!orderedKeys(regimes).length && !hasDecrees) return;
+
+  for (const [zoneId, amounts] of logistics.turnoverByZoneCurrency) {
+    const mTracker = marketTrackers?.get(zoneId);
+    if (!mTracker) continue;
+    for (const curr of orderedKeys(amounts)) addAmount(mTracker.turnover_by_currency, curr, amount(amounts, curr));
+  }
+
   for (const fill of logistics.filledOrders) {
     const buyer = world.actors[fill.bid.buyer_id];
     const seller = world.actors[fill.seller_id];
@@ -948,12 +1082,21 @@ export function settleMarketFiscalEffects(
       }
     }
     if (!seller) continue;
+    const good = world.commodities[fill.bid.good_id];
+    if (!good) continue;
+    const sellerZone = world.market_zones[seller.market_zone_id];
+    if (sellerZone?.decree) {
+      const rate = sellerZone.decree.tax_code.sales_tax_by_good?.[good.id] ?? sellerZone.decree.tax_code.sales_tax_by_tier?.[good.tier] ?? 0;
+      if (rate > 0) {
+        collectMarketTax(world, seller, sellerZone.id, fill.seller_received * rate, `SALES/${good.id}`,
+          journal, marketTrackers, trackers, "sales");
+      }
+      continue;
+    }
     const regime = regimes[seller.country_id];
     if (!regime) continue;
     const treasury = world.actors[regime.tax_code.treasury_id];
     if (!treasury || seller.id === treasury.id || !sameCurrency(world, seller, treasury)) continue;
-    const good = world.commodities[fill.bid.good_id];
-    if (!good) continue;
     const rate = regime.tax_code.sales_tax_by_good?.[good.id] ?? regime.tax_code.sales_tax_by_tier?.[good.tier] ?? 0;
     if (!(rate > 0)) continue;
     const paid = transferMoney(world, seller, treasury, fill.seller_received * rate, "tax", journal, `SALES/${good.id}`);
@@ -963,13 +1106,15 @@ export function settleMarketFiscalEffects(
   }
 }
 
-/** Collect corporate net-profit tax, excess household wealth tax, and commercial inventory hoarding tax for countries with `state_economy`. */
+/** Collect corporate net-profit tax, excess household wealth tax, and commercial inventory hoarding tax. */
 export function collectDirectStateTaxes(
   world: WorldState, production: readonly UnitProduction[], logistics: SeasonLogistics,
-  trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
+  trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal, marketTrackers?: Map<Id, MarketMonthlyReport>,
 ): void {
-  const regimes = world.state_economy;
-  if (!regimes || world.economy_month === undefined) return;
+  if (world.economy_month === undefined) return;
+  const regimes = world.state_economy ?? {};
+  const hasDecrees = hasMarketDecrees(world);
+  if (!orderedKeys(regimes).length && !hasDecrees) return;
 
   const revenueByOperator = new Map<Id, number>();
   for (const fill of logistics.filledOrders) {
@@ -979,6 +1124,54 @@ export function collectDirectStateTaxes(
   for (const row of production) {
     costByOperator.set(row.operator, (costByOperator.get(row.operator) ?? 0) +
       (row.historical_input_cost ?? row.intermediate_value) + row.wages_accrued);
+  }
+
+  for (const zone of orderedValues(world.market_zones)) {
+    const decree = zone.decree;
+    if (!decree) continue;
+    const corpRate = decree.tax_code.corporate_profit_tax;
+    const wealthRate = decree.tax_code.wealth_tax_rate ?? 0;
+    const invTaxRate = decree.tax_code.inventory_tax_rate ?? 0;
+    const unitCurr = decree.unit_of_account;
+    for (const actor of orderedValues(world.actors)) {
+      if (actor.market_zone_id !== zone.id) continue;
+      if (actor.actor_type === "organization" && corpRate > 0) {
+        if (["state", "issuer", "fx_reserve", "foreign_wallet"].includes(actor.org_kind)) continue;
+        const grossRev = revenueByOperator.get(actor.id) ??
+          (world.monetary && actor.currency && actor.currency !== unitCurr
+            ? (exchange(world, actor.tick_operating_income, actor.currency, unitCurr) ?? actor.tick_operating_income)
+            : actor.tick_operating_income);
+        const netProfit = Math.max(0, grossRev - (costByOperator.get(actor.id) ?? 0));
+        if (netProfit > QUANTITY_EPSILON) {
+          collectMarketTax(world, actor, zone.id, netProfit * corpRate, `CORP/${actor.id}`,
+            journal, marketTrackers, trackers, "corporate");
+        }
+      } else if (actor.actor_type === "pop") {
+        if (wealthRate > 0) {
+          const { surplus } = householdRiskSurplus(world, actor);
+          if (surplus > QUANTITY_EPSILON) {
+            const ownedCapital = orderedValues(world.funds)
+              .filter(f => f.owner_id === actor.id && f.capacity > 0)
+              .reduce((s, f) => s + f.capacity * f.valuation_per_unit, 0);
+            const bondWealth = sumAmounts(actor.public_bonds ?? {});
+            const rawNative = Math.min(surplus, (surplus + ownedCapital + bondWealth) * wealthRate);
+            const dueInUnit = world.monetary && actor.currency && actor.currency !== unitCurr
+              ? (exchange(world, rawNative, actor.currency, unitCurr) ?? rawNative)
+              : rawNative;
+            collectMarketTax(world, actor, zone.id, dueInUnit, `WEALTH/${actor.id}`,
+              journal, marketTrackers, trackers, "wealth");
+          }
+        }
+        if (invTaxRate > 0) {
+          for (const goodId of orderedKeys(actor.trading_inventory ?? {})) {
+            const val = amount(actor.trading_inventory ?? {}, goodId) * referencePrice(world, zone.id, goodId);
+            if (val <= QUANTITY_EPSILON) continue;
+            collectMarketTax(world, actor, zone.id, val * invTaxRate, `HOARD/${goodId}`,
+              journal, marketTrackers, trackers, "inventory");
+          }
+        }
+      }
+    }
   }
 
   for (const countryId of orderedKeys(regimes)) {
@@ -991,6 +1184,7 @@ export function collectDirectStateTaxes(
     const corpRate = regime.tax_code.corporate_profit_tax;
     if (corpRate > 0) {
       for (const actor of orderedValues(world.actors)) {
+        if (world.market_zones[actor.market_zone_id]?.decree) continue;
         if (actor.country_id !== countryId || actor.actor_type !== "organization" || actor.id === treasury.id) continue;
         if (["state", "issuer", "fx_reserve", "foreign_wallet"].includes(actor.org_kind)) continue;
         if (!sameCurrency(world, actor, treasury)) continue;
@@ -1009,6 +1203,7 @@ export function collectDirectStateTaxes(
     const wealthRate = regime.tax_code.wealth_tax_rate ?? 0;
     const invTaxRate = regime.tax_code.inventory_tax_rate ?? 0;
     for (const actor of orderedValues(world.actors)) {
+      if (world.market_zones[actor.market_zone_id]?.decree) continue;
       if (actor.country_id !== countryId || actor.actor_type !== "pop" || !sameCurrency(world, actor, treasury)) continue;
       if (wealthRate > 0) {
         const { surplus } = householdRiskSurplus(world, actor);
@@ -1039,9 +1234,18 @@ export function collectDirectStateTaxes(
 /** Finalize monthly fiscal & macro-political feedback snapshots and store them in `world.fiscal_reports`. */
 export function finalizeFiscalSnapshots(
   world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
+  marketTrackers?: Map<Id, MarketMonthlyReport>,
 ): void {
+  if (world.economy_month === undefined) return;
+  if (marketTrackers?.size && hasMarketDecrees(world)) {
+    const mReports = world.market_reports ??= [];
+    for (const zoneId of orderedKeys(world.market_zones)) {
+      const mt = marketTrackers.get(zoneId);
+      if (mt) mReports.push({ ...mt, turnover_by_currency: { ...mt.turnover_by_currency } });
+    }
+  }
   const regimes = world.state_economy;
-  if (!regimes || !trackers.size || world.economy_month === undefined) return;
+  if (!regimes || !trackers.size) return;
   for (const event of journal) {
     if (event.type !== "money" || event.category !== "tariff" || !event.payee) continue;
     const recipient = world.actors[event.payee];
