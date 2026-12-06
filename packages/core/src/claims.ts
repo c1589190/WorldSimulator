@@ -1,7 +1,9 @@
 import { effectiveMandates, isEffective } from "./authority.js";
 import type { Actor, Claim, Id } from "./domain.js";
 import { spendableMoney, transferMoney } from "./finance.js";
+import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
+import { exchange, quantizeMoney } from "./monetary.js";
 import type { WorldState } from "./snapshot.js";
 import { addAmount, amount, comparePriority, lookup, QUANTITY_EPSILON, requireEntry } from "./state.js";
 
@@ -48,12 +50,13 @@ function assess(world: WorldState, claim: Claim, rawDue: number, available: numb
   return { claim, accrued, floor, agent, fee: authority?.fee_rate ?? 0, executable, allocation };
 }
 
-function sendInKind(payer: Actor, payee: Actor, asset: Id, qty: number, journal: Journal, ref: Id): number {
+function sendInKind(world: WorldState, payer: Actor, payee: Actor, asset: Id, qty: number, journal: Journal, ref: Id): number {
   if (payer.id === payee.id) return 0;
   const real = Math.min(qty, amount(payer.inventory, asset));
   if (real <= 0) return 0;
+  const basis = withdrawInventoryCost(world, payer, asset, real);
   addAmount(payer.inventory, asset, -real);
-  addAmount(payee.inventory, asset, real);
+  receiveInventory(world, payee, asset, real, "inventory", exchange(world, basis, payer.currency!, payee.currency!));
   journal.push({
     type: "flow", category: "transfer", good: asset, from_zone: payer.market_zone_id,
     to_zone: payee.market_zone_id, qty: real, reference: ref,
@@ -63,27 +66,32 @@ function sendInKind(payer: Actor, payee: Actor, asset: Id, qty: number, journal:
 
 function payClaim(world: WorldState, payer: Actor, due: ClaimDue, journal: Journal): void {
   const { claim, accrued, agent, fee } = due;
+  if (claim.rule_type === "foreign_payable" && !due.executable) return;
   const payee = requireEntry(world.actors, claim.payee_id, "索取权人");
   const asset = claim.asset;
-  const commission = agent && agent.id !== payee.id ? due.allocation * fee : 0;
+  const curr = asset === "money" ? payer.currency : undefined;
+  const qAccrued = asset === "money" ? quantizeMoney(world, curr, accrued, "round").qty : accrued;
+  const qAlloc = asset === "money" ? quantizeMoney(world, curr, due.allocation, "round").qty : due.allocation;
+  const commission = agent && agent.id !== payee.id
+    ? (asset === "money" ? quantizeMoney(world, curr, qAlloc * fee, "round").qty : qAlloc * fee) : 0;
   const wage = claim.rule_type === "wage_post_sale" || claim.rule_type === "wage_prepaid";
   const category = wage ? "wage" : claim.rule_type === "tax" ? "tax" :
     claim.rule_type === "fixed" || claim.rule_type === "share_output" ? "property_income" :
     claim.rule_type === "readiness_subsidy" ? "readiness_subsidy" :
     claim.rule_type === "acceptance_payment" ? "procurement" : "claim";
-  const nominal = due.allocation - commission;
+  const nominal = Math.max(0, qAlloc - commission);
   const net = asset === "money"
     ? transferMoney(world, payer, payee, nominal, category, journal, claim.id)
-    : sendInKind(payer, payee, asset, nominal, journal, claim.id);
+    : sendInKind(world, payer, payee, asset, nominal, journal, claim.id);
   const paidFee = agent && commission > 0
     ? asset === "money"
       ? transferMoney(world, payer, agent, commission, "wage", journal, claim.id)
-      : sendInKind(payer, agent, asset, commission, journal, claim.id)
+      : sendInKind(world, payer, agent, asset, commission, journal, claim.id)
     : 0;
   const price = asset === "money" ? 1 :
     world.market_zones[payer.market_zone_id]?.prices[asset] ?? world.commodities[asset]?.base_price ?? 0;
   if (wage) payee.tick_wage_income += net * price;
-  else payee.tick_claim_income += net * price;
+  else if (claim.rule_type !== "foreign_payable") payee.tick_claim_income += net * price;
   if (agent) agent.tick_wage_income += paidFee * price;
 
   let paid = net + paidFee;
@@ -96,19 +104,20 @@ function payClaim(world: WorldState, payer: Actor, due: ClaimDue, journal: Journ
       const inKind = { ...claim, asset: good };
       const { floor } = assess(world, inKind, 0, amount(payer.inventory, good));
       const qty = Math.min(Math.max(0, amount(payer.inventory, good) - floor), (accrued + claim.arrears - paid) / unitPrice);
-      const value = sendInKind(payer, payee, good, qty, journal, claim.id) * unitPrice;
+      const value = sendInKind(world, payer, payee, good, qty, journal, claim.id) * unitPrice;
       paid += value;
       if (wage) payee.tick_wage_income += value;
       else payee.tick_claim_income += value;
     }
   }
 
-  claim.last_due = accrued;
+  claim.last_due = qAccrued;
   claim.last_paid = paid;
   claim.last_arrears_paid = Math.min(claim.arrears, paid);
-  claim.last_current_paid = Math.min(accrued, paid - claim.last_arrears_paid);
-  claim.last_new_arrears = claim.accrue_arrears ? Math.max(0, accrued - claim.last_current_paid) : 0;
-  claim.arrears += claim.last_new_arrears - claim.last_arrears_paid;
+  claim.last_current_paid = Math.min(qAccrued, paid - claim.last_arrears_paid);
+  claim.last_new_arrears = claim.accrue_arrears ? Math.max(0, qAccrued - claim.last_current_paid) : 0;
+  claim.arrears = Math.max(0, asset === "money" ? quantizeMoney(world, curr, claim.arrears + claim.last_new_arrears - claim.last_arrears_paid, "round").qty
+    : claim.arrears + claim.last_new_arrears - claim.last_arrears_paid);
   claim.overdue_ticks = claim.arrears > QUANTITY_EPSILON ? claim.overdue_ticks + 1 : 0;
 }
 
@@ -123,7 +132,7 @@ export function settleClaims(world: WorldState, claims: readonly Claim[], journa
   for (const claimsInGroup of groups.values()) {
     const first = claimsInGroup[0]!;
     const payer = requireEntry(world.actors, first.payer_id, "索取支付方");
-    const available = first.asset === "money" ? spendableMoney(payer) : amount(payer.inventory, first.asset);
+    const available = first.asset === "money" ? spendableMoney(payer, world) : amount(payer.inventory, first.asset);
     const evaluated = claimsInGroup.map(claim => {
       let value = claim.rate_or_amount;
       const unit = claim.unit_id === null ? undefined : lookup(world.units, claim.unit_id);

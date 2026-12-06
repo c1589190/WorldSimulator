@@ -5,12 +5,14 @@ import {
 } from "./domain.js";
 import { originateLoan, requirePool, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
+import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { requirePop, resetAllocations } from "./manpower.js";
-import { openingPrice } from "./monetary.js";
+import { openingPrice, quantizeMoney } from "./monetary.js";
 import { compareIds, type WorldState } from "./snapshot.js";
+import { countryCollectiveBargaining } from "./state-economy.js";
 import {
-  addAmount, amount, comparePriority, orderedKeys, orderedValues, QUANTITY_EPSILON,
-  requireEntry, setAmount, sumAmounts, zeroSkills,
+  addAmount, amount, comparePriority, finiteQuantity, lookup, orderedKeys, orderedValues, QUANTITY_EPSILON,
+  population, requireEntry, setAmount, sumAmounts, zeroSkills,
 } from "./state.js";
 
 export interface UnitProduction {
@@ -25,6 +27,7 @@ export interface UnitProduction {
   readonly market_output_value: number;
   readonly constant_price_output: number;
   readonly intermediate_value: number;
+  readonly historical_input_cost?: number;
   readonly wages_accrued: number;
   readonly depreciation: number;
 }
@@ -41,6 +44,8 @@ export interface PhysicalOutput {
   readonly destination: Id;
   readonly good: Id;
   readonly qty: number;
+  readonly cost?: number | undefined;
+  readonly node_id?: Id | undefined;
 }
 
 export function usableFunds(world: WorldState, unit: ProductionUnit, recipe: Recipe): FundAsset[] {
@@ -64,9 +69,119 @@ interface Allocation {
   readonly binding: LaborBinding;
   readonly pop: Pop;
   readonly bySource: SkillCounts;
+  readonly requested: number;
 }
 
-export function allocateAndPayLabor(world: WorldState, journal: Journal): void {
+export interface LaborMarketPolicy {
+  readonly minimum_wages?: Readonly<Amounts>;
+  readonly wage_priority_zones?: readonly Id[];
+}
+
+function marketPrice(world: WorldState, zone: Id, id: Id): number {
+  return lookup(world.market_zones[zone]!.prices, id) ??
+    openingPrice(world, zone, requireEntry(world.commodities, id, "工艺商品"));
+}
+
+export function reservationWage(world: WorldState, pop: Pop, jobRatio: number, hhiLabor = 0): number {
+  const price = (good: Id) => marketPrice(world, pop.market_zone_id, good);
+  const basket = orderedKeys(pop.l1_per_capita).reduce((total, good) =>
+    total + amount(pop.l1_per_capita, good) * price(good), 0) * population(pop);
+  const hours = sumAmounts(pop.working_age_by_tier) * pop.hours_per_worker;
+  if (hours <= 0 || basket <= 0) return 0;
+  const available = spendableMoney(pop, world);
+  const liquidCoverage = available / basket;
+  const ownProduction = orderedValues(world.units).filter(unit => unit.operator_id === pop.id).reduce((total, unit) => {
+    const recipe = requireEntry(world.recipes, unit.active_recipe_id, "自营工艺");
+    const ownedCapacity = usableFunds(world, unit, recipe).filter(fund => fund.owner_id === pop.id)
+      .reduce((capacity, fund) => capacity + fund.capacity, 0);
+    return total + ownedCapacity / recipe.fund_per_scale * orderedKeys(pop.l1_per_capita).reduce((value, good) =>
+      value + amount(recipe.flow_outputs, good) * price(good), 0);
+  }, 0);
+  const selfCoverage = Math.min(1, ownProduction / basket);
+  const monopsony = Math.max(0, Math.min(1, hhiLabor));
+  const outsideIncome = Math.max(0, Math.min(1, jobRatio)) * (1 - 0.6 * monopsony);
+  const bargaining = (0.25 + 0.5 * liquidCoverage / (1 + liquidCoverage) + 0.25 * outsideIncome) * (1 - 0.25 * monopsony);
+  return basket / hours * (selfCoverage + (1 - selfCoverage) * bargaining);
+}
+
+function plannedRequests(world: WorldState, unit: ProductionUnit, binding: LaborBinding): number {
+  if (!renewalDue(world, binding) || unit.last_scale <= 0) {
+    return binding.requested_workers;
+  }
+  const operator = requireEntry(world.actors, unit.operator_id, "经营者");
+  const target = Math.max(0, unit.target_stock_periods);
+  const overstock = orderedKeys(unit.last_outputs).reduce((ratio, good) => {
+    const output = amount(unit.last_outputs, good);
+    return output > 0 ? Math.max(ratio, amount(operator.inventory, good) / output - target) : ratio;
+  }, 0);
+  return binding.requested_workers * Math.max(0, 1 - overstock);
+}
+
+function renewalDue(world: WorldState, binding: LaborBinding): boolean {
+  if (world.economy_month === undefined) {
+    return binding.renew_from_tick !== undefined && world.tick >= binding.renew_from_tick;
+  }
+  return binding.signed_month === undefined || world.economy_month >= binding.signed_month + (binding.contract_months ?? 3);
+}
+
+function laborEmployerHhi(world: WorldState, items: readonly Allocation[]): Map<Id, number> {
+  const byPop = new Map<Id, { total: number; employers: Map<Id, number> }>();
+  for (const item of items) {
+    if (item.unit.operator_id === item.pop.id || item.requested <= QUANTITY_EPSILON) continue;
+    const entry = byPop.get(item.pop.id) ?? { total: 0, employers: new Map<Id, number>() };
+    entry.total += item.requested;
+    const operator = world.actors[item.unit.operator_id];
+    if (operator?.actor_type === "organization" && operator.org_kind === "enterprises") {
+      for (const controllerId of orderedKeys(operator.control_blocks ?? {})) {
+        const share = amount(operator.control_blocks ?? {}, controllerId);
+        if (share > 0) entry.employers.set(controllerId, (entry.employers.get(controllerId) ?? 0) + item.requested * share);
+      }
+    } else if (operator) {
+      entry.employers.set(operator.id, (entry.employers.get(operator.id) ?? 0) + item.requested);
+    }
+    byPop.set(item.pop.id, entry);
+  }
+  const hhiByPop = new Map<Id, number>();
+  for (const [popId, { total, employers }] of byPop) {
+    if (total <= QUANTITY_EPSILON) continue;
+    let hhi = 0;
+    for (const req of employers.values()) {
+      const share = req / total;
+      hhi += share * share;
+    }
+    hhiByPop.set(popId, Math.min(1, hhi));
+  }
+  return hhiByPop;
+}
+
+function renewalWage(
+  world: WorldState, item: Allocation, recipe: Recipe, policy: LaborMarketPolicy, jobRatio: number, hhiLabor = 0,
+): boolean {
+  const { unit, binding, pop } = item;
+  if (!renewalDue(world, binding) || unit.operator_id === pop.id) return true;
+  const value = (goods: Readonly<Amounts>) => orderedKeys(goods).reduce((sum, good) =>
+    sum + amount(goods, good) * marketPrice(world, unit.market_zone_id, good), 0);
+  const requiredHours = sumAmounts(recipe.labor_reqs);
+  const ceiling = requiredHours > 0 ? (value(recipe.flow_outputs) - value(recipe.flow_inputs)) / requiredHours : 0;
+  const outside = reservationWage(world, pop, jobRatio, hhiLabor);
+  const competition = Math.max(0, 1 - hhiLabor);
+  const bid = jobRatio >= 1 ? Math.max(binding.wage_per_hour,
+    Math.min(ceiling, binding.wage_per_hour + (ceiling - binding.wage_per_hour) * (1 - 1 / jobRatio) * competition)) : outside;
+  const wage = Math.max(outside, bid, amount(policy.minimum_wages ?? {}, unit.market_zone_id));
+  if (wage > ceiling + QUANTITY_EPSILON) return false;
+  if (world.economy_month !== undefined) binding.signed_month = world.economy_month;
+  if (wage !== binding.wage_per_hour) {
+    world.op_log.push({ op_id: `LABOR/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: unit.operator_id,
+      mandate_id: null, op_type: "WageRenewal", summary: "按现有岗位和备选生计重订工资",
+      payload: { unit: unit.id, binding: binding.id, pop: pop.id, before: binding.wage_per_hour, after: wage, reservation: outside,
+        job_ratio: jobRatio, hhi_labor: hhiLabor } });
+    binding.wage_per_hour = wage;
+  }
+  return true;
+}
+
+export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?: LaborMarketPolicy): void {
+  for (const wage of Object.values(policy?.minimum_wages ?? {})) finiteQuantity(wage, "市场最低工资");
   resetAllocations(world);
   for (const claim of orderedValues(world.claims)) {
     if (claim.rule_type === "wage_post_sale" || claim.rule_type === "wage_prepaid") claim.rate_or_amount = 0;
@@ -94,17 +209,32 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal): void {
       binding.guaranteed_pay = 0;
       binding.wage_accrued = 0;
       binding.wage_paid_stage1 = 0;
-      if (operating) all.push({ unit, binding, pop: requirePop(world, binding.pop_id), bySource: zeroSkills() });
+      if (!operating) continue;
+      const pop = requirePop(world, binding.pop_id);
+      const requested = policy ? plannedRequests(world, unit, binding) : binding.requested_workers;
+      if (!policy || requested > 0) all.push({ unit, binding, pop, bySource: zeroSkills(), requested });
     }
   }
 
-  all.sort((a, b) => a.binding.priority - b.binding.priority || compareIds(a.unit.id, b.unit.id) ||
+  const demand = new Map<Id, number>();
+  if (policy) for (const item of all) demand.set(item.pop.id, (demand.get(item.pop.id) ?? 0) + item.requested);
+  const hhiByPop = policy ? laborEmployerHhi(world, all) : new Map<Id, number>();
+  const openings = policy ? all.filter(item => {
+    const laborSupply = sumAmounts(employable.get(item.pop.id)!);
+    if (laborSupply <= 0) return false;
+    const recipe = requireEntry(world.recipes, item.unit.active_recipe_id, "生产工艺");
+    const rawHhi = hhiByPop.get(item.pop.id) ?? 0;
+    const effectiveHhi = rawHhi * (1 - countryCollectiveBargaining(world, item.pop.country_id));
+    return renewalWage(world, item, recipe, policy, (demand.get(item.pop.id) ?? 0) / laborSupply, effectiveHhi);
+  }) : all;
+  openings.sort((a, b) => a.binding.priority - b.binding.priority ||
+    (policy ? b.binding.wage_per_hour - a.binding.wage_per_hour : 0) || compareIds(a.unit.id, b.unit.id) ||
     comparePriority(a.binding, b.binding));
   const wages = new Map<Id, Allocation[]>();
-  for (const item of all) {
+  for (const item of openings) {
     const { unit, binding, pop, bySource } = item;
     const available = employable.get(pop.id)!;
-    let request = binding.requested_workers;
+    let request = item.requested;
     for (const tier of SKILL_ORDER.slice(SKILL_ORDER.indexOf(binding.skill_tier))) {
       const qty = Math.min(request, available[tier]);
       if (qty <= 0) continue;
@@ -130,7 +260,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal): void {
     const bill = group.reduce((sum, item) => sum + item.binding.contracted_hours * item.binding.wage_per_hour, 0);
     if (unit.wage_regime === "post_sale" || bill === 0) continue;
     const held = amount(casualWageCommitments, operator.id);
-    let shortfall = Math.max(0, bill - spendableMoney(operator) + held);
+    let shortfall = Math.max(0, bill - spendableMoney(operator, world) + held);
     if (shortfall > 0 && unit.is_public_education && unit.public_sponsor_org_id) {
       const sponsor = requireEntry(world.actors, unit.public_sponsor_org_id, "公共教育出资人");
       shortfall -= transferMoney(world, sponsor, operator, shortfall, "transfer", journal, unit.id);
@@ -139,7 +269,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal): void {
       unit.last_wc_borrowed = originateLoan(world, requirePool(world, unit.credit_pool_id), operator, shortfall,
         { workingCapital: true }, journal)?.principal ?? 0;
     }
-    const ratio = Math.min(1, Math.max(0, spendableMoney(operator) - held) / bill);
+    const ratio = Math.min(1, Math.max(0, spendableMoney(operator, world) - held) / bill);
     for (const { binding, pop, bySource } of group) {
       binding.approved_workers *= ratio;
       binding.contracted_hours *= ratio;
@@ -149,7 +279,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal): void {
         pop.alloc_idle_domestic[tier] += returned;
       }
 
-      const pay = binding.contracted_hours * binding.wage_per_hour;
+      const pay = quantizeMoney(world, operator.currency, binding.contracted_hours * binding.wage_per_hour, "round").qty;
       if (binding.is_guaranteed) {
         binding.guaranteed_pay = pay;
         binding.wage_accrued = pay;
@@ -176,7 +306,7 @@ function applyWages(
     if (binding.pop_id === operator.id) continue;
     const pop = requirePop(world, binding.pop_id);
     const hours = binding.is_guaranteed ? binding.contracted_hours : binding.actual_hours_worked;
-    const due = hours * binding.wage_per_hour;
+    const due = quantizeMoney(world, operator.currency, hours * binding.wage_per_hour, "round").qty;
     binding.wage_accrued = due;
     accrued += due;
     if (unit.wage_regime === "post_sale") {
@@ -196,6 +326,7 @@ function applyWages(
 
 export function produce(
   world: WorldState, journal: Journal, train: (unit: ProductionUnit, recipe: Recipe, scale: number) => void,
+  boundedInputs = false,
 ): { units: UnitProduction[]; services: ServiceOutput[]; direct: PhysicalOutput[] } {
   const futureInventory: PhysicalOutput[] = [];
   const direct: PhysicalOutput[] = [];
@@ -220,6 +351,7 @@ export function produce(
       scale = 0;
       bottleneck = "converting";
     } else {
+      if (world.economy_month !== undefined && unit.planned_scale !== undefined) constrain(unit.planned_scale, "market_demand");
       for (const good of orderedKeys(recipe.flow_inputs)) {
         const required = amount(recipe.flow_inputs, good);
         if (required > 0) constrain(amount(operator.inventory, good) / required, `flow:${good}`);
@@ -244,18 +376,24 @@ export function produce(
     let currentValue = 0;
     let realValue = 0;
     let intermediateValue = 0;
+    let actualCost = 0;
     let depreciation = 0;
 
     if (scale > 0) {
       for (const good of orderedKeys(recipe.flow_inputs)) {
-        const qty = amount(recipe.flow_inputs, good) * scale;
+        const required = amount(recipe.flow_inputs, good) * scale;
+        const available = amount(operator.inventory, good);
+        const qty = boundedInputs || required > available ? Math.min(available, required) : required;
         if (qty <= 0) continue;
+        actualCost += withdrawInventoryCost(world, operator, good, qty, "inventory", unit.node_id);
         addAmount(operator.inventory, good, -qty);
         setAmount(inputs, good, qty);
         intermediateValue += qty * (zone.prices[good] ?? openingPrice(world, zone.id, requireEntry(world.commodities, good, "投入品")));
         journal.push({ type: "flow", category: "input", good, from_zone: operator.market_zone_id,
           to_zone: null, qty, reference: unit.id });
       }
+      const outputWeight = orderedKeys(recipe.flow_outputs).reduce((total, id) => total +
+        amount(recipe.flow_outputs, id) * (zone.prices[id] ?? openingPrice(world, zone.id, world.commodities[id]!)), 0);
       for (const id of orderedKeys(recipe.flow_outputs)) {
         const good = requireEntry(world.commodities, id, "产成品");
         const qty = amount(recipe.flow_outputs, id) * scale * climate;
@@ -263,15 +401,18 @@ export function produce(
         setAmount(outputs, id, qty);
         currentValue += qty * (zone.prices[id] ?? openingPrice(world, zone.id, good));
         realValue += qty * good.base_price;
+        const price = zone.prices[id] ?? openingPrice(world, zone.id, good);
+        const cost = world.economy_month !== undefined && outputWeight > 0
+          ? (actualCost + wages) * amount(recipe.flow_outputs, id) * price / outputWeight : undefined;
         if (good.kind === "service") {
           services.push({ unit: unit.id, good: id, qty, embodied_inputs: inputs });
         } else if (unit.direct_output_to_org_id !== null) {
-          direct.push({ unit: unit.id, destination: unit.direct_output_to_org_id, good: id, qty });
+          direct.push({ unit: unit.id, destination: unit.direct_output_to_org_id, good: id, qty, cost, node_id: unit.node_id });
         } else if (recipe.immediate_intra_tick_delivery) {
-          addAmount(operator.inventory, id, qty);
+          receiveInventory(world, operator, id, qty, "inventory", cost, unit.node_id);
           journal.push({ type: "flow", category: "production", good: id, from_zone: null,
             to_zone: operator.market_zone_id, qty, reference: unit.id });
-        } else futureInventory.push({ unit: unit.id, destination: operator.id, good: id, qty });
+        } else futureInventory.push({ unit: unit.id, destination: operator.id, good: id, qty, cost, node_id: unit.node_id });
       }
 
       if (reserve > 0) for (const fund of resourceFunds) {
@@ -303,6 +444,7 @@ export function produce(
       id: unit.id, operator: operator.id, zone: zone.id, installed_scale: installed, scale, bottleneck: unit.last_bottleneck,
       outputs, inputs, market_output_value: currentValue, constant_price_output: realValue,
       intermediate_value: intermediateValue, wages_accrued: wages, depreciation,
+      ...(world.economy_month === undefined ? {} : { historical_input_cost: actualCost }),
     });
   }
   for (const output of futureInventory) creditOutput(world, output, journal);
@@ -311,7 +453,7 @@ export function produce(
 
 export function creditOutput(world: WorldState, output: PhysicalOutput, journal: Journal): void {
   const destination = requireEntry(world.actors, output.destination, "产成品收货人");
-  addAmount(destination.inventory, output.good, output.qty);
+  receiveInventory(world, destination, output.good, output.qty, "inventory", output.cost, output.node_id ?? destination.node_id);
   journal.push({ type: "flow", category: "production", good: output.good, from_zone: null,
     to_zone: destination.market_zone_id, qty: output.qty, reference: output.unit });
 }

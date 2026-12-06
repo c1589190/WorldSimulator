@@ -42,9 +42,10 @@ export class RuntimeMcpClient {
     return this.#client.listTools(undefined, signal ? { signal } : undefined);
   }
 
-  async call<T>(tool: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+  async call<T>(tool: string, args: Record<string, unknown> = {}, signal?: AbortSignal, timeout?: number): Promise<T> {
     try {
-      const raw = await this.#client.callTool({ name: tool, arguments: args }, CallToolResultSchema, signal ? { signal } : undefined);
+      const raw = await this.#client.callTool({ name: tool, arguments: args }, CallToolResultSchema,
+        { ...(signal && { signal }), ...(timeout !== undefined && { timeout }) });
       const parsed = CallToolResultSchema.safeParse(raw);
       if (!parsed.success) throw new RuntimeMcpError(tool, "ERR_MCP_RESPONSE");
       const reply = parsed.data;

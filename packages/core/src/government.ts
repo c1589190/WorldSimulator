@@ -1,5 +1,6 @@
 import type { PoliticalAction } from "./politics.js";
 import type { Id, Mandate } from "./domain.js";
+import type { CentralBankState, MarketRegulation, StandingBudget, TaxCode } from "./state-economy.js";
 
 export interface GovernmentEvidence {
   source: string;
@@ -168,7 +169,12 @@ export type GovernmentEffect =
   | { kind: "remove_power"; power: Id }
   | { kind: "retire_node"; node: Id; replacements: Id[]; dispositions: Record<Id, Id | null> }
   | { kind: "issue_mandate"; mandate: Mandate; office?: Id }
-  | { kind: "revoke_mandate"; mandate: Id };
+  | { kind: "revoke_mandate"; mandate: Id }
+  | { kind: "set_tax_code"; tax_code: TaxCode }
+  | { kind: "enact_budget"; budget: StandingBudget | null }
+  | { kind: "set_central_bank"; central_bank: CentralBankState }
+  | { kind: "set_market_regulation"; regulation: MarketRegulation }
+  | { kind: "set_state_holding"; org_id: Id | null };
 
 export type GovernmentOperation = GovernmentEffect
   | { kind: "put_template"; template: GovernmentTemplate }

@@ -40,6 +40,7 @@ export interface CampaignSettings {
   readonly seats: readonly DecisionSeat[];
   readonly scopes: readonly VisibilityScope[];
   readonly spectators_enabled: boolean;
+  readonly months_per_turn?: 1 | 3;
   readonly topology?: MapTopology;
   readonly measurements?: WorkbenchMeasurements;
 }
@@ -149,6 +150,7 @@ export interface PopulationView {
 
 export interface WorkbenchCurrency {
   readonly reference: Id;
+  readonly reporting_currency?: Id;
   readonly currencies: Readonly<MonetarySystem["currencies"]>;
   readonly rates: Readonly<MonetarySystem["rates"]>;
 }
@@ -481,6 +483,7 @@ export interface AtlasView {
 
 export interface AdjudicationInput {
   readonly anchor: RoundAnchor;
+  readonly economy_rules_version?: "dynamic-market-v2";
   readonly submissions: readonly FrozenSubmission[];
   readonly briefings: readonly BriefingPacket[];
   readonly offers: readonly FormalOffer[];
@@ -488,6 +491,17 @@ export interface AdjudicationInput {
 }
 
 export interface WorkbenchLedger {
+  readonly economy_month?: number;
+  readonly fx_book?: Readonly<Record<Id, { demand: number; supply: number; private_sales?: number; thin: boolean }>>;
+  readonly equity_flows?: readonly { month: number; from: Id; to: Id; market: string; industry: string; equity: number; currency: Id }[];
+  readonly external_cash_flows?: readonly { country_id: Id; currency: Id; inflows: number; outflows: number }[];
+  readonly industries?: readonly {
+    id: Id; name: string; country_id: Id; market: string; industry: string; currency: string;
+    cash: number; deposits: number; loans: number; installed: number; running: number; building: number;
+    wages: number; revenue: number; concentration: number;
+    batches: readonly { id: Id; owner: string; phase: "producing" | "building"; capacity: number;
+      cash: number; debt: number; completed_hours?: number; required_hours?: number }[];
+  }[];
   readonly monetary?: WorkbenchCurrency;
   readonly settlements?: readonly TradeSettlement[];
   readonly trade_constraints?: readonly { country_id: Id; market: string; good_id: Id; reason: string }[];

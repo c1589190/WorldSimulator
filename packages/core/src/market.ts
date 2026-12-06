@@ -3,6 +3,7 @@ import type { Actor, Commodity, Id } from "./domain.js";
 import { openingPrice, priceFloor } from "./monetary.js";
 import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
+import { allocateLocalSales, atPrice, quoteLocalMarket, type LocalMarketPolicy } from "./local-pricing.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import {
   addAmount, amount, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount,
@@ -21,6 +22,8 @@ export interface BuyIntent {
 export interface SellOffer {
   readonly seller_id: Id;
   readonly qty: number;
+  readonly forced?: boolean;
+  readonly stock_bucket?: "trading_inventory";
 }
 
 export interface Fill extends BuyIntent {
@@ -38,6 +41,7 @@ export interface MarketClearing {
   readonly payments: number;
   readonly buys: readonly Fill[];
   readonly sales: readonly SellOffer[];
+  readonly listings?: readonly { seller_id: Id; available: number; offered: number; ask: number | null }[];
 }
 
 export function compareIntents(a: BuyIntent, b: BuyIntent): number {
@@ -45,10 +49,7 @@ export function compareIntents(a: BuyIntent, b: BuyIntent): number {
     compareIds(a.purpose, b.purpose) || a.intent_seq - b.intent_seq;
 }
 
-export function atPrice(intent: BuyIntent, price: number, strict = false): number {
-  if (price > intent.max_price || (strict && price === intent.max_price)) return 0;
-  return Math.min(intent.desired_qty, intent.budget / price);
-}
+export { atPrice };
 
 function totalDemand(buyers: readonly BuyIntent[], price: number, strict = false): number {
   return buyers.reduce((total, buyer) => total + atPrice(buyer, price, strict), 0);
@@ -118,18 +119,19 @@ export function initializeMarketQuotas(world: WorldState): void {
   }
 }
 
-export function offerLimit(actor: Actor, good: Id): number {
-  const stock = amount(actor.inventory, good);
+export function offerLimit(actor: Actor, good: Id, bucket: "inventory" | "trading_inventory" = "inventory"): number {
+  const stock = amount(actor[bucket] ?? {}, good);
   if (actor.actor_type === "external_market" && lookup(actor.sell_offers, good) !== undefined) {
     return Math.max(0, Math.min(stock, amount(actor.remaining_season_quota, good)));
   }
   return Math.max(0, stock);
 }
 
-export function debitSale(seller: Actor, good: Id, qty: number): void {
+export function debitSale(seller: Actor, good: Id, qty: number, bucket: "inventory" | "trading_inventory" = "inventory"): void {
   if (qty <= 0) return;
-  if (qty > offerLimit(seller, good) + QUANTITY_EPSILON) throw new Error(`销售超过库存或配额 ${seller.id}/${good}`);
-  setAmount(seller.inventory, good, Math.max(0, amount(seller.inventory, good) - qty));
+  if (qty > offerLimit(seller, good, bucket) + QUANTITY_EPSILON) throw new Error(`销售超过库存或配额 ${seller.id}/${good}`);
+  const stock = seller[bucket] ??= {};
+  setAmount(stock, good, Math.max(0, amount(stock, good) - qty));
   if (seller.actor_type === "external_market" && lookup(seller.sell_offers, good) !== undefined) {
     setAmount(seller.remaining_season_quota, good, Math.max(0, amount(seller.remaining_season_quota, good) - qty));
   }
@@ -146,7 +148,7 @@ export function canBuy(world: WorldState, actor: Actor, good: Commodity): boolea
 
 export function clearPool(
   world: WorldState, zoneId: Id, goodId: Id, offers: readonly SellOffer[], intents: readonly BuyIntent[],
-  journal?: Journal, signalStockout = true,
+  journal?: Journal, signalStockout = true, policy?: LocalMarketPolicy, costs?: ReadonlyMap<Id, number>,
 ): MarketClearing {
   const zone = requireEntry(world.market_zones, zoneId, "市场区");
   const good = requireEntry(world.commodities, goodId, "商品");
@@ -163,27 +165,40 @@ export function clearPool(
       !Number.isSafeInteger(intent.priority_tier) || intent.priority_tier < 0) throw new Error("购买意向顺位无效");
     const buyer = requireEntry(world.actors, intent.buyer_id, "买方");
     if (buyer.market_zone_id !== zoneId) throw new Error(`买方不在出清市场区 ${buyer.id}`);
-    const remaining = budgetByActor.get(buyer.id) ?? spendableMoney(buyer);
+    const remaining = budgetByActor.get(buyer.id) ?? spendableMoney(buyer, world);
     const budget = (!world.monetary || buyer.currency === zone.currency) && canBuy(world, buyer, good) ? Math.max(0, Math.min(remaining, intent.budget)) : 0;
     budgetByActor.set(buyer.id, remaining - budget);
     buyers.push({ ...intent, budget });
   }
 
   const offered = new Map<Id, number>();
+  const forced = new Set<Id>();
   for (const offer of offers) {
     finiteQuantity(offer.qty, "出售意向");
     offered.set(offer.seller_id, (offered.get(offer.seller_id) ?? 0) + offer.qty);
+    if (offer.forced) forced.add(offer.seller_id);
   }
-  const sellers = [...offered.entries()].sort(([a], [b]) => compareIds(a, b)).map(([id, qty]) => {
+  const available = [...offered.entries()].sort(([a], [b]) => compareIds(a, b)).map(([id, qty]) => {
     const seller = requireEntry(world.actors, id, "卖方");
     if (seller.market_zone_id !== zoneId) throw new Error(`卖方不在出清市场区 ${id}`);
     return { seller, qty: world.monetary && seller.currency !== zone.currency ? 0 : Math.min(qty, offerLimit(seller, goodId)) };
   }).filter(offer => offer.qty > 0);
-  const supply = sellers.reduce((sum, seller) => sum + seller.qty, 0);
   const floor = priceFloor(world, zoneId);
   const base = Math.max(floor, openingPrice(world, zoneId, good));
-  const previous = Math.max(floor, lookup(zone.prices, goodId) ?? base);
-  const { price, tiered } = quote(buyers, supply, base, previous, effectivePriceCap(world, zoneId, goodId), signalStockout, floor);
+  const cap = effectivePriceCap(world, zoneId, goodId);
+  const listed = policy && quoteLocalMarket(buyers, available.map(({ seller, qty }) => ({
+    seller_id: seller.id, qty,
+    ask: forced.has(seller.id) ? 0 : Math.max(costs?.get(seller.id) ?? 0,
+      seller.actor_type === "organization" ? amount(seller.market_min_prices ?? {}, goodId) : 0),
+    ...(forced.has(seller.id) && { forced: true }),
+    holding_cost: seller.actor_type === "organization" ?
+      amount(seller.stock_spoilage_rates ?? {}, goodId) * (lookup(zone.prices, goodId) ?? base) : 0,
+  })), lookup(zone.prices, goodId) ?? base, cap,
+  10 ** -(world.monetary?.currencies[zone.currency]?.decimals ?? 6), policy);
+  const eligible = listed?.listed.filter(offer => listed.quote.tradable && offer.ask <= listed.quote.price);
+  const supply = eligible?.reduce((sum, offer) => sum + offer.qty, 0) ?? available.reduce((sum, seller) => sum + seller.qty, 0);
+  const { price, tiered } = listed?.quote ??
+    quote(buyers, supply, base, Math.max(floor, lookup(zone.prices, goodId) ?? base), cap, signalStockout, floor);
   const demand = buyers.map(buyer => atPrice(buyer, price));
   const tierDemand = new Map<number, number>();
   for (const [index, buyer] of buyers.entries()) {
@@ -203,8 +218,13 @@ export function clearPool(
   });
 
   const volume = buys.reduce((sum, buy) => sum + buy.bought_qty, 0);
-  const sales = sellers.map(({ seller, qty }) => ({ seller_id: seller.id, qty: volume / supply * qty }))
+  const accepted = eligible && allocateLocalSales(eligible, volume);
+  const sales = available.map(({ seller, qty }) => ({
+    seller_id: seller.id, qty: accepted ? accepted.get(seller.id) ?? 0 : volume / supply * qty,
+  }))
     .filter(sale => sale.qty > 0);
+  const cashTolerance = Math.max(QUANTITY_EPSILON,
+    Number.EPSILON * volume * price * (buyers.length + sales.length + 2));
   let sellIndex = 0;
   let sellerRemaining = (sales[0]?.qty ?? 0) * price;
   for (const buy of buys) {
@@ -215,19 +235,26 @@ export function clearPool(
       const chunk = Math.min(due, sellerRemaining);
       if (buyer.id !== seller.id) {
         const paid = transferMoney(world, buyer, seller, chunk, "market_trade", journal, goodId);
-        if (chunk - paid > QUANTITY_EPSILON) throw new Error(`市场清算余额不足 ${buyer.id}/${goodId}`);
+        if (chunk - paid > cashTolerance) throw new Error(`市场清算余额不足 ${buyer.id}/${goodId}`);
         seller.tick_operating_income += paid;
       }
       due -= chunk;
       sellerRemaining -= chunk;
       if (sellerRemaining <= 0) sellerRemaining = (sales[++sellIndex]?.qty ?? 0) * price;
     }
-    if (due > QUANTITY_EPSILON) throw new Error(`市场货款未完全分配 ${buyer.id}/${goodId}`);
+    if (due > cashTolerance) throw new Error(`市场货款未完全分配 ${buyer.id}/${goodId}，差额 ${due}`);
   }
   for (const sale of sales) debitSale(requireEntry(world.actors, sale.seller_id, "卖方"), goodId, sale.qty);
   for (const buy of buys) {
     if (buy.bought_qty > 0) addAmount(requireEntry(world.actors, buy.buyer_id, "买方").inventory, goodId, buy.bought_qty);
   }
   setAmount(zone.prices, goodId, price);
-  return { zone_id: zoneId, good_id: goodId, price, supply, volume, payments: volume * price, buys, sales };
+  const bySeller = listed && new Map(listed.listed.map(offer => [offer.seller_id, offer]));
+  return {
+    zone_id: zoneId, good_id: goodId, price, supply, volume, payments: volume * price, buys, sales,
+    ...(bySeller && { listings: available.map(({ seller, qty }) => {
+      const listing = bySeller.get(seller.id);
+      return { seller_id: seller.id, available: qty, offered: listing?.qty ?? 0, ask: listing?.ask ?? null };
+    }) }),
+  };
 }

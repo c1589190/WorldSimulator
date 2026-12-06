@@ -1,4 +1,5 @@
-import type { Project } from "./domain.js";
+import { SKILL_ORDER, type ExpansionOrder, type Project } from "./domain.js";
+import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { ServiceOutput } from "./production.js";
 import type { WorldState } from "./snapshot.js";
@@ -33,6 +34,36 @@ export function placeServices(world: WorldState, outputs: readonly ServiceOutput
 function releaseSlot(world: WorldState, project: Project): void {
   const fund = lookup(world.funds, project.slipway_fund_id);
   if (fund?.bound_project_id === project.id) fund.bound_project_id = null;
+}
+
+function workOnExpansion(world: WorldState, order: ExpansionOrder, journal: Journal): boolean {
+  const job = order.construction;
+  if (!job) return true;
+  const builder = requireEntry(world.actors, job.contractor, "施工方");
+  const remaining = job.required - job.completed;
+  let hours = remaining / Math.max(1, order.remaining_ticks);
+  for (const actor of orderedValues(world.actors)) {
+    if (actor.actor_type !== "pop" || actor.market_zone_id !== builder.market_zone_id || actor.hours_per_worker <= 0) continue;
+    for (const tier of SKILL_ORDER) {
+      if (hours <= QUANTITY_EPSILON) break;
+      const available = Math.min(actor.alloc_idle_domestic[tier], Math.max(0,
+        actor.working_age_by_tier[tier] * actor.participation_rate - actor.alloc_active_labor[tier] -
+        actor.alloc_military[tier] - actor.alloc_in_training[tier])) * actor.hours_per_worker;
+      const contracted = Math.min(available, hours, spendableMoney(builder, world) / job.wage);
+      if (contracted <= QUANTITY_EPSILON) continue;
+      const paid = transferMoney(world, builder, actor, contracted * job.wage, "wage", journal, order.id);
+      const worked = paid / job.wage;
+      actor.alloc_idle_domestic[tier] -= worked / actor.hours_per_worker;
+      actor.alloc_active_labor[tier] += worked / actor.hours_per_worker;
+      actor.tick_wage_income += paid;
+      job.completed += worked;
+      hours -= worked;
+    }
+  }
+  const worked = job.completed - (job.required - remaining);
+  world.op_log.push({ op_id: `CONSTRUCTION/${world.economy_month}/${order.id}`, tick: world.tick, actor_id: builder.id, mandate_id: null,
+    op_type: "ConstructionWork", summary: "扩建批次已实付施工工时", payload: { batch: order.id, worked, completed: job.completed, required: job.required } });
+  return job.completed + QUANTITY_EPSILON >= job.required;
 }
 
 export function changeProjects(world: WorldState, journal: Journal): void {
@@ -73,10 +104,13 @@ export function changeProjects(world: WorldState, journal: Journal): void {
     });
   }
   for (const order of orderedValues(world.expansion_orders)) {
-    order.remaining_ticks--;
-    if (order.remaining_ticks > 0) continue;
+    if (order.started_month !== undefined && order.started_month === world.economy_month) continue;
+    const finished = workOnExpansion(world, order, journal);
+    order.remaining_ticks = Math.max(0, order.remaining_ticks - 1);
+    if (order.remaining_ticks > 0 || !finished) continue;
     const fund = requireEntry(world.funds, order.fund_id, "扩建资产");
     fund.capacity += order.delta_capacity;
+    if (fund.maturity_month !== undefined) fund.maturity_month = world.economy_month!;
     journal.push({ type: "fund", fund_type: fund.fund_type, node: fund.node_id, delta: order.delta_capacity, reference: order.id });
     delete world.expansion_orders[order.id];
     world.op_log.push({

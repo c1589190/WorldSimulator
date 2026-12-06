@@ -1,7 +1,7 @@
 import { SKILL_ORDER, type Amounts, type Id } from "./domain.js";
 import { validateMonetary } from "./monetary.js";
 import type { WorldState } from "./snapshot.js";
-import { finiteQuantity, orderedKeys, orderedValues, requireEntry } from "./state.js";
+import { finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, sumAmounts } from "./state.js";
 
 function counts(data: Readonly<Amounts>, context: string): void {
   for (const id of orderedKeys(data)) finiteQuantity(data[id]!, `${context}/${id}`);
@@ -15,6 +15,8 @@ function fraction(value: number, label: string): void {
 export function validateOpening(world: WorldState): void {
   if (world.schema_version !== 1 || !Number.isSafeInteger(world.tick) || world.tick < 0 ||
     world.tick >= Number.MAX_SAFE_INTEGER) throw new Error("期初快照版本或期次无效");
+  if (world.economy_month !== undefined && (!Number.isSafeInteger(world.economy_month) || world.economy_month < 0 ||
+    world.economy_month >= Number.MAX_SAFE_INTEGER - 3)) throw new Error("期初经济月份无效");
   const tables: ReadonlyArray<readonly [string, Readonly<Record<Id, { readonly id: Id }>>]> = [
     ["节点", world.nodes], ["市场区", world.market_zones], ["通道", world.transport_links],
     ["商品", world.commodities], ["生产资料", world.funds], ["工艺", world.recipes], ["主体", world.actors],
@@ -34,15 +36,20 @@ export function validateOpening(world: WorldState): void {
       if (requireEntry(world.commodities, id, "库存商品").kind !== "flow") throw new Error(`库存包含不可囤积服务 ${context}/${id}`);
     }
   };
+  const industryKeys = new Set<string>();
   for (const actor of orderedValues(world.actors)) {
     requireEntry(world.nodes, actor.node_id, "账户节点");
     requireEntry(world.market_zones, actor.market_zone_id, "账户市场区");
     finiteQuantity(actor.cash, `${actor.id}现金`);
     store(actor.inventory, actor.id);
+    if (actor.trading_inventory) store(actor.trading_inventory, actor.id + "/商业存货");
+    if (actor.invoice_wallets?.some(currency => !actor.foreign_wallets?.[currency])) throw new Error("未登记消费钱包 " + actor.id);
     store(actor.isolated_reserves, actor.id);
     counts(actor.deposits, `${actor.id}存款`);
     counts(actor.loans, `${actor.id}借款`);
     if (actor.actor_type === "pop") {
+      if (actor.reinvestment_rate !== undefined) fraction(actor.reinvestment_rate, actor.id + "/剩余资产配置率");
+      if (actor.market_max_prices) counts(actor.market_max_prices, actor.id + "/最高买价");
       fraction(actor.participation_rate, `${actor.id}参与率`);
       fraction(actor.savings_propensity, `${actor.id}储蓄倾向`);
       finiteQuantity(actor.labor_efficiency_mod, `${actor.id}劳动效率`);
@@ -51,6 +58,24 @@ export function validateOpening(world: WorldState): void {
       finiteQuantity(actor.elderly_disabled, `${actor.id}老弱人口`);
       for (const tier of SKILL_ORDER) finiteQuantity(actor.working_age_by_tier[tier], `${actor.id}/${tier}`);
     } else if (actor.actor_type === "organization") {
+      if (actor.org_kind === "enterprises") {
+        if (!actor.industry_id) throw new Error("行业账户缺少产业归属 " + actor.id);
+        const key = JSON.stringify([actor.market_zone_id, actor.industry_id]);
+        if (industryKeys.has(key)) throw new Error("同一市场区的产业集合体重复 " + key);
+        industryKeys.add(key);
+        counts(actor.control_blocks ?? {}, actor.id + "/控制块");
+        if (sumAmounts(actor.control_blocks ?? {}) > 1 + QUANTITY_EPSILON) throw new Error("控制块份额超过实物容量 " + actor.id);
+        for (const id of orderedKeys(actor.control_blocks ?? {})) requireEntry(world.actors, id, "独立控制方");
+      }
+      if (actor.market_min_prices) counts(actor.market_min_prices, actor.id + "/最低卖价");
+      if (actor.issued_currency_liability !== undefined) {
+        if (actor.org_kind !== "issuer") throw new Error("只有法定发行账户可登记发行负债 " + actor.id);
+        finiteQuantity(actor.issued_currency_liability, actor.id + "/发行负债");
+      }
+      for (const [good, rate] of Object.entries(actor.stock_spoilage_rates ?? {})) {
+        requireEntry(world.commodities, good, "损耗商品");
+        fraction(rate, actor.id + "/存货损耗/" + good);
+      }
       fraction(actor.reserve_spoilage_rate, `${actor.id}储备损耗率`);
       fraction(actor.tax_rate, `${actor.id}税率`);
       if (actor.tax_cash_buffer !== undefined) finiteQuantity(actor.tax_cash_buffer, `${actor.id}计税流动资金底数`);
@@ -76,7 +101,30 @@ export function validateOpening(world: WorldState): void {
     requireEntry(world.recipes, unit.active_recipe_id, "生产工艺");
     fraction(unit.line_efficiency, `${unit.id}产线效率`);
     finiteQuantity(unit.target_stock_periods, `${unit.id}目标库存期数`);
+    if (unit.expansion) {
+      const expansion = unit.expansion;
+      const contractor = requireEntry(world.actors, expansion.contractor, "扩建承包方");
+      if (contractor.id === unit.operator_id || !(expansion.cost_per_capacity > 0) ||
+        !Number.isSafeInteger(expansion.months) || expansion.months < 1 || !Number.isSafeInteger(expansion.term_months) ||
+        expansion.term_months < 1 || Boolean(expansion.work_per_capacity) !== Boolean(expansion.construction_wage)) {
+        throw new Error("扩建条款无效 " + unit.id);
+      }
+      finiteQuantity(expansion.cost_per_capacity, unit.id + "/单位建设付款");
+      finiteQuantity(expansion.maintenance_per_capacity, unit.id + "/单位维修支出");
+      fraction(expansion.scale_fraction, unit.id + "/扩建比例");
+      if (expansion.work_per_capacity !== undefined) finiteQuantity(expansion.work_per_capacity, unit.id + "/单位工时");
+      if (expansion.construction_wage !== undefined) finiteQuantity(expansion.construction_wage, unit.id + "/施工时薪");
+      if (expansion.dividend_fraction !== undefined) fraction(expansion.dividend_fraction, unit.id + "/合同股息率");
+      store(expansion.material_per_capacity, unit.id + "/建设用料");
+    }
     for (const binding of unit.labor_bindings) {
+      if (binding.contract_months !== undefined &&
+        (!Number.isSafeInteger(binding.contract_months) || binding.contract_months < 1)) throw new Error("劳动合同期限无效 " + binding.id);
+      if (binding.signed_month !== undefined &&
+        (!Number.isSafeInteger(binding.signed_month) || binding.signed_month < 0)) throw new Error("劳动合同签约月份无效 " + binding.id);
+      if (binding.renew_from_tick !== undefined && (!Number.isSafeInteger(binding.renew_from_tick) || binding.renew_from_tick < 1)) {
+        throw new Error(`工资议定期无效 ${unit.id}/${binding.id}`);
+      }
       if (!binding.id || !SKILL_ORDER.includes(binding.skill_tier) || world.actors[binding.pop_id]?.actor_type !== "pop" ||
         !Number.isSafeInteger(binding.priority)) throw new Error(`用工条目无效 ${unit.id}`);
       finiteQuantity(binding.requested_workers, `${unit.id}/${binding.id}用工量`);
@@ -112,5 +160,20 @@ export function validateOpening(world: WorldState): void {
     requireEntry(world.market_zones, link.from_zone_id, "起运市场区");
     requireEntry(world.market_zones, link.to_zone_id, "到达市场区");
     requireEntry(world.actors, link.carrier_org_id, "承运方");
+  }
+  for (const [countryId, regime] of Object.entries(world.state_economy ?? {})) {
+    if (regime.country_id !== countryId) throw new Error(`国家经济制度键不一致 ${countryId}`);
+    fraction(regime.tax_code.corporate_profit_tax, `${countryId}企业利润税率`);
+    if (regime.tax_code.wealth_tax_rate !== undefined) fraction(regime.tax_code.wealth_tax_rate, `${countryId}财产税率`);
+    if (regime.tax_code.inventory_tax_rate !== undefined) fraction(regime.tax_code.inventory_tax_rate, `${countryId}库存税率`);
+    fraction(regime.central_bank.min_reserve_ratio, `${countryId}法定准备金率`);
+    fraction(regime.central_bank.lolr_collateral_haircut, `${countryId}贴现抵押折价率`);
+    finiteQuantity(regime.central_bank.policy_rate, `${countryId}政策利率`);
+    finiteQuantity(regime.central_bank.lolr_monthly_limit, `${countryId}再贷款上限`);
+    finiteQuantity(regime.central_bank.monetization_limit_per_quarter, `${countryId}货币化上限`);
+    if (regime.regulation.collective_bargaining_weight !== undefined) {
+      fraction(regime.regulation.collective_bargaining_weight, `${countryId}集体协商权重`);
+    }
+    if (regime.regulation.ltv_limit !== undefined) fraction(regime.regulation.ltv_limit, `${countryId}LTV上限`);
   }
 }

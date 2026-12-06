@@ -79,11 +79,19 @@ function projectedViews(
     views.accounts = [...owners].sort().flatMap(id => {
       const actor = own(world.actors, id);
       if (!actor) return [];
+      const portfolios = world.economy_month === undefined ? {} : {
+        commercial_inventory: actor.trading_inventory ?? {},
+        foreign_wallets: Object.fromEntries(Object.entries(actor.foreign_wallets ?? {}).flatMap(([code, walletId]) => {
+          const wallet = own(world.actors, walletId);
+          return wallet ? [[code, { cash: wallet.cash, deposits: wallet.deposits }]] : [];
+        })),
+      };
       return [{ id, value: {
         ...(world.monetary ? { currency: actor.currency! } : {}),
         id, name: actor.name, actor_type: actor.actor_type, market_zone_id: actor.market_zone_id,
         cash: actor.cash, inventory: actor.inventory, isolated_reserves: actor.isolated_reserves,
         deposits: actor.deposits, loans: actor.loans,
+        ...portfolios,
       } }];
     });
   }
@@ -118,7 +126,8 @@ function projectedViews(
   }
   if (allowed.has("sna")) {
     views.sna = world.sna_actor_logs.flatMap(row =>
-      row.tick === world.tick && typeof row.actor_id === "string" && owners.has(row.actor_id)
+      row.tick === world.tick && (world.economy_month === undefined || row.month === world.economy_month) &&
+        typeof row.actor_id === "string" && owners.has(row.actor_id)
         ? [{ id: row.actor_id, value: row }] : []);
   }
   return views;

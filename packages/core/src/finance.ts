@@ -1,9 +1,11 @@
 import type { Actor, CreditPool, Id, LoanRecord, ResolutionRule } from "./domain.js";
 import { moneyEntry, type Journal, type MoneyCategory } from "./ledger.js";
-import { actorCurrency, sameCurrency } from "./monetary.js";
+import { actorCurrency, allocateMinorUnits, currencyScale, quantizeMoney, sameCurrency } from "./monetary.js";
+import type { EconomyPolicies } from "./policies.js";
 import { compareIds, type WorldState } from "./snapshot.js";
+import { countryDepositInsurance, provideLolrLiquidity, type CountryFiscalSnapshot } from "./state-economy.js";
 import {
-  addAmount, amount, finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount, sumAmounts,
+  addAmount, amount, economicTick, finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount, sumAmounts,
 } from "./state.js";
 
 export function liquidMoney(actor: Readonly<Actor>): number {
@@ -15,12 +17,19 @@ export function poolLoans(pool: Readonly<CreditPool>): number {
 }
 
 export function poolGap(pool: Readonly<CreditPool>): number {
-  return liquidMoney(pool) + poolLoans(pool) - sumAmounts(pool.deposits_in) - sumAmounts(pool.loans) - pool.capital_equity;
+  return liquidMoney(pool) + poolLoans(pool) + sumAmounts(pool.public_bonds ?? {}) -
+    sumAmounts(pool.deposits_in) - sumAmounts(pool.loans) - sumAmounts(pool.public_debt ?? {}) - pool.capital_equity;
 }
 
-export function spendableMoney(actor: Readonly<Actor>): number {
-  if (actor.actor_type !== "credit_pool" || actor.reserve_ratio < 1) return liquidMoney(actor);
-  return Math.max(0, actor.cash - sumAmounts(actor.deposits_in)) + sumAmounts(actor.deposits);
+export function spendableMoney(actor: Readonly<Actor>, world?: Readonly<WorldState>): number {
+  const usableDeposits = world
+    ? orderedKeys(actor.deposits).reduce((sum, poolId) => {
+        const pool = world.actors[poolId];
+        return pool?.actor_type === "credit_pool" && pool.liquidity_suspended ? sum : sum + amount(actor.deposits, poolId);
+      }, 0)
+    : sumAmounts(actor.deposits);
+  if (actor.actor_type !== "credit_pool" || actor.reserve_ratio < 1) return actor.cash + usableDeposits;
+  return Math.max(0, actor.cash - sumAmounts(actor.deposits_in)) + usableDeposits;
 }
 
 export function requirePool(world: WorldState, id: Id): CreditPool {
@@ -45,53 +54,102 @@ export function transferMoney(
   finiteQuantity(requested, "支付量");
   if (payer.id === payee.id || requested === 0) return 0;
   if (!sameCurrency(world, payer, payee)) throw new Error("该支付需要同币账户或显式换汇");
-  const creditAsEquity = category !== "loan_repayment";
-  let remaining = requested;
+  const curr = actorCurrency(world, payer);
+  const scale = currencyScale(world, curr);
+  const creditAsEquity = category !== "loan_repayment" && category !== "bond_purchase" &&
+    category !== "bond_redemption" && category !== "lolr_advance" && category !== "lolr_repayment";
+  const quantizedRequest = quantizeMoney(world, curr, requested, "round");
+  let remaining = quantizedRequest.qty;
+  if (remaining <= 0) return 0;
+  const vaultCash = Math.max(0, payer.actor_type === "credit_pool" && payer.reserve_ratio >= 1
+    ? payer.cash - sumAmounts(payer.deposits_in)
+    : payer.cash);
+  const internalAvail = payee.actor_type === "credit_pool" ? Math.max(0, amount(payer.deposits, payee.id)) : 0;
+  let externalDeposits = 0;
+  for (const poolId of orderedKeys(payer.deposits)) {
+    const pool = requirePool(world, poolId);
+    if (pool.liquidity_suspended && payee.id !== pool.id) continue;
+    if (payee.actor_type === "credit_pool" && poolId === payee.id) continue;
+    externalDeposits += Math.max(0, amount(payer.deposits, poolId));
+  }
+  const totalAvail = internalAvail + vaultCash + externalDeposits;
+  if (scale && totalAvail + QUANTITY_EPSILON < remaining) {
+    remaining = quantizeMoney(world, curr, totalAvail, "floor").qty;
+    if (remaining <= 0) return 0;
+  }
   let paid = 0;
   let internal = 0;
   if (payee.actor_type === "credit_pool") {
-    internal = Math.min(remaining, amount(payer.deposits, payee.id));
-    changeDeposit(payee, payer, -internal);
-    remaining -= internal;
-    paid += internal;
+    internal = Math.min(remaining, internalAvail);
+    if (internal > 0) {
+      changeDeposit(payee, payer, -internal);
+      remaining -= internal;
+      paid += internal;
+    }
   }
-  const vaultCash = payer.actor_type === "credit_pool" && payer.reserve_ratio >= 1
-    ? Math.max(0, payer.cash - sumAmounts(payer.deposits_in))
-    : payer.cash;
-  const cash = Math.min(remaining, Math.max(0, vaultCash));
-  payer.cash -= cash;
-  payee.cash += cash;
-  remaining -= cash;
-  paid += cash;
+  const cash = Math.min(remaining, vaultCash);
+  if (cash > 0) {
+    payer.cash -= cash;
+    payee.cash += cash;
+    remaining -= cash;
+    paid += cash;
+  }
+  let externalPaid = 0;
   for (const poolId of orderedKeys(payer.deposits)) {
-    if (remaining <= 0) break;
-    const deposit = Math.min(remaining, amount(payer.deposits, poolId));
-    if (deposit <= 0) continue;
+    if (remaining <= QUANTITY_EPSILON) break;
     const pool = requirePool(world, poolId);
+    if (pool.liquidity_suspended && payee.id !== pool.id) continue;
+    const deposit = Math.min(remaining, Math.max(0, amount(payer.deposits, poolId)));
+    if (deposit <= 0) continue;
     changeDeposit(pool, payer, -deposit);
     if (payee.id !== pool.id) changeDeposit(pool, payee, deposit);
     remaining -= deposit;
-    paid += deposit;
+    externalPaid += deposit;
   }
+  const actualPaid = internal + cash + externalPaid;
+  const minorUnits = scale ? Math.round(actualPaid * scale) : undefined;
+  const payeeDelta = actualPaid - internal;
 
-  if (creditAsEquity) equitize(payer, -paid);
-  if (creditAsEquity) equitize(payee, paid);
-  moneyEntry(journal, category, payer.id, payee.id, paid, reference, -paid, paid - internal, actorCurrency(world, payer));
-  return paid;
+  if (creditAsEquity) equitize(payer, -actualPaid);
+  if (creditAsEquity) equitize(payee, actualPaid);
+  moneyEntry(journal, category, payer.id, payee.id, actualPaid, reference, -actualPaid, payeeDelta, curr, minorUnits);
+  return actualPaid;
 }
 
-export function depositCash(actor: Actor, pool: CreditPool, requested: number, journal?: Journal): number {
+export function depositCash(actor: Actor, pool: CreditPool, requested: number, journal?: Journal, world?: WorldState): number {
   finiteQuantity(requested, "存款量");
-  if (actor.id === pool.id) return 0;
+  if (actor.id === pool.id || pool.liquidity_suspended) return 0;
   if ((actor.currency || pool.currency) && actor.currency !== pool.currency) throw new Error("仅支持本币存款");
   const cash = actor.actor_type === "credit_pool" && actor.reserve_ratio >= 1
     ? Math.max(0, actor.cash - sumAmounts(actor.deposits_in))
     : actor.cash;
-  const qty = Math.min(requested, Math.max(0, cash));
+  const raw = Math.min(requested, Math.max(0, cash));
+  const quantized = world ? quantizeMoney(world, actorCurrency(world, actor), raw, "floor") : { qty: raw };
+  const qty = Math.min(quantized.qty, Math.max(0, cash));
+  if (qty <= 0) return 0;
   actor.cash -= qty;
   pool.cash += qty;
   changeDeposit(pool, actor, qty);
-  moneyEntry(journal, "deposit_placement", actor.id, pool.id, qty, pool.id, 0, qty, actor.currency);
+  moneyEntry(journal, "deposit_placement", actor.id, pool.id, qty, pool.id, 0, qty, actor.currency, quantized.minor_units);
+  return qty;
+}
+
+export function withdrawCash(
+  world: WorldState, actor: Actor, pool: CreditPool, requested: number, journal?: Journal, reference: Id = pool.id,
+): number {
+  finiteQuantity(requested, "提现量");
+  if (actor.id === pool.id || requested <= 0) return 0;
+  if (!sameCurrency(world, actor, pool)) throw new Error("仅支持本币提现");
+  const held = amount(actor.deposits, pool.id);
+  const raw = Math.min(requested, held, Math.max(0, pool.cash));
+  const curr = actorCurrency(world, actor);
+  const quantized = quantizeMoney(world, curr, raw, "floor");
+  const qty = Math.min(quantized.qty, held, Math.max(0, pool.cash));
+  if (qty <= 0) return 0;
+  pool.cash -= qty;
+  actor.cash += qty;
+  changeDeposit(pool, actor, -qty);
+  moneyEntry(journal, "deposit_withdrawal", pool.id, actor.id, qty, reference, -qty, 0, curr, quantized.minor_units);
   return qty;
 }
 
@@ -112,10 +170,14 @@ export interface LoanTerms {
   readonly overdueThreshold?: number;
   readonly resolution?: ResolutionRule;
   readonly collateral?: Id;
+  readonly liquidateCollateral?: boolean;
+  readonly limitedRecourse?: boolean;
+  readonly inventoryCollateral?: Id;
   readonly guarantor?: Id;
 }
 
 export function lendingCapacity(pool: CreditPool, request: number): number {
+  if (pool.liquidity_suspended) return 0;
   const deposits = sumAmounts(pool.deposits_in);
   const vaultHeadroom = Math.max(0, pool.cash - deposits);
   const reserveHeadroom = pool.reserve_ratio === 0 ? request : pool.cash / pool.reserve_ratio - deposits;
@@ -137,7 +199,7 @@ export function originateLoan(
     principal: 0,
     interest_rate: terms.interestRate ?? pool.base_interest_rate,
     is_working_capital: workingCapital,
-    originated_tick: world.tick,
+    originated_tick: economicTick(world),
     term_ticks: terms.term ?? (workingCapital ? 1 : 4),
     amortization_rate: terms.amortization ?? (workingCapital ? 1 : 0.25),
     priority: terms.priority ?? 1,
@@ -145,6 +207,9 @@ export function originateLoan(
     overdue_threshold: terms.overdueThreshold ?? 2,
     resolution_rule: terms.resolution ?? "bankruptcy_writeoff",
     collateral_fund_id: terms.collateral ?? null,
+    ...(terms.liquidateCollateral && { liquidate_collateral: true }),
+    ...(terms.limitedRecourse && { limited_recourse: true }),
+    ...(terms.inventoryCollateral && { inventory_collateral: terms.inventoryCollateral }),
     guarantor_id: terms.guarantor ?? null,
   } satisfies LoanRecord;
   finiteQuantity(loan.interest_rate, "贷款利率");
@@ -153,7 +218,10 @@ export function originateLoan(
     !Number.isInteger(loan.overdue_threshold) || loan.overdue_threshold < 1 ||
     !(loan.amortization_rate > 0 && loan.amortization_rate <= 1)) throw new Error(`贷款条件无效 ${loan.loan_id}`);
 
-  const qty = lendingCapacity(pool, request);
+  const rawQty = lendingCapacity(pool, request);
+  const curr = actorCurrency(world, borrower);
+  const quantized = quantizeMoney(world, curr, rawQty, "floor");
+  const qty = quantized.qty;
   if (qty <= QUANTITY_EPSILON) return null;
   if (pool.reserve_ratio >= 1) {
     pool.cash -= qty;
@@ -163,49 +231,144 @@ export function originateLoan(
   pool.next_loan_seq++;
   pool.loans_out[loan.loan_id] = loan;
   syncBorrower(pool, borrower);
-  moneyEntry(journal, "loan_origination", pool.reserve_ratio >= 1 ? pool.id : null, borrower.id, qty, loan.loan_id, -qty, qty, actorCurrency(world, borrower));
+  moneyEntry(journal, "loan_origination", pool.reserve_ratio >= 1 ? pool.id : null, borrower.id, qty, loan.loan_id, -qty, qty, curr, quantized.minor_units);
   return loan;
 }
 
 export function serviceLoans(world: WorldState, journal: Journal): void {
   const pools = orderedValues(world.actors).filter(actor => actor.actor_type === "credit_pool");
   for (const pool of pools) {
+    const curr = actorCurrency(world, pool);
+    const scale = currencyScale(world, curr);
     let realizedInterest = 0;
     const loans = orderedValues(pool.loans_out).sort((a, b) =>
       a.priority - b.priority || Number(b.is_working_capital) - Number(a.is_working_capital) ||
       a.originated_tick - b.originated_tick || compareIds(a.loan_id, b.loan_id));
     for (const loan of loans) {
+      if (loan.inventory_collateral && loan.originated_tick === economicTick(world)) continue;
       const borrower = requireEntry(world.actors, loan.borrower_id, "借款人");
-      const interest = loan.principal * loan.interest_rate;
-      const paidInterest = transferMoney(world, borrower, pool, interest, "loan_interest", journal, loan.loan_id);
-      const capitalized = Math.max(0, interest - paidInterest);
-      loan.principal += capitalized;
+      const fund = loan.limited_recourse && loan.collateral_fund_id ? world.funds[loan.collateral_fund_id] : undefined;
+      if (fund?.maturity_month !== undefined && (economicTick(world) <= fund.maturity_month || world.expansion_orders[fund.id])) continue;
+      const available = loan.limited_recourse ? fund?.batch_cash ?? 0 : Infinity;
+      const interest = quantizeMoney(world, curr, loan.principal * loan.interest_rate, "round").qty;
+      const paidInterest = transferMoney(world, borrower, pool, Math.min(interest, available), "loan_interest", journal, loan.loan_id);
+      const capitalized = scale ? Math.max(0, Math.round((interest - paidInterest) * scale) / scale) : Math.max(0, interest - paidInterest);
+      loan.principal = scale ? Math.round((loan.principal + capitalized) * scale) / scale : loan.principal + capitalized;
       pool.capital_equity += capitalized;
       equitize(borrower, -capitalized);
       pool.tick_claim_income += paidInterest;
       realizedInterest += paidInterest;
-      const due = loan.is_working_capital || world.tick - loan.originated_tick >= loan.term_ticks
+      const rawDue = loan.is_working_capital || economicTick(world) - loan.originated_tick >= loan.term_ticks
         ? loan.principal : loan.principal * loan.amortization_rate;
-      const paid = transferMoney(world, borrower, pool, due, "loan_repayment", journal, loan.loan_id);
-      loan.principal -= paid;
+      const due = quantizeMoney(world, curr, rawDue, "round").qty;
+      const paid = transferMoney(world, borrower, pool, Math.min(due, Math.max(0, available - paidInterest)), "loan_repayment", journal, loan.loan_id);
+      if (fund?.batch_cash !== undefined) fund.batch_cash = Math.max(0, fund.batch_cash - paidInterest - paid);
+      loan.principal = Math.max(0, scale ? Math.round((loan.principal - paid) * scale) / scale : loan.principal - paid);
       loan.overdue_ticks = due - paid > QUANTITY_EPSILON || capitalized > QUANTITY_EPSILON ? loan.overdue_ticks + 1 : 0;
-      if (loan.principal <= 0) delete pool.loans_out[loan.loan_id];
+      if (loan.principal <= QUANTITY_EPSILON) delete pool.loans_out[loan.loan_id];
       syncBorrower(pool, borrower);
     }
 
     const deposits = sumAmounts(pool.deposits_in);
-    const distributable = Math.min(deposits * pool.deposit_interest_rate, realizedInterest * 0.65,
+    const rawDistributable = Math.min(deposits * pool.deposit_interest_rate, realizedInterest * 0.65,
       Math.max(0, pool.capital_equity / 2),
       pool.reserve_ratio >= 1 ? Math.max(0, pool.cash - deposits) : Infinity);
-    if (distributable <= 0 || deposits <= 0) continue;
-    for (const id of orderedKeys(pool.deposits_in)) {
+    const distributable = quantizeMoney(world, curr, rawDistributable, "floor").qty;
+    if (distributable <= 0 || deposits <= 0 || pool.liquidity_suspended) continue;
+    const depositorIds = orderedKeys(pool.deposits_in);
+    const shares = allocateMinorUnits(world, curr, distributable, depositorIds.map(id => amount(pool.deposits_in, id)));
+    for (const [index, id] of depositorIds.entries()) {
+      const qty = shares[index]!;
+      if (qty <= 0) continue;
       const depositor = requireEntry(world.actors, id, "存款人");
-      const qty = amount(pool.deposits_in, id) / deposits * distributable;
+      const minorUnits = scale ? Math.round(qty * scale) : undefined;
       changeDeposit(pool, depositor, qty);
       pool.capital_equity -= qty;
       depositor.tick_claim_income += qty;
       equitize(depositor, qty);
-      moneyEntry(journal, "deposit_interest", null, id, qty, pool.id, -qty, qty, actorCurrency(world, depositor));
+      moneyEntry(journal, "deposit_interest", null, id, qty, pool.id, -qty, qty, actorCurrency(world, depositor), minorUnits);
+    }
+  }
+}
+
+export function processBankRuns(
+  world: WorldState, policies: EconomyPolicies, journal: Journal, trackers?: Map<Id, CountryFiscalSnapshot>, allowNewRun = true,
+): void {
+  if (world.economy_month === undefined) return;
+  const month = economicTick(world);
+  for (const pool of orderedValues(world.actors)) {
+    if (pool.actor_type !== "credit_pool") continue;
+    const deposits = sumAmounts(pool.deposits_in);
+    const loans = poolLoans(pool);
+    const minCapital = loans * Math.max(pool.min_capital_ratio, 0.04);
+    const recentHaircut = pool.last_haircut_month !== undefined && month - pool.last_haircut_month <= 3;
+
+    if (pool.liquidity_suspended) {
+      const recoveredCash = deposits * Math.max(pool.reserve_ratio, 0.15);
+      const cooledOff = pool.last_haircut_month === undefined || month - pool.last_haircut_month > 1;
+      if (cooledOff && pool.capital_equity >= minCapital && pool.cash >= recoveredCash) {
+        pool.liquidity_suspended = false;
+        world.op_log.push({
+          op_id: `BANK/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
+          op_type: "BankReopened", summary: "银行流动性与资本充足率恢复，解除停兑",
+          payload: { pool: pool.id, month, capital_equity: pool.capital_equity, cash: pool.cash, deposits },
+        });
+      }
+      continue;
+    }
+
+    if (!allowNewRun || countryDepositInsurance(world, pool.country_id, Boolean(policies.deposit_insurance)) || deposits <= QUANTITY_EPSILON) continue;
+    const insolvent = pool.capital_equity <= QUANTITY_EPSILON;
+    const undercapitalized = loans > QUANTITY_EPSILON && pool.capital_equity < minCapital;
+    const thinLiquidity = pool.capital_equity < deposits * 0.05 && pool.cash < deposits * Math.max(pool.reserve_ratio, 0.10);
+    if (!recentHaircut && !insolvent && !undercapitalized && !thinLiquidity) continue;
+
+    const benchmark = Math.max(minCapital, deposits * 0.05, QUANTITY_EPSILON);
+    const shortfall = Math.max(0, 1 - Math.max(0, pool.capital_equity) / benchmark);
+    const panicFraction = recentHaircut || insolvent ? 1 : Math.min(1, 0.4 + 0.6 * shortfall);
+    const curr = actorCurrency(world, pool);
+    const claimants: { actor: Actor; requested: number }[] = [];
+    for (const id of orderedKeys(pool.deposits_in)) {
+      const actor = world.actors[id];
+      if (!actor || actor.id === pool.id) continue;
+      if (actor.actor_type === "organization" && (actor.org_kind === "state" || actor.org_kind === "issuer" || actor.org_kind === "fx_reserve")) {
+        continue;
+      }
+      const requested = quantizeMoney(world, curr, amount(pool.deposits_in, id) * panicFraction, "floor").qty;
+      if (requested > QUANTITY_EPSILON) claimants.push({ actor, requested });
+    }
+    const totalRequested = claimants.reduce((sum, item) => sum + item.requested, 0);
+    if (totalRequested <= QUANTITY_EPSILON) continue;
+
+    let availableCash = Math.max(0, pool.cash);
+    if (availableCash + QUANTITY_EPSILON < totalRequested) {
+      const lolr = provideLolrLiquidity(world, pool, totalRequested - availableCash, trackers, journal);
+      if (lolr > QUANTITY_EPSILON) availableCash = Math.max(0, pool.cash);
+    }
+    const exhausted = availableCash + QUANTITY_EPSILON < totalRequested;
+    const ref = `RUN/${month}/${pool.id}`;
+    const payouts = exhausted
+      ? allocateMinorUnits(world, curr, availableCash, claimants.map(item => item.requested))
+      : claimants.map(item => item.requested);
+    let totalPaid = 0;
+    for (const [index, item] of claimants.entries()) {
+      totalPaid += withdrawCash(world, item.actor, pool, payouts[index]!, journal, ref);
+    }
+    if (exhausted) pool.liquidity_suspended = true;
+    world.op_log.push({
+      op_id: `BANK/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
+      op_type: "BankRun", summary: exhausted ? "储户挤兑耗尽库现，银行停兑" : "储户集中提现冲击银行库现",
+      payload: {
+        pool: pool.id, month, panic_fraction: panicFraction, requested: totalRequested, paid: totalPaid,
+        suspended: exhausted, capital_equity: pool.capital_equity, remaining_cash: pool.cash,
+      },
+    });
+    if (exhausted) {
+      world.op_log.push({
+        op_id: `BANK/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
+        op_type: "BankSuspension", summary: "银行停兑冻结剩余存款并暂停新增信贷",
+        payload: { pool: pool.id, month, frozen_deposits: sumAmounts(pool.deposits_in), remaining_cash: pool.cash },
+      });
     }
   }
 }

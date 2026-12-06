@@ -6,6 +6,7 @@ import type { PoliticalRegister } from "./politics.js";
 import type { GovernmentRegister } from "./government.js";
 import type { MonetarySystem } from "./monetary.js";
 import type { ScenarioOverlay } from "./spatial.js";
+import type { CountryEconomicRegime } from "./state-economy.js";
 
 export type JsonValue = null | boolean | string | number | JsonValue[] | JsonObject;
 export interface JsonObject { [key: string]: JsonValue }
@@ -23,6 +24,7 @@ export interface StateOp {
 export interface WorldState {
   schema_version: 1;
   tick: number;
+  economy_month?: number;
   nodes: Record<Id, Node>;
   market_zones: Record<Id, MarketZone>;
   transport_links: Record<Id, TransportLink>;
@@ -41,6 +43,8 @@ export interface WorldState {
   monetary?: MonetarySystem;
   government?: GovernmentRegister;
   politics?: PoliticalRegister;
+  state_economy?: Record<Id, CountryEconomicRegime>;
+  fiscal_reports?: JsonObject[];
   op_log: StateOp[];
   political_effects?: Record<Id, { target: Id; effect: Id; starts_at_tick: number; ends_before_tick: number }>;
   conservation_reports: Amounts[];

@@ -9,6 +9,9 @@ export { simulateTurn, type TurnOptions, type TurnPreview } from "./turn.js";
 export { strategicCapacity, type CapacityReport } from "./capacity.js";
 export { applyOpeningAmendment, type InventoryAmendment, type OpeningAmendment } from "./opening-amendment.js";
 export type { EconomyPolicies, ReservePolicy, ExpansionPolicy } from "./policies.js";
+export type { LocalMarketPolicy } from "./local-pricing.js";
+export type { LaborMarketPolicy } from "./production.js";
+export type { PortfolioExchangePolicy } from "./portfolio-exchange.js";
 export { passageAvailable, passageBlocker, type LogisticsResult, type PassageBlocker } from "./logistics.js";
 
 export type * from "./government.js";
@@ -21,3 +24,7 @@ export { countElection, simulateBallots } from "./election-count.js";
 
 export { exchange, actorCurrency, type MonetarySystem } from "./monetary.js";
 export type { CurrencyPayment } from "./settlement.js";
+export type {
+  BudgetLine, CentralBankState, CountryEconomicRegime, CountryFiscalSnapshot, MarketRegulation,
+  SovereignBond, StandingBudget, TaxCode,
+} from "./state-economy.js";

@@ -65,6 +65,19 @@ const inventoryAmendment = z.strictObject({ kind: z.literal("inventory"), actor_
 const amendment = z.discriminatedUnion("kind", [inventoryAmendment, z.strictObject({
   kind: z.literal("exchange_rate"), currency: id, before: z.number().positive().nullable(), after: z.number().positive(),
   effective_date: z.iso.date(), source: z.string().trim().min(1).max(8000), reason: z.string().trim().min(1).max(8000),
+}), z.strictObject({ kind: z.literal("dynamic_economy"), source: z.string().trim().min(1).max(8000),
+  reason: z.string().trim().min(1).max(8000), industries: z.array(z.strictObject({ actor_id: id, industry_id: id })),
+  construction: z.array(z.strictObject({ unit_id: id, terms: z.strictObject({ contractor: id,
+    material_per_capacity: z.record(id, z.number().nonnegative()), cost_per_capacity: z.number().positive(),
+    months: z.number().int().positive(), scale_fraction: z.number().positive().max(1),
+    maintenance_per_capacity: z.number().nonnegative(), term_months: z.number().int().positive(),
+    work_per_capacity: z.number().positive().optional(), construction_wage: z.number().positive().optional(),
+    dividend_fraction: z.number().nonnegative().max(1).optional(),
+  }) })).optional(),
+  portfolio_transfers: z.array(z.strictObject({ account_id: id, owner_id: id })).optional(),
+}), z.strictObject({ kind: z.literal("industry_spinout"), source: z.string().trim().min(1).max(8000),
+  reason: z.string().trim().min(1).max(8000), pool_id: id, enterprise_id: id,
+  unit_ids: z.array(id).min(1), cash: z.number().nonnegative(), inventory: z.record(id, z.number().nonnegative()),
 })]);
 
 const govPosition = z.strictObject({ branch, country: id.optional(), node_hash: hash.optional(), date: z.iso.date().optional() });
@@ -138,9 +151,9 @@ export const operations: Readonly<Record<string, Operation>> = {
     r.cancelRoundPlan(t, a.round_id);
     return { round_id: a.round_id };
   }),
-  gm_preview_preparation_amendment: operation(gm, "预览期初库存或汇率变更", true,
+  gm_preview_preparation_amendment: operation(gm, "预览期初库存、汇率或月度经济迁移", true,
     atRound.extend({ change: amendment }), (r, t, a) => r.previewPreparationAmendment(t, a.round_id, a.change)),
-  gm_commit_preparation_amendment: operation(gm, "审签期初库存或汇率变更", false,
+  gm_commit_preparation_amendment: operation(gm, "审签期初库存、汇率或月度经济迁移", false,
     atRound.extend({ change: amendment, digest: hash }), (r, t, a) => r.commitPreparationAmendment(t, a.round_id, a.change, a.digest)),
   gm_list_delivery_drafts: operation(gm, "查看草稿和审签版本", true, atBranch, (r, t, a) => r.deliveryDrafts(t, a.branch)),
   gm_list_deliveries: operation(gm, "查看实际投递与读件", true, atBranch, (r, t, a) => r.deliveries(t, a.branch)),

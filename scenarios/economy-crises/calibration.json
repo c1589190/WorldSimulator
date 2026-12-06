@@ -1,0 +1,34 @@
+{
+  "date": "1936-01-01",
+  "turns": 3,
+  "wages": {
+    "workers": 20,
+    "opening_wage": 4,
+    "material_cost": 2,
+    "renewal_month": 2,
+    "applicants": [30, 29, 31],
+    "minimum_pay_cut": 0.5
+  },
+  "leverage": {
+    "construction_fee": [350, 340, 360],
+    "material_units": 10,
+    "initial_capacity": 10,
+    "monthly_demand": 10,
+    "unit_price": 10,
+    "loan_term": 12,
+    "amortization": 0.15,
+    "maintenance_cost": 5,
+    "stress_credit": 7,
+    "control_credit": 3,
+    "minimum_writeoff": 30
+  },
+  "fx_run": {
+    "clearing_reserves": [70, 68, 72],
+    "import_units": 20,
+    "foreign_due": 40,
+    "lead_ticks": 2,
+    "reserve_coverage_trigger": 0.6,
+    "due_month": 3,
+    "minimum_unfilled_imports": 18
+  }
+}

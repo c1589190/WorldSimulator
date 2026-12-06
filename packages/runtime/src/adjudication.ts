@@ -92,7 +92,8 @@ export function validateBundle(
 
   const items = submissions.flatMap(item => item.decision.items.map(intent => ({ intent, seat: item.decision.seat_id })));
   for (const command of bundle.commands) {
-    exactKeys(command, ["cmd_id", "source_ruling_id", "source_type", "apply_phase", "authority_claim", "quantity_policy", "op_type", "payload"]);
+    exactKeys(command, ["cmd_id", "source_ruling_id", "source_type", "apply_phase", "economic_substep", "authority_claim",
+      "quantity_policy", "op_type", "payload"]);
     exactKeys(command.authority_claim, ["seat_id", "operator_id", "principal_id", "actor_id", "mandate_id", "target_id", "effective_tick"]);
     if (!validId(command.cmd_id) || !command.payload || typeof command.payload !== "object") throw new RuntimeError("ERR_INVALID_INPUT");
   }

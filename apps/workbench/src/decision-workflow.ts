@@ -116,7 +116,10 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
           { round_id: work.round_id, change });
         if (!active) return;
         ticket = { change, digest: result.digest };
-        diff.replaceChildren(text("p", `${result.sim_date} · ${change.kind === "inventory" ? change.actor_id + " / " + change.good_id : change.currency + " → " + work.monetary?.reference} · ${change.before ?? "首次登记"} → ${change.after}`));
+        const summary = change.kind === "dynamic_economy" ? `月度经济 · ${change.industries.length} 个行业账户` :
+          change.kind === "industry_spinout" ? `产业拆分 · ${change.unit_ids.length} 个生产单位` :
+          `${change.kind === "inventory" ? change.actor_id + " / " + change.good_id : change.currency + " → " + work.monetary?.reference} · ${change.before ?? "首次登记"} → ${change.after}`;
+        diff.replaceChildren(text("p", `${result.sim_date} · ${summary}`));
         commit.hidden = false;
       };
       void request().catch(error => { if (active) diff.textContent = error instanceof Error ? error.message : "预览失败"; });

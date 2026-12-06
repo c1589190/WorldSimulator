@@ -30,9 +30,11 @@ export interface MarketZone {
   price_caps: Amounts;
   ration_tiers: Record<Id, Amounts>;
   price_history: Amounts[];
+  funded_shortfall?: Amounts;
 }
 
 export interface TransitBatch {
+  acquisition_cost?: number;
   batch_id: Id;
   carrier_id: Id;
   shipper_id: Id;
@@ -45,7 +47,7 @@ export interface TransitBatch {
   target_zone: Id;
   eta_tick: number;
   status: "in_transit" | "stranded" | "arrived";
-  destination_bucket?: "inventory" | "isolated_reserves";
+  destination_bucket?: "inventory" | "isolated_reserves" | "trading_inventory";
 }
 
 export interface TransportLink {
@@ -70,6 +72,7 @@ export interface Commodity {
   trade_access: TradeAccess;
   unit_transport_load: number;
   base_price: number;
+  storage_loss?: number;
 }
 
 export interface FundAsset {
@@ -85,6 +88,13 @@ export interface FundAsset {
   compatible_recipes: Id[];
   bound_project_id: Id | null;
   valuation_per_unit: number;
+  replacement_value?: number;
+  maturity_month?: number;
+  batch_unit_id?: Id;
+  batch_cash?: number;
+  control_shares?: Amounts;
+  upkeep?: { contractor: Id; cost_per_capacity: number; material_per_capacity?: Amounts };
+  dividend_fraction?: number;
 }
 
 export interface EducationRecipe {
@@ -114,6 +124,15 @@ export interface Recipe {
 
 interface ActorAccount {
   currency?: Id;
+  foreign_wallets?: Record<Id, Id>;
+  invoice_wallets?: Id[];
+  trading_inventory?: Amounts;
+  inventory_costs?: Partial<Record<"inventory" | "trading_inventory" | "isolated_reserves", Amounts>>;
+  location_inventory_qty?: Record<Id, Partial<Record<"inventory" | "trading_inventory" | "isolated_reserves", Amounts>>>;
+  location_inventory_costs?: Record<Id, Partial<Record<"inventory" | "trading_inventory" | "isolated_reserves", Amounts>>>;
+  public_bonds?: Amounts;
+  public_debt?: Amounts;
+  issued_currency_liability?: number;
   id: Id;
   name: string;
   country_id: Id;
@@ -136,7 +155,9 @@ export interface IncomePeriod {
 }
 
 export interface Pop extends ActorAccount {
+  reinvestment_rate?: number;
   cohort_source?: string;
+  market_max_prices?: Amounts;
   actor_type: "pop";
   urban_rural: LocationKind;
   youth: number;
@@ -165,6 +186,10 @@ export interface Pop extends ActorAccount {
 
 export interface Organization extends ActorAccount {
   actor_type: "organization";
+  industry_id?: Id;
+  control_blocks?: Record<Id, number>;
+  market_min_prices?: Amounts;
+  stock_spoilage_rates?: Amounts;
   org_kind: string;
   preferred_credit_pool_id: Id | null;
   reserve_spoilage_rate: number;
@@ -187,6 +212,9 @@ export interface LoanRecord {
   overdue_threshold: number;
   resolution_rule: ResolutionRule;
   collateral_fund_id: Id | null;
+  liquidate_collateral?: boolean;
+  limited_recourse?: boolean;
+  inventory_collateral?: Id;
   guarantor_id: Id | null;
 }
 
@@ -200,6 +228,8 @@ export interface CreditPool extends ActorAccount {
   next_loan_seq: number;
   deposits_in: Amounts;
   loans_out: Record<Id, LoanRecord>;
+  liquidity_suspended?: boolean;
+  last_haircut_month?: number;
 }
 
 export interface ExternalMarket extends ActorAccount {
@@ -218,6 +248,9 @@ export interface LaborBinding {
   requested_workers: number;
   priority: number;
   wage_per_hour: number;
+  renew_from_tick?: number;
+  contract_months?: number;
+  signed_month?: number;
   is_guaranteed: boolean;
   approved_workers: number;
   contracted_hours: number;
@@ -254,6 +287,20 @@ export interface ProductionUnit {
   last_bottleneck: string;
   last_shortfall_scale: number;
   last_wc_borrowed: number;
+  planned_scale?: number;
+  expansion?: {
+    contractor: Id;
+    material_per_capacity: Amounts;
+    cost_per_capacity: number;
+    months: number;
+    scale_fraction: number;
+    maintenance_per_capacity: number;
+    maintenance_material_per_capacity?: Amounts | undefined;
+    term_months: number;
+    work_per_capacity?: number | undefined;
+    construction_wage?: number | undefined;
+    dividend_fraction?: number | undefined;
+  };
 }
 
 export interface Project {
@@ -274,6 +321,7 @@ export interface Project {
 
 export interface ExpansionOrder {
   id: Id;
+  started_month?: number;
   unit_id: Id;
   fund_id: Id;
   fund_type: string;
@@ -282,6 +330,7 @@ export interface ExpansionOrder {
   remaining_ticks: number;
   invested_money: number;
   invested_materials: Amounts;
+  construction?: { contractor: Id; required: number; completed: number; wage: number };
 }
 
 export interface SchoolReservoir {

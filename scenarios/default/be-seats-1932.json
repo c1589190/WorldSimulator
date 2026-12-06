@@ -1,0 +1,148 @@
+{
+  "source": "https://verkiezingsresultaten.belgium.be/xml/1932_Chamber.xml",
+  "districts": {
+    "Anvers": {
+      "catholic": 7,
+      "liberal": 2,
+      "social": 6
+    },
+    "Hasselt": {
+      "catholic": 3
+    },
+    "Gand-Eeklo": {
+      "catholic": 5,
+      "liberal": 1,
+      "social": 4,
+      "vnv": 2
+    },
+    "Bruges": {
+      "catholic": 2,
+      "liberal": 1,
+      "social": 1
+    },
+    "Roulers-Tielt": {
+      "catholic": 4,
+      "social": 1
+    },
+    "Furnes-Dixmude-Ostende": {
+      "catholic": 2,
+      "liberal": 1,
+      "social": 1,
+      "vnv": 1
+    },
+    "Bruxelles": {
+      "catholic": 9,
+      "liberal": 7,
+      "social": 8,
+      "vnv": 1,
+      "communist": 1
+    },
+    "Louvain": {
+      "catholic": 4,
+      "liberal": 1,
+      "social": 2
+    },
+    "Nivelles": {
+      "catholic": 1,
+      "social": 3
+    },
+    "Liège": {
+      "catholic": 3,
+      "liberal": 2,
+      "social": 7,
+      "communist": 1
+    },
+    "Huy-Waremme": {
+      "catholic": 1,
+      "liberal": 1,
+      "social": 2
+    },
+    "Verviers": {
+      "catholic": 3,
+      "social": 3
+    },
+    "Namur": {
+      "catholic": 2,
+      "liberal": 1,
+      "social": 2
+    },
+    "Malines": {
+      "catholic": 2,
+      "liberal": 1,
+      "social": 2
+    },
+    "Turnhout": {
+      "catholic": 2,
+      "social": 1,
+      "vnv": 1
+    },
+    "Tongres-Maaseik": {
+      "catholic": 3,
+      "vnv": 1
+    },
+    "Saint-Nicolas": {
+      "catholic": 3,
+      "social": 1
+    },
+    "Termonde": {
+      "catholic": 2,
+      "social": 2
+    },
+    "Alost": {
+      "catholic": 2,
+      "liberal": 1,
+      "social": 1,
+      "vnv": 1
+    },
+    "Audenarde": {
+      "catholic": 1,
+      "liberal": 1,
+      "social": 1
+    },
+    "Courtrai": {
+      "catholic": 3,
+      "social": 2
+    },
+    "Ypres": {
+      "catholic": 1,
+      "social": 1,
+      "vnv": 1
+    },
+    "Mons": {
+      "catholic": 1,
+      "liberal": 1,
+      "social": 5
+    },
+    "Soignies": {
+      "catholic": 2,
+      "social": 2
+    },
+    "Charleroi": {
+      "catholic": 2,
+      "liberal": 2,
+      "social": 6,
+      "communist": 1
+    },
+    "Thuin": {
+      "catholic": 1,
+      "social": 2
+    },
+    "Arlon-Marche-Bastogne": {
+      "catholic": 2,
+      "social": 1
+    },
+    "Neufchâteau-Virton": {
+      "catholic": 2,
+      "social": 1
+    },
+    "Dinant-Philippeville": {
+      "catholic": 2,
+      "social": 2
+    },
+    "Tournai-Ath-Mouscron": {
+      "catholic": 2,
+      "liberal": 1,
+      "social": 3
+    }
+  }
+}

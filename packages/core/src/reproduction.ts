@@ -2,11 +2,12 @@ import { isEffective } from "./authority.js";
 import { SKILL_ORDER, type Id, type Pop, type ProductionUnit, type Recipe } from "./domain.js";
 import { depositCash, requirePool, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
+import { withdrawInventoryCost } from "./inventory-accounts.js";
 import { applyRecruitment, requirePop } from "./manpower.js";
 import type { MarketClearing } from "./market.js";
 import { inputRetention, referencePrice } from "./rounds.js";
 import { compareIds, type WorldState } from "./snapshot.js";
-import { addAmount, amount, orderedKeys, orderedValues, population, QUANTITY_EPSILON, requireEntry, sumAmounts } from "./state.js";
+import { addAmount, amount, economicTick, orderedKeys, orderedValues, population, QUANTITY_EPSILON, requireEntry, sumAmounts } from "./state.js";
 
 function basketCost(world: WorldState, pop: Pop): number {
   return population(pop) * orderedKeys(pop.l1_per_capita).reduce((sum, good) =>
@@ -28,7 +29,7 @@ export function trainCohorts(world: WorldState, unit: ProductionUnit, recipe: Re
   const candidates = orderedValues(world.actors).filter((actor): actor is Pop =>
     actor.actor_type === "pop" && actor.country_id === unit.country_id);
   if (!unit.is_public_education) candidates.sort((a, b) =>
-    spendableMoney(b) / Math.max(1, population(b)) - spendableMoney(a) / Math.max(1, population(a)) || compareIds(a.id, b.id));
+    spendableMoney(b, world) / Math.max(1, population(b)) - spendableMoney(a, world) / Math.max(1, population(a)) || compareIds(a.id, b.id));
 
   for (const pop of candidates) {
     if (free <= 0) break;
@@ -39,7 +40,7 @@ export function trainCohorts(world: WorldState, unit: ProductionUnit, recipe: Re
     const fromPool = course.source_tier === null ? Math.max(0, pop.youth * 0.25 - already) :
       pop.alloc_idle_domestic[course.source_tier] * 0.5;
     const canAfford = !unit.is_public_education && pop.l1_satisfaction < 0.9 ? 0 :
-      tuition > 0 ? Math.max(0, spendableMoney(pop) - basketCost(world, pop) * 1.2) / tuition : free;
+      tuition > 0 ? Math.max(0, spendableMoney(pop, world) - basketCost(world, pop) * 1.2) / tuition : free;
     const enrolledNow = Math.min(free, fromPool, canAfford);
     if (enrolledNow <= 0) continue;
     if (tuition > 0) transferMoney(world, pop, operator, enrolledNow * tuition, "tuition", journal, unit.id);
@@ -47,10 +48,10 @@ export function trainCohorts(world: WorldState, unit: ProductionUnit, recipe: Re
       pop.alloc_idle_domestic[course.source_tier] -= enrolledNow;
       pop.alloc_in_training[course.source_tier] += enrolledNow;
     }
-    const id = "COHORT/" + [String(world.tick), unit.id, pop.id].map(encodeURIComponent).join("/");
+    const id = "COHORT/" + [String(economicTick(world)), unit.id, pop.id].map(encodeURIComponent).join("/");
     world.school_reservoirs[id] = {
       id, inst_unit_id: unit.id, pop_id: pop.id, from_youth: fromYouth, source_tier: course.source_tier,
-      target_tier: course.target_tier, grad_tick: world.tick + course.duration - 1, headcount: enrolledNow,
+      target_tier: course.target_tier, grad_tick: economicTick(world) + course.duration - 1, headcount: enrolledNow,
       military_branch: course.military_branch, required_ticks: course.duration, completed_ticks: 1,
     };
     free -= enrolledNow;
@@ -59,7 +60,7 @@ export function trainCohorts(world: WorldState, unit: ProductionUnit, recipe: Re
 
 export function graduateCohorts(world: WorldState): void {
   for (const cohort of orderedValues(world.school_reservoirs)) {
-    if (cohort.completed_ticks + QUANTITY_EPSILON < cohort.required_ticks || world.tick < cohort.grad_tick) continue;
+    if (cohort.completed_ticks + QUANTITY_EPSILON < cohort.required_ticks || economicTick(world) < cohort.grad_tick) continue;
     const pop = requirePop(world, cohort.pop_id);
     if (cohort.from_youth) pop.youth -= cohort.headcount;
     else {
@@ -91,6 +92,7 @@ export function consumeAndSave(world: WorldState, reports: readonly MarketCleari
         const protectedInput = first ? Math.min(have, inputRetention(world, pop, good)) : 0;
         const consumed = Math.min(need, have - protectedInput);
         if (consumed > 0) {
+          withdrawInventoryCost(world, pop, good, consumed);
           addAmount(pop.inventory, good, -consumed);
           journal.push({ type: "flow", category: "consumption", good, from_zone: pop.market_zone_id,
             to_zone: null, qty: consumed, reference: pop.id });
@@ -116,6 +118,7 @@ export function consumeAndSave(world: WorldState, reports: readonly MarketCleari
           bought_qty: purchased, paid_money: fills.reduce((sum, fill) => sum + fill.paid_money, 0), seed_protected: protectedInput,
           satisfaction_ratio: coverage, zone_sellable_supply: market?.supply ?? 0,
           clearing_price: referencePrice(world, pop.market_zone_id, good), shortage_cause: cause,
+          ...(world.economy_month !== undefined && { month: world.economy_month }),
         });
       }
     }
@@ -127,7 +130,7 @@ export function consumeAndSave(world: WorldState, reports: readonly MarketCleari
       pop.labor_efficiency_mod = Math.min(1, pop.labor_efficiency_mod + 0.1);
       pop.unrest = Math.max(0, pop.unrest - 0.05);
     }
-    if (pop.preferred_credit_pool_id && pop.savings_propensity > 0) {
+    if (world.economy_month === undefined && pop.preferred_credit_pool_id && pop.savings_propensity > 0) {
       depositCash(pop, requirePool(world, pop.preferred_credit_pool_id),
         Math.max(0, pop.cash - 2 * basketCost(world, pop)) * pop.savings_propensity, journal);
     }
@@ -170,7 +173,7 @@ export function deriveClasses(world: WorldState): void {
   for (const pop of orderedValues(world.actors)) {
     if (pop.actor_type !== "pop") continue;
     const minimum = Math.max(1, basketCost(world, pop));
-    pop.cash_endurance_ticks = spendableMoney(pop) / minimum;
+    pop.cash_endurance_ticks = spendableMoney(pop, world) / minimum;
     pop.income_history = [...pop.income_history, {
       claim_income: pop.tick_claim_income, wage_income: pop.tick_wage_income, operating_income: pop.tick_operating_income,
     }].slice(-4);

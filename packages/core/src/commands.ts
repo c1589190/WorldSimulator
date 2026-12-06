@@ -3,6 +3,7 @@ import { isEffective } from "./authority.js";
 import { applyProvinceMarkets, changeController } from "./control.js";
 import { SKILL_ORDER, type Id, type SkillTier } from "./domain.js";
 import { spendableMoney, transferMoney } from "./finance.js";
+import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
 import type { SeasonLogistics } from "./logistics.js";
 import { applyRecruitment, planRecruitment, requirePop } from "./manpower.js";
@@ -39,6 +40,9 @@ type Payloads = {
   RecordCasualties: { readonly killed: number; readonly disabled: number; readonly pension_per_disabled: number };
   Demobilize: { readonly qty: number };
   RecordPoliticalFriction: { readonly effect: Id; readonly ends_before_tick: number };
+  SetTariff: { readonly unit_tariff: number };
+  SetPolicyRate: { readonly policy_rate: number; readonly min_reserve_ratio?: number };
+  InjectBankCapital: { readonly qty: number };
 };
 
 export type CommandKind = keyof Payloads;
@@ -47,6 +51,7 @@ interface CommandBase {
   readonly source_ruling_id: Id;
   readonly source_type: "seat_item" | "scenario_event" | "gm_override";
   readonly apply_phase: ApplyPhase;
+  readonly economic_substep?: 1 | 2 | 3;
   readonly authority_claim: {
     readonly seat_id: Id | null;
     readonly operator_id: Id;
@@ -85,6 +90,7 @@ export interface CommandReceipt {
   readonly source_ruling_id: Id;
   readonly apply_phase: ApplyPhase;
   readonly effective_tick: number;
+  readonly economy_month?: number;
   readonly requested_qty: number;
   readonly approved_qty: number;
   readonly applied_qty: number;
@@ -100,6 +106,7 @@ const actions = {
   Recruit: "conscript", CancelProject: "cancel_project", BeginExpansion: "begin_expansion",
   ConvertReclaimedFund: "convert_reclaimed_fund", SplitPop: "split_pop", SetParticipation: "set_participation",
   SetLaborBinding: "set_labor_binding", RecordCasualties: "record_casualties", Demobilize: "demobilize", RecordPoliticalFriction: "record_political_friction",
+  SetTariff: "set_tariff", SetPolicyRate: "set_policy_rate", InjectBankCapital: "inject_bank_capital",
 } satisfies Record<CommandKind, string>;
 
 export class CommandRejection extends Error {
@@ -147,6 +154,9 @@ const requiredFields = {
   RecordCasualties: { killed: "number", disabled: "number", pension_per_disabled: "number" },
   Demobilize: { qty: "number" },
   RecordPoliticalFriction: { effect: "string", ends_before_tick: "number" },
+  SetTariff: { unit_tariff: "number" },
+  SetPolicyRate: { policy_rate: "number" },
+  InjectBankCapital: { qty: "number" },
 } as const satisfies Record<CommandKind, Readonly<Record<string, string>>>;
 
 function validatePayload(command: WorldCommand): void {
@@ -154,7 +164,10 @@ function validatePayload(command: WorldCommand): void {
   if (!data || typeof data !== "object" || Array.isArray(data)) reject(command, "invalid_input", "命令参数无效");
   const required: Readonly<Record<Id, string>> = requiredFields[command.op_type];
   const optional: Readonly<Record<Id, string>> = command.op_type === "TransferInventory"
-    ? { from_reserve: "boolean", to_reserve: "boolean" } : {};
+    ? { from_reserve: "boolean", to_reserve: "boolean" }
+    : command.op_type === "SetPolicyRate"
+      ? { min_reserve_ratio: "number" }
+      : {};
   const values = data as Readonly<Record<Id, unknown>>;
   for (const key of Object.keys(values)) {
     if (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key)) reject(command, "invalid_input", `未知命令参数 ${key}`);
@@ -311,21 +324,30 @@ export function executeCommand(
       if (commodity.kind !== "flow" || (sender.id === receiver.id && from === to)) {
         reject(command, "invalid_input", "调拨账户或商品无效");
       }
+      const quota = command.authority_claim.mandate_id ? world.mandates[command.authority_claim.mandate_id]?.params.quarterly_max : undefined;
+      let available = requested;
+      if (world.economy_month !== undefined && quota !== undefined && command.op_type === "ReleaseReserve") {
+        finiteQuantity(quota, "放储季度额度");
+        const used = world.op_log.filter(op => op.tick === world.tick && op.mandate_id === command.authority_claim.mandate_id &&
+          op.op_type === command.op_type).reduce((sum, op) => sum + Number(op.payload.applied_qty), 0);
+        available = Math.min(available, Math.max(0, quota - used));
+      }
       if (sender.market_zone_id !== receiver.market_zone_id) {
         if (!logistics || command.apply_phase !== "stage4_logistics") {
           reject(command, "invalid_input", "跨区调拨须通过当期物流");
         }
         const prior = logistics.result.dispatches.length;
-        applied = logistics.transferStock(sender, receiver, args.good, requested, from, to);
+        applied = logistics.transferStock(sender, receiver, args.good, available, from, to);
         details.shipments = logistics.result.dispatches.slice(prior).map(batch => ({
           batch_id: batch.batch_id, owner_id: batch.owner_id, consignee_id: batch.consignee_id,
           qty: batch.qty, eta_tick: batch.eta_tick,
         }));
       } else {
-        applied = Math.min(requested, Math.max(0, amount(sender[from], args.good)));
+        applied = Math.min(available, Math.max(0, amount(sender[from], args.good)));
         if (applied > 0) {
+          const basis = withdrawInventoryCost(world, sender, args.good, applied, from);
           addAmount(sender[from], args.good, -applied);
-          addAmount(receiver[to], args.good, applied);
+          receiveInventory(world, receiver, args.good, applied, to, basis);
           journal.push({
             type: "flow", category: "transfer", good: args.good, from_zone: sender.market_zone_id,
             to_zone: receiver.market_zone_id, qty: applied, reference: command.cmd_id,
@@ -474,6 +496,46 @@ export function executeCommand(
         reject(command, "invalid_input", "项目状态或回收比例无效");
       }
       cancelProject(world, project, fraction, journal);
+      break;
+    }
+    case "SetTariff": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "关税调整须在期界执行");
+      const actor = requireEntry(world.actors, command.authority_claim.actor_id, "关税执行主体");
+      const link = requireEntry(world.transport_links, target, "贸易通道");
+      const dstZone = requireEntry(world.market_zones, link.to_zone_id, "入境市场区");
+      if (dstZone.country_id !== actor.country_id) reject(command, "unauthorized", "只能调整入境本国通道的关税");
+      details.before = link.unit_tariff;
+      link.unit_tariff = command.payload.unit_tariff;
+      details.after = link.unit_tariff;
+      break;
+    }
+    case "SetPolicyRate": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "政策利率调整须在期界执行");
+      const actor = requireEntry(world.actors, command.authority_claim.actor_id, "央行执行主体");
+      const regime = world.state_economy?.[target];
+      if (!regime || target !== actor.country_id) reject(command, "unauthorized", "只能调整本国央行政策利率");
+      if (command.payload.policy_rate > 0.25) reject(command, "invalid_input", "月政策利率不得超过 0.25");
+      details.before = regime.central_bank.policy_rate;
+      regime.central_bank.policy_rate = command.payload.policy_rate;
+      details.after = regime.central_bank.policy_rate;
+      if (command.payload.min_reserve_ratio !== undefined) {
+        if (command.payload.min_reserve_ratio >= 1) reject(command, "invalid_input", "准备金率须小于 1");
+        regime.central_bank.min_reserve_ratio = command.payload.min_reserve_ratio;
+        details.min_reserve_ratio = regime.central_bank.min_reserve_ratio;
+      }
+      break;
+    }
+    case "InjectBankCapital": {
+      if (command.apply_phase !== "pre_stage1") reject(command, "invalid_input", "银行资本注入须在 pre_stage1 执行");
+      const actor = requireEntry(world.actors, command.authority_claim.actor_id, "注资国库");
+      const pool = requireEntry(world.actors, target, "受助银行");
+      if (pool.actor_type !== "credit_pool" || pool.country_id !== actor.country_id || !sameCurrency(world, actor, pool)) {
+        reject(command, "invalid_input", "资本注入目标须为本国同币信用池");
+      }
+      const due = Math.min(command.payload.qty, spendableMoney(actor, world));
+      applied = transferMoney(world, actor, pool, due, "transfer", journal, command.cmd_id);
+      details.pool = pool.id;
+      details.injected = applied;
       break;
     }
   }

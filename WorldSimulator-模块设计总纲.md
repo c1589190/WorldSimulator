@@ -26,6 +26,7 @@
 | 市场、物流与域外账户 · 已有试点 | 以市场池出清、配给和通道容量反映供需与交割。市场区和通道、分段运力及在途批次组成货运依据。现有域外账户提供有限供需 | [市场入口](./packages/core/src/market.ts)、[物流入口](./packages/core/src/logistics.ts)、[法比回归](./scenarios/europe-pilot/README.md)。地图用路径及运力看物流，全球市场扩展另行立项 |
 | 财政、信用、账簿与统计 · 已有实现 | 通过现金、借贷、资产负债、生产及分配账户核对变化。货币、实物、运力分账。国家或主体由快照标识，单位由剧本设定 | [账簿](./packages/core/src/ledger.ts)、[信用规格](./openspec/changes/general-multi-industry-model/specs/economy/credit-and-debt/spec.md)、[账簿读投影](./packages/runtime/src/ledger-projection.ts)。试点核对名称、单位和期末账 |
 | 多币账本与贸易清算 · 已有试点 | 本币资产负债、可审签报价和具备储备的结算渠道。发运、预算和货款联动，逐币核对守恒 | [架构](./openspec/changes/add-multi-currency-settlement/design.md)、[六国复验](./scenarios/atlantic-fx/README.md) |
+| 动态市场经济与产业集合体 · 统一主线 | 新规则已接入季度内三个自然月、住户资本配置、统一商品撮合与批次融资清算。三个月耦合试局、四类独立危机和英美法德十二季均经 GM MCP 重放。继续核验长期纯浮动的历史量级及账簿精度 | [统一设计](./openspec/changes/add-dynamic-market-economy/design.md)、[开发及验收记录](./openspec/changes/add-dynamic-market-economy/tasks.md)、[原则复审](./WorldSimulator-产业集合体与动态经济批判评审.md) |
 | 世界内权源、政治与军事空间 · 已有基础 | 保留法定归属、实控、权源、人员及军需实例。决策中的拟议行为经证据与授权变为确定性命令 | [权源规格](./openspec/changes/general-multi-industry-model/specs/governance/authority-and-claims/spec.md)、[实控](./packages/core/src/control.ts)、[军政主持规程](./skills/gm-military-operations/SKILL.md)。旧版编制、战斗记录和兵牌细化仍有对应后续事项 |
 | 政府编制与政治程序 · 已通过比荷卢试点 | 管理国家的法定机构、实有编成、任职与职权。政府可在推演中改组，集体决定和任职使有效授权及决策资格可追溯。同一经济期可有多个政治节点 | [模块设计](./openspec/changes/add-government-establishment-and-editing/design.md)、[编制规范](./openspec/changes/add-government-establishment-and-editing/specs/governance/government-establishment/spec.md)、[机构决策规范](./openspec/changes/add-government-establishment-and-editing/specs/governance/institutional-decisions/spec.md) |
 | 多层级议会、决策职权与选举 · 已通过试点 | 同一党派决策人依委托行使党团和政府职权。各辖区独立确认议席、预算和批准。选举、就职、组阁和正式授权沿同一政治时间线追溯 | [机制设计](./openspec/changes/add-legislative-seats-and-elections/design.md) · [开发计划](./openspec/changes/add-legislative-seats-and-elections/tasks.md) |
@@ -44,5 +45,5 @@
 
 - **已有的详细资料。** [原型修复与验收](./WorldSimulator-原型修复与验收报告.md)、[三国模拟复审](./WorldSimulator-三国模拟复审.md)、[分配与生产关系变化](./WorldSimulator-分配与变迁.md)、[总推演工作流评审](./WorldSimulator-总推演工作流评审.md)、[早期探索记录](./WorldSimulator-探索记录.md) 继续作为特定阶段的设计和证据。独立的运行说明通过各剧本入口访问。
 - **本次补齐。** 登记模块职责及边界、总纲的维护规则、设计改动与当前实现的状态、Git 与评审流程、决策人完整 OpenSpec，以及关联的项目、工作台、剧本说明入口。
-- **待另立详设。** 编制和战斗史、全球市场、跨时代全量开局与史料生产流程需要独立变更。当前模块表列出接入点，后续每项工作在开始前登记自己的行为契约和验收。
+- **待另立详设。** 编制和战斗史、全球市场、跨时代全量开局与史料生产流程需要独立变更。政府与市场合龙架构（持久化国家经济制度、多税种与常态预算、主权债市场、央行最后贷款人及国有资本）详见[政府与市场关系架构设计](./WorldSimulator-政府与市场关系架构设计.md)。当前模块表列出接入点，后续每项工作在开始前登记自己的行为契约和验收。
 - **规范状态。** 当前项目的主规范目录为空，规范分布在未归档变更。经济变更的任务表仍未勾选，和已有 TS 功能分开记录。具体状态见[开发工作流与进度](./WorldSimulator-开发工作流与进度.md)。

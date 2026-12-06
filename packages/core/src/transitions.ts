@@ -3,6 +3,7 @@ import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import { requirePop } from "./manpower.js";
 import { installedScale } from "./production.js";
+import { withdrawInventoryCost } from "./inventory-accounts.js";
 import type { JsonObject, WorldState } from "./snapshot.js";
 import { addAmount, amount, finiteQuantity, lookup, orderedKeys, orderedValues, population, requireEntry, zeroSkills } from "./state.js";
 
@@ -25,6 +26,12 @@ export function splitPop(world: WorldState, id: Id, childId: Id, requested: numb
     cash: 0, inventory: {}, deposits: {}, loans: {}, isolated_reserves: {}, income_history: [],
     tick_claim_income: 0, tick_operating_income: 0, tick_wage_income: 0, cash_endurance_ticks: 0,
   };
+  delete child.foreign_wallets;
+  delete child.invoice_wallets;
+  delete child.trading_inventory;
+  delete child.inventory_costs;
+  delete child.public_bonds;
+  delete child.public_debt;
   source.youth -= child.youth;
   source.elderly_disabled -= child.elderly_disabled;
   for (const tier of SKILL_ORDER) {
@@ -61,7 +68,7 @@ export function beginExpansion(
     throw new Error("扩产合同的资产、收款方、工期或编号无效");
   }
   const cashCost = request.cash_per_capacity;
-  let qty = cashCost > 0 ? Math.min(request.qty, spendableMoney(operator) / cashCost) : request.qty;
+  let qty = cashCost > 0 ? Math.min(request.qty, spendableMoney(operator, world) / cashCost) : request.qty;
   for (const key of orderedKeys(request.material_per_capacity)) {
     const cost = amount(request.material_per_capacity, key);
     finiteQuantity(cost, "单位扩建用料");
@@ -72,6 +79,7 @@ export function beginExpansion(
   const invested: Record<Id, number> = {};
   for (const key of orderedKeys(request.material_per_capacity)) {
     const cost = amount(request.material_per_capacity, key) * qty;
+    withdrawInventoryCost(world, operator, key, cost);
     addAmount(operator.inventory, key, -cost);
     addAmount(invested, key, cost);
     journal.push({ type: "flow", category: "input", good: key, from_zone: operator.market_zone_id,
@@ -139,7 +147,7 @@ export function convertReclaimedFund(world: WorldState, id: Id, request: Reclaim
       requirePop(world, binding.pop_id).hours_per_worker, 0);
   const availablePeople = Math.max(0, (pop.working_age_by_tier[request.skill_tier] - pop.alloc_military[request.skill_tier] -
     pop.alloc_in_training[request.skill_tier]) * pop.participation_rate - engaged);
-  const wageBudget = Math.max(0, spendableMoney(operator) - payroll);
+  const wageBudget = Math.max(0, spendableMoney(operator, world) - payroll);
   const hired = Math.floor(Math.min(request.max_workers, availablePeople,
     request.consented_hours / pop.hours_per_worker, area * hoursPerCapacity / pop.hours_per_worker,
     request.wage_per_hour > 0 ? wageBudget / (request.wage_per_hour * pop.hours_per_worker) : Infinity) + 1e-9);

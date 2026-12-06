@@ -2,7 +2,7 @@ import { SKILL_ORDER, type Amounts, type Id, type SkillCounts } from "./domain.j
 import { liquidMoney, poolGap, poolLoans } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { WorldState } from "./snapshot.js";
-import { addAmount, amount, lookup, orderedKeys, orderedValues, population, QUANTITY_EPSILON, sumAmounts, zeroSkills } from "./state.js";
+import { addAmount, amount, lookup, orderedKeys, orderedValues, population, QUANTITY_EPSILON, requireEntry, sumAmounts, zeroSkills } from "./state.js";
 
 interface Balances {
   readonly flow: Amounts;
@@ -43,7 +43,7 @@ export function takeBalances(world: WorldState): Balances {
     if (world.monetary) addAmount(cashByCurrency, actor.currency!, actor.cash);
     addAmount(liquid, actor.id, liquidMoney(actor));
     if (actor.actor_type === "pop") headcount += population(actor);
-    for (const stock of [actor.inventory, actor.isolated_reserves]) for (const good of orderedKeys(stock)) {
+    for (const stock of [actor.inventory, actor.isolated_reserves, actor.trading_inventory ?? {}]) for (const good of orderedKeys(stock)) {
       const qty = amount(stock, good);
       addAmount(flow, good, qty);
       addAmount(zoneFlow, key(actor.market_zone_id, good), qty);
@@ -85,12 +85,16 @@ function financialAudit(world: WorldState): { net_fin_err: number; pool_gap: num
   let gap = 0;
   let net = 0;
   const netByCurrency: Amounts = {};
+  const magnitudeByCurrency: Amounts = {};
   const actors = orderedValues(world.actors);
   const pools = actors.filter(actor => actor.actor_type === "credit_pool");
   for (const actor of actors) {
     const balance = sumAmounts(actor.deposits) - sumAmounts(actor.loans);
     net += balance;
-    if (world.monetary) addAmount(netByCurrency, actor.currency!, balance);
+    if (world.monetary) {
+      addAmount(netByCurrency, actor.currency!, balance);
+      addAmount(magnitudeByCurrency, actor.currency!, sumAmounts(actor.deposits) + sumAmounts(actor.loans));
+    }
     for (const id of [...orderedKeys(actor.deposits), ...orderedKeys(actor.loans)]) {
       if (world.actors[id]?.actor_type !== "credit_pool") throw new Error(`金融镜像引用非信用池 ${actor.id}/${id}`);
     }
@@ -99,7 +103,10 @@ function financialAudit(world: WorldState): { net_fin_err: number; pool_gap: num
     const depositTotal = sumAmounts(pool.deposits_in);
     const balance = poolLoans(pool) - depositTotal;
     net += balance;
-    if (world.monetary) addAmount(netByCurrency, pool.currency!, balance);
+    if (world.monetary) {
+      addAmount(netByCurrency, pool.currency!, balance);
+      addAmount(magnitudeByCurrency, pool.currency!, poolLoans(pool) + depositTotal);
+    }
     const poolRoundoff = 16 * Number.EPSILON * Math.max(liquidMoney(pool), poolLoans(pool),
       depositTotal, sumAmounts(pool.loans), Math.abs(pool.capital_equity));
     gap = Math.max(gap, assertDelta("pool_gap", pool.id, poolGap(pool), Math.max(QUANTITY_EPSILON, poolRoundoff)));
@@ -123,7 +130,11 @@ function financialAudit(world: WorldState): { net_fin_err: number; pool_gap: num
         assertDelta("contract_err", `${pool.id}/${actor.id}/贷款`, amount(actor.loans, pool.id) - amount(loanByBorrower, actor.id)));
     }
   }
-  return { net_fin_err: world.monetary ? compareBalances("net_fin_err", {}, netByCurrency, {}) : assertDelta("net_fin_err", "全世界", net), pool_gap: gap, contract_err: contractErr };
+  const measured = world.economy_month !== undefined && world.monetary
+    ? orderedKeys(netByCurrency).reduce((largest, code) => Math.max(largest, assertDelta("net_fin_err", code, netByCurrency[code]!,
+        Math.max(QUANTITY_EPSILON, 16 * Number.EPSILON * amount(magnitudeByCurrency, code)))), 0)
+    : world.monetary ? compareBalances("net_fin_err", {}, netByCurrency, {}) : assertDelta("net_fin_err", "全世界", net);
+  return { net_fin_err: measured, pool_gap: gap, contract_err: contractErr };
 }
 
 function allocationAudit(world: WorldState): number {
@@ -173,6 +184,7 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
   const funds: Amounts = {};
   const projects: Amounts = {};
   const liquid: Amounts = {};
+  const issued: Amounts = {};
   let people = 0;
   for (const event of journal) {
     if (event.type === "flow") {
@@ -189,18 +201,22 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
       }
       if (event.payer !== null) addAmount(liquid, event.payer, event.payer_liquid_delta);
       if (event.payee !== null) addAmount(liquid, event.payee, event.payee_liquid_delta);
+      if (event.base_delta !== undefined) {
+        if (!world.monetary || !event.currency) throw new Error("基础货币发行缺少原币");
+        addAmount(issued, event.currency, event.base_delta);
+      }
     } else if (event.type === "fund") addAmount(funds, key(event.node, event.fund_type), event.delta);
     else if (event.type === "project") addAmount(projects, event.project, event.delta);
     else people += event.delta;
   }
   // 大人口的开闭账各自求和后相减，允许其数量级上的浮点舍入。
   const populationTolerance = Math.max(QUANTITY_EPSILON, 4 * Number.EPSILON * Math.max(open.population, close.population));
-  return {
+  const balances = {
     tick: world.tick, flow_err: compareBalances("flow_err", open.flow, close.flow, flow),
-    base_cash_err: world.monetary ? compareBalances("base_cash_err", open.cashByCurrency, close.cashByCurrency, {}) :
+    base_cash_err: world.monetary ? compareBalances("base_cash_err", open.cashByCurrency, close.cashByCurrency, issued) :
       balanceDelta("base_cash_err", "全世界", open.baseCash, close.baseCash),
     ...(world.monetary ? Object.fromEntries(orderedKeys(world.monetary.currencies).map(code => ["cash_err/" + code,
-      balanceDelta("base_cash_err", code, amount(open.cashByCurrency, code), amount(close.cashByCurrency, code))])) : {}),
+      balanceDelta("base_cash_err", code, amount(open.cashByCurrency, code), amount(close.cashByCurrency, code), amount(issued, code))])) : {}),
     ...financialAudit(world),
     fund_err: compareBalances("fund_err", open.funds, close.funds, funds),
     pop_err: assertDelta("pop_err", "全世界", close.population - open.population - people, populationTolerance),
@@ -208,4 +224,35 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
     actor_cf_err: compareBalances("actor_cf_err", open.liquid, close.liquid, liquid),
     zone_flow_err: compareBalances("zone_flow_err", open.zoneFlow, close.zoneFlow, zoneFlow),
   };
+  if (world.economy_month !== undefined) {
+    for (const actor of orderedValues(world.actors)) {
+      for (const id of orderedKeys(actor.public_bonds ?? {})) {
+        const debtor = requireEntry(world.actors, id, "国债债务人");
+        assertDelta("contract_err", actor.id + "/" + id + "/国债", amount(actor.public_bonds ?? {}, id) -
+          amount(debtor.public_debt ?? {}, actor.id));
+      }
+      for (const id of orderedKeys(actor.public_debt ?? {})) {
+        const creditor = requireEntry(world.actors, id, "国债持有人");
+        assertDelta("contract_err", actor.id + "/" + id + "/本金", amount(actor.public_debt ?? {}, id) -
+          amount(creditor.public_bonds ?? {}, actor.id));
+      }
+      for (const bucket of ["inventory", "trading_inventory", "isolated_reserves"] as const) {
+        const book = actor.inventory_costs?.[bucket];
+        if (!book) continue;
+        for (const good of orderedKeys(book)) {
+          const locSum = orderedKeys(actor.location_inventory_costs ?? {}).reduce((sum, node) =>
+            sum + amount(actor.location_inventory_costs?.[node]?.[bucket] ?? {}, good), 0);
+          const tol = Math.max(QUANTITY_EPSILON, 16 * Number.EPSILON * Math.max(Math.abs(amount(book, good)), Math.abs(locSum)));
+          assertDelta("flow_err", `${actor.id}/${bucket}/${good}/地点成本`, locSum - amount(book, good), tol);
+        }
+      }
+    }
+    const residuals = { base_cash_float_residual: balances.base_cash_err, flow_float_residual: balances.flow_err,
+      net_fin_float_residual: balances.net_fin_err };
+    const report: Amounts = { ...balances, ...residuals };
+    for (const metric of ["base_cash_err", "flow_err", "net_fin_err"]) report[metric] = 0;
+    for (const [key, value] of Object.entries(balances)) if (key !== "tick" && value <= QUANTITY_EPSILON) report[key] = 0;
+    return report;
+  }
+  return balances;
 }

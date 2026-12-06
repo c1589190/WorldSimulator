@@ -57,14 +57,51 @@ function decisionItems(decision: DecisionSubmission, archive: ArchivedDecisions,
   });
 }
 
-function seasonDate(simDate: string, quarters: number): string {
+function turnDate(simDate: string, turns: number, monthsPerTurn = 3): string {
   const date = new Date(simDate);
   const day = date.getUTCDate();
-  date.setUTCMonth(date.getUTCMonth() + 3 * quarters, 1);
+  date.setUTCMonth(date.getUTCMonth() + monthsPerTurn * turns, 1);
   const end = new Date(date);
   end.setUTCMonth(end.getUTCMonth() + 1, 0);
   date.setUTCDate(Math.min(day, end.getUTCDate()));
   return date.toISOString().slice(0, 10);
+}
+
+function externalCashFlows(world: CanonicalWorldSnapshot, months: number, logistics?: LogisticsResult): NonNullable<WorkbenchLedger["external_cash_flows"]> {
+  if (!world.monetary || months <= 0) return [];
+  const totals = new Map<string, { country_id: Id; currency: Id; inflows: number; outflows: number }>();
+  const post = (country_id: Id, currency: Id, field: "inflows" | "outflows", qty: number) => {
+    const key = JSON.stringify([country_id, currency]);
+    const total = totals.get(key) ?? { country_id, currency, inflows: 0, outflows: 0 };
+    total[field] += qty;
+    totals.set(key, total);
+  };
+  for (const ledger of world.sam_snapshots.slice(-months)) for (const [category, entries] of Object.entries(ledger)) {
+    if (["market_trade", "procurement", "freight", "tariff", "fx"].includes(category.split("/")[0] ?? "")) continue;
+    const currency = category.slice(category.lastIndexOf("/") + 1);
+    if (!Object.hasOwn(world.monetary.currencies, currency)) continue;
+    for (const [pair, qty] of Object.entries(entries)) {
+      const [payer, payee] = JSON.parse(pair) as [Id, Id];
+      const from = world.actors[payer];
+      const to = world.actors[payee];
+      if (!from || !to || from.country_id === to.country_id) continue;
+      post(from.country_id, currency, "outflows", qty);
+      post(to.country_id, currency, "inflows", qty);
+    }
+  }
+  const byBatch = new Map(logistics?.dispatches.map(batch => [batch.batch_id, batch]));
+  for (const record of logistics?.settlements ?? []) {
+    const dispatch = byBatch.get(record.batch_id);
+    const from = dispatch && world.actors[dispatch.payer_id];
+    if (!from) continue;
+    for (const payment of record.payments) {
+      const to = world.actors[payment.recipient_id];
+      if (!to || from.country_id === to.country_id) continue;
+      post(from.country_id, payment.payer_currency, "outflows", payment.paid);
+      post(to.country_id, payment.recipient_currency, "inflows", payment.received);
+    }
+  }
+  return [...totals.values()];
 }
 
 function formalOffer(row: Row): FormalOffer {
@@ -96,6 +133,9 @@ function validateMeasurements(measurements?: WorkbenchMeasurements) {
 
 function validateSettings(settings: CampaignSettings, world: CanonicalWorldSnapshot): void {
   validateMeasurements(settings.measurements);
+  if (settings.months_per_turn !== undefined && settings.months_per_turn !== 1 && settings.months_per_turn !== 3) {
+    throw new RuntimeError("ERR_INVALID_INPUT");
+  }
   uniqueIds(settings.seats.map(seat => seat.seat_id));
   uniqueIds(settings.scopes.map(scope => scope.scope_id));
   uniqueIds(settings.scopes.map(scope => scope.seat_id));
@@ -522,7 +562,9 @@ export class CampaignRuntime {
     try { snapshot = applyOpeningAmendment(base.snapshot, change); }
     catch (error) { throw new RuntimeError("ERR_INVALID_INPUT", error instanceof Error ? error.message : undefined); }
     return { branch, base, snapshot, stateHash: digest(snapshot),
-      approval: digest([change.kind === "inventory" ? "inventory-amendment" : "fx-amendment", roundId, base.node_hash, change, digest(snapshot)]) };
+      approval: digest([change.kind === "inventory" ? "inventory-amendment" : change.kind === "exchange_rate" ? "fx-amendment" :
+        change.kind === "industry_spinout" ? "industry-spinout-amendment" : "dynamic-economy-amendment",
+        roundId, base.node_hash, change, digest(snapshot)]) };
   }
 
   previewPreparationAmendment(host: string, roundId: Id, change: OpeningAmendment) {
@@ -766,7 +808,8 @@ export class CampaignRuntime {
     const draft = this.#government.get(reference);
     const head = this.#mustHead(draft.branch);
     const opening = this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL")!;
-    const boundary = seasonDate(String(opening.sim_date), head.snapshot.tick - Number(opening.world_tick) + 1);
+    const boundary = turnDate(String(opening.sim_date), head.snapshot.tick - Number(opening.world_tick) + 1,
+      this.#store.settings().months_per_turn);
     const plan = this.#plan(draft.branch);
     const round = this.#store.currentRound(draft.branch);
     const intake = plan ? { id: String(plan.round_id), state: round?.frozen_at ? "frozen" : String(plan.state),
@@ -1241,10 +1284,12 @@ export class CampaignRuntime {
   ledgerView(token: string, branch: Id, nodeHash?: string): WorkbenchLedger {
     return this.#store.transaction(() => {
       const { node, scope, packet, role } = this.#ledgerContext(token, branch, nodeHash);
+      const economicMonth = node.snapshot.economy_month;
       const rows = node.snapshot.sna_actor_logs.filter(row => {
         const actor = typeof row.actor_id === "string" ? node.snapshot.actors[row.actor_id] : undefined;
         if (node.snapshot.monetary && role !== "host" && actor?.actor_type === "organization" && actor.org_kind === "fx_reserve") return false;
-        return row.tick === node.snapshot.tick && (!scope || scope.allowed_query_views.includes("sna") &&
+        return row.tick === node.snapshot.tick && (economicMonth === undefined || row.month === economicMonth) &&
+          (!scope || scope.allowed_query_views.includes("sna") &&
           typeof row.actor_id === "string" && scope.owned_actor_ids.includes(row.actor_id));
       });
       if (node.snapshot.monetary && node.snapshot.tick === 0) {
@@ -1273,6 +1318,8 @@ export class CampaignRuntime {
         return unit ? { ...good, unit } : good;
       });
       let moneyFields = {};
+      let closedMonths = 0;
+      let quarterLogistics: LogisticsResult | undefined;
       const money = role === "seat" ? packet?.monetary : currenciesAt(node.snapshot);
       if (money) {
         const visibleCountries = new Set(Object.values(actors).map(actor => actor.country_id));
@@ -1285,7 +1332,10 @@ export class CampaignRuntime {
         }
         const published = this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?", node.node_hash,
           scope ? seatAudience(scope.seat_id) : "host");
-        const result = published && json<{ logistics?: LogisticsResult; settlements?: SeatReceipt["settlements"] }>(published, "receipt_json");
+        const result = published && json<{ logistics?: LogisticsResult; settlements?: SeatReceipt["settlements"];
+          months?: NonNullable<TurnPreview["months"]> }>(published, "receipt_json");
+        closedMonths = result?.months?.length ?? 0;
+        quarterLogistics = result?.logistics;
         const permitted = scope?.allowed_query_views.includes("logistics") ? new Set(scope.owned_actor_ids) : undefined;
         const recorded = scope ? permitted ? (result?.settlements ?? []) : [] : settlementsAt(node.snapshot, result?.logistics);
         const settlements = role === "spectator" ? recorded.map(row => ({ ...row,
@@ -1298,7 +1348,59 @@ export class CampaignRuntime {
         moneyFields = { monetary: money, settlements, audience: role, trade_constraints: tradeConstraints,
           currencies_by_country: Object.fromEntries([...currencies].map(([country, codes]) => [country, [...codes].sort()])) };
       }
-      return { turn: node.snapshot.tick, rows, actors, ...moneyFields, ...(currency ? { currency } : {}), ...catalog, goods, seat_ids: seatIds };
+      const industryFields = economicMonth === undefined ? {} : {
+        economy_month: economicMonth,
+        external_cash_flows: scope ? [] : externalCashFlows(node.snapshot, closedMonths, quarterLogistics),
+        ...(role === "host" && node.snapshot.monetary?.order_book && { fx_book: node.snapshot.monetary.order_book }),
+        equity_flows: node.snapshot.op_log.flatMap(op => {
+          if (op.tick !== node.snapshot.tick || op.op_type !== "HouseholdInvestment" ||
+            typeof op.payload.unit !== "string" || typeof op.payload.equity !== "number" || typeof op.payload.currency !== "string" ||
+            typeof op.payload.month !== "number") return [];
+          const investor = node.snapshot.actors[op.actor_id];
+          const unit = node.snapshot.units[op.payload.unit];
+          const enterprise = unit && node.snapshot.actors[unit.operator_id];
+          if (!investor || !unit || !enterprise || investor.country_id === enterprise.country_id ||
+            (scope && (!scope.allowed_query_views.includes("sna") || !scope.owned_actor_ids.some(id => id === investor.id || id === enterprise.id)))) return [];
+          return [{ month: op.payload.month, from: investor.country_id, to: enterprise.country_id,
+            market: node.snapshot.market_zones[enterprise.market_zone_id]!.name, industry: unit.name, equity: op.payload.equity,
+            currency: op.payload.currency }];
+        }),
+        industries: Object.values(node.snapshot.actors).flatMap(actor => {
+          if (actor.actor_type !== "organization" || !["enterprises", "enterprise", "state_enterprise"].includes(actor.org_kind) || !actor.industry_id ||
+            (scope && (!scope.allowed_query_views.includes("sna") || !scope.owned_actor_ids.includes(actor.id)))) return [];
+          const production = Object.values(node.snapshot.units).filter(unit => unit.operator_id === actor.id);
+          const projects = Object.values(node.snapshot.expansion_orders).filter(order => order.operator_id === actor.id);
+          const accounts = rows.find(row => row.actor_id === actor.id);
+          const batches = Object.values(node.snapshot.funds).filter(fund => fund.operator_id === actor.id && fund.batch_unit_id)
+            .flatMap(fund => {
+              const build = node.snapshot.expansion_orders[fund.id];
+              if (!build && fund.capacity <= 0) return [];
+              const owner = node.snapshot.actors[fund.owner_id];
+              const debt = Object.values(node.snapshot.actors).reduce((sum, holder) => holder.actor_type !== "credit_pool" ? sum :
+                sum + Object.values(holder.loans_out).filter(loan => loan.collateral_fund_id === fund.id).reduce((total, loan) => total + loan.principal, 0), 0);
+              return [{ id: fund.id, owner: owner && (!scope || scope.owned_actor_ids.includes(owner.id)) ? owner.name : "登记产权方",
+                phase: build ? "building" as const : "producing" as const, capacity: build?.delta_capacity ?? fund.capacity,
+                cash: fund.batch_cash ?? 0, debt, ...(build?.construction && { completed_hours: build.construction.completed,
+                  required_hours: build.construction.required }) }];
+            });
+          return [{ id: actor.id, name: actor.name, country_id: actor.country_id,
+            market: node.snapshot.market_zones[actor.market_zone_id]!.name,
+            industry: node.snapshot.commodities[actor.industry_id]?.name ?? actor.industry_id, currency: actor.currency ?? currency ?? "",
+            cash: actor.cash, deposits: Object.values(actor.deposits).reduce((a, b) => a + b, 0),
+            loans: Object.values(actor.loans).reduce((a, b) => a + b, 0),
+            installed: production.reduce((sum, unit) => sum + unit.last_installed_scale, 0),
+            running: production.reduce((sum, unit) => sum + unit.last_scale, 0),
+            building: projects.reduce((sum, project) => sum + project.delta_capacity, 0),
+            wages: node.snapshot.sna_unit_logs.reduce((sum, row) => row.month === economicMonth && row.operator_id === actor.id
+              ? sum + Number(row.wages_paid ?? 0) : sum, 0),
+            revenue: Number(accounts?.operating_income ?? 0),
+            concentration: Object.values(actor.control_blocks ?? {}).reduce((sum, share) => sum + share ** 2, 0),
+            batches,
+          }];
+        }),
+      };
+      return { turn: node.snapshot.tick, rows, actors, ...moneyFields, ...industryFields,
+        ...(currency ? { currency } : {}), ...catalog, goods, seat_ids: seatIds };
     });
   }
 
@@ -1487,6 +1589,7 @@ export class CampaignRuntime {
       const roundId = String(round.round_id);
       return {
         anchor: anchor(round), submissions: this.#frozen(round), briefings: this.#briefings(roundId),
+        ...(this.#mustHead(branch).snapshot.economy_month !== undefined && { economy_rules_version: "dynamic-market-v2" as const }),
         offers: this.#offers(roundId), scenario_events: this.#commandContext(branch, roundId).scenario_events ?? {},
       };
     });
@@ -1520,9 +1623,16 @@ export class CampaignRuntime {
         validateBundle(bundle, this.#frozen(round), this.#briefings(roundId), this.#offers(roundId),
           new Set(Object.keys(context.scenario_events ?? {})));
         const topology = this.#store.settings().topology;
+        const head = this.#mustHead(bundle.branch);
+        const dynamic = bundle.rules_version === "dynamic-market-v2";
+        const epoch = rules.policies?.fx_market && !dynamic
+          ? this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL") : undefined;
+        const nextDate = epoch ? turnDate(String(epoch.sim_date), bundle.turn - Number(epoch.world_tick),
+          this.#store.settings().months_per_turn) : undefined;
         const input: TurnOptions = { ...(topology ? { substrate: topology } : {}), ...clone(rules),
-          commands: bundle.commands, authority: context, recordRouteFlows: true };
-        return { roundId, head: this.#mustHead(bundle.branch), bundle, contextHash: this.#contextHash(bundle.branch, context), input };
+          ...(dynamic && { economy_version: "dynamic-market-v2", start_date: head.sim_date, months: this.#store.settings().months_per_turn ?? 3 }),
+          commands: bundle.commands, authority: context, recordRouteFlows: true, ...(nextDate && { next_date: nextDate }) };
+        return { roundId, head, bundle, contextHash: this.#contextHash(bundle.branch, context), input };
       });
       let preview: TurnPreview;
       try {
@@ -1579,7 +1689,8 @@ export class CampaignRuntime {
       const owners = validateBundle(bundle, submissions, this.#briefings(roundId), this.#offers(roundId),
         new Set(Object.keys(context.scenario_events ?? {})));
       const opening = this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL")!;
-      const simDate = seasonDate(String(opening.sim_date), preview.snapshot.tick - Number(opening.world_tick));
+      const simDate = turnDate(String(opening.sim_date), preview.snapshot.tick - Number(opening.world_tick),
+        this.#store.settings().months_per_turn);
       const nodeHash = digest([branch, head.node_hash, simDate, preview.state_hash, bundleDigest]);
       const now = this.#now();
       this.#store.run("INSERT INTO timeline_nodes VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1588,7 +1699,7 @@ export class CampaignRuntime {
         String(ticket.replay_input_json), now);
       this.#store.run("INSERT INTO factual_receipts VALUES(?, 'host', ?)", nodeHash,
         canonicalizeJson({ node_hash: nodeHash, turn: bundle.turn, facts: preview.receipts, conservation: preview.conservation,
-          accounts: preview.accounts, logistics: preview.logistics }));
+          accounts: preview.accounts, logistics: preview.logistics, ...(preview.months && { months: preview.months }) }));
       for (const submission of submissions) {
         const seat = submission.decision.seat_id;
         const commandIds = new Set([...owners].filter(([, owner]) => owner === seat).map(([id]) => id));

@@ -3,18 +3,64 @@ import type { CanonicalWorldSnapshot, WorldState } from "./snapshot.js";
 import { lookup, orderedValues, requireEntry } from "./state.js";
 
 export interface MonetarySystem {
-  version: "fixed-v1";
+  version: "fixed-v1" | "market-v1";
   reference_currency: Id;
+  reporting_currency?: Id;
   currencies: Record<Id, { name: string; decimals: number; opening_rate: number }>;
   rates: Record<Id, { rate: number; source: string; effective_date: string; version: Id }>;
   reserves: Record<Id, Id>;
   /** When present, only these directed conversions can be executed. */
   channels?: { from: Id; to: Id; receive_account: Id; pay_account: Id }[];
   invoices?: { from_zone: Id; to_zone: Id; good_id?: Id; currency: Id; unit_price?: number }[];
+  order_book?: Record<Id, { demand: number; supply: number; private_sales?: number; thin: boolean }>;
+  rate_history?: Record<Id, number>[];
 }
 
 export function actorCurrency(world: CanonicalWorldSnapshot, actor: Readonly<Actor>): Id | undefined {
   return world.monetary ? actor.currency : undefined;
+}
+
+export function currencyScale(world: CanonicalWorldSnapshot, currency: Id | undefined): number | undefined {
+  if (world.economy_month === undefined || !world.monetary || !currency) return undefined;
+  const spec = lookup(world.monetary.currencies, currency);
+  return spec ? 10 ** spec.decimals : undefined;
+}
+
+export function quantizeMoney(
+  world: CanonicalWorldSnapshot, currency: Id | undefined, value: number, mode: "round" | "floor" | "ceil" = "round",
+): { qty: number; minor_units?: number } {
+  const scale = currencyScale(world, currency);
+  if (!scale) return { qty: value };
+  const raw = value * scale;
+  const units = mode === "floor" ? Math.floor(raw + 1e-9) : mode === "ceil" ? Math.ceil(raw - 1e-9) : Math.round(raw);
+  if (!Number.isSafeInteger(units)) return { qty: value };
+  return { qty: units / scale, minor_units: units };
+}
+
+/** Split a monetary total across weighted recipients on the currency minor-unit grid (largest remainder). */
+export function allocateMinorUnits(
+  world: CanonicalWorldSnapshot, currency: Id | undefined, total: number, weights: readonly number[],
+): number[] {
+  const weightSum = weights.reduce((sum, weight) => sum + Math.max(0, weight), 0);
+  if (total <= 0 || weightSum <= 0) return weights.map(() => 0);
+  const scale = currencyScale(world, currency);
+  if (!scale) return weights.map(weight => Math.max(0, weight) / weightSum * total);
+  const totalUnits = Math.round(total * scale);
+  if (!Number.isSafeInteger(totalUnits) || totalUnits <= 0) return weights.map(() => 0);
+  const exact = weights.map((weight, index) => {
+    const share = Math.max(0, weight) / weightSum * totalUnits;
+    const base = Math.floor(share);
+    return { index, base, remainder: share - base };
+  });
+  let leftover = totalUnits - exact.reduce((sum, item) => sum + item.base, 0);
+  const ranked = [...exact].sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; i < ranked.length && leftover > 0; i++) {
+    ranked[i]!.base++;
+    leftover--;
+  }
+  const result = new Array<number>(weights.length).fill(0);
+  for (const item of exact) result[item.index] = item.base / scale;
+  return result;
 }
 
 export function sameCurrency(world: CanonicalWorldSnapshot, left: Readonly<Actor>, right: Readonly<Actor>): boolean {
@@ -56,13 +102,14 @@ export function linkFees(world: CanonicalWorldSnapshot, link: Readonly<Transport
 export function validateMonetary(world: WorldState): void {
   const money = world.monetary;
   if (!money) return;
-  if (money.version !== "fixed-v1" || lookup(money.rates, money.reference_currency)?.rate !== 1 ||
+  if ((money.version !== "fixed-v1" && money.version !== "market-v1") || lookup(money.rates, money.reference_currency)?.rate !== 1 ||
     lookup(money.currencies, money.reference_currency)?.opening_rate !== 1) throw new Error("记账币与基准汇率无效");
   const currency = (id: Id | undefined) => {
     const row = id && lookup(money.currencies, id);
     if (!row) throw new Error(`未知币种 ${id ?? ""}`);
     return row;
   };
+  if (money.reporting_currency) currency(money.reporting_currency);
   for (const [code, record] of Object.entries(money.currencies)) {
     if (!code || !record.name || !(record.opening_rate > 0) || !Number.isFinite(record.opening_rate) ||
       !Number.isInteger(record.decimals) || record.decimals < 0 || record.decimals > 6) throw new Error(`币种无效 ${code}`);
@@ -88,6 +135,7 @@ export function validateMonetary(world: WorldState): void {
     reserve(row.to, row.pay_account);
   }
   for (const zone of orderedValues(world.market_zones)) currency(zone.currency);
+  const ownedWallets = new Set<Id>();
   for (const actor of orderedValues(world.actors)) {
     currency(actor.currency);
     const check = (id: Id) => {
@@ -96,6 +144,15 @@ export function validateMonetary(world: WorldState): void {
     for (const id of [...Object.keys(actor.deposits), ...Object.keys(actor.loans)]) check(id);
     if ("preferred_credit_pool_id" in actor && actor.preferred_credit_pool_id) check(actor.preferred_credit_pool_id);
     if (actor.actor_type === "organization" && actor.tax_recipient_id) check(actor.tax_recipient_id);
+    for (const [code, id] of Object.entries(actor.foreign_wallets ?? {})) {
+        const wallet = requireEntry(world.actors, id, "外币子账户");
+        if (ownedWallets.has(id) || code === actor.currency || wallet.currency !== code ||
+          wallet.country_id !== actor.country_id || wallet.actor_type !== "organization" ||
+          wallet.org_kind !== "foreign_wallet" || Object.keys(wallet.foreign_wallets ?? {}).length > 0) {
+          throw new Error(`外币子账户归属无效 ${actor.id}/${id}`);
+        }
+        ownedWallets.add(id);
+    }
     if (actor.actor_type === "credit_pool") {
       for (const id of Object.keys(actor.deposits_in)) check(id);
       for (const loan of orderedValues(actor.loans_out)) {

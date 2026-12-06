@@ -1,0 +1,14 @@
+{
+  "date": "1936-01-01",
+  "deadline": 1,
+  "minimum_shortfall_share": 0.5,
+  "initial_stock": 120,
+  "seller_ask": 1,
+  "holding_cost": 0.25,
+  "high_income": { "people": 60, "cash": 240, "max_price": 4 },
+  "low_income": { "people": 40, "cash": 80, "max_price": 2 },
+  "variations": [
+    { "id": "lower-stock", "initial_stock": 116, "holding_cost": 0.2 },
+    { "id": "higher-stock", "initial_stock": 124, "holding_cost": 0.3 }
+  ]
+}

@@ -1,8 +1,9 @@
 import { applyPoliticalActions } from "./political-reform.js";
 import type { Government, GovernmentAppointment, GovernmentCase, GovernmentChange, GovernmentEffect, GovernmentNode,
   GovernmentOperation, GovernmentPower, GovernmentProcedureStep, GovernmentRegister, GovernmentVote, PoliticalRole } from "./government.js";
-import { canonicalizeJson, type CanonicalWorldSnapshot } from "./snapshot.js";
-import { copyWorld, lookup } from "./state.js";
+import { canonicalizeJson, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
+import type { CountryEconomicRegime } from "./state-economy.js";
+import { copyWorld, lookup, orderedValues } from "./state.js";
 
 type ReadGovernment = NonNullable<CanonicalWorldSnapshot["government"]>["countries"][string];
 type ReadAppointment = ReadGovernment["appointments"][string];
@@ -281,9 +282,35 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
     "case", "必须引用已批准的相同变更事项");
   } else {
     const caseKinds = new Set(["open_case", "record_step"]);
+    const enactOnly = new Set([
+      "issue_mandate", "revoke_mandate",
+      "set_tax_code", "enact_budget", "set_central_bank", "set_market_regulation", "set_state_holding",
+    ]);
     requireRule(change.operations.every(item => change.mode === "procedure" ? caseKinds.has(item.kind) :
-      !caseKinds.has(item.kind) && item.kind !== "issue_mandate" && item.kind !== "revoke_mandate"),
+      !caseKinds.has(item.kind) && (change.mode === "initialize" || !enactOnly.has(item.kind))),
     "operations", "资料修订、程序记录和正式赋权需要各自的依据");
+  }
+
+  function ensureRegime(state: WorldState, country: string): CountryEconomicRegime {
+    const map = state.state_economy ??= {};
+    const current = map[country];
+    if (current) return current;
+    const treasury = orderedValues(state.actors).find(a => a.actor_type === "organization" && a.country_id === country && a.org_kind === "state");
+    const issuer = orderedValues(state.actors).find(a => a.actor_type === "organization" && a.country_id === country && a.org_kind === "issuer");
+    const created: CountryEconomicRegime = {
+      country_id: country,
+      tax_code: { corporate_profit_tax: 0, treasury_id: treasury?.id ?? "" },
+      budget: null,
+      central_bank: {
+        issuer_org_id: issuer?.id ?? "", policy_rate: 0.005, discount_window_enabled: false,
+        lolr_collateral_haircut: 0.25, lolr_monthly_limit: 0, min_reserve_ratio: 0,
+        deposit_insurance: false, monetization_limit_per_quarter: 0, fx_regime: "floating",
+      },
+      regulation: { minimum_wages: {} },
+      sovereign_bonds: {},
+    };
+    map[country] = created;
+    return created;
   }
 
   for (const item of change.operations) {
@@ -413,6 +440,52 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         delete government.mandate_sources[mandate.id];
         for (const itemNode of Object.values(government.nodes)) {
           if (itemNode.access) itemNode.access.mandate_ids = itemNode.access.mandate_ids.filter(id => id !== item.mandate);
+        }
+        break;
+      }
+      case "set_tax_code": {
+        const treasury = lookup(world.actors, item.tax_code.treasury_id);
+        requireRule((enacted || change.mode === "initialize") && treasury?.actor_type === "organization" && treasury.country_id === change.country,
+          "state_economy/tax_code", "税法变更须经批准程序且国库账户属于本国");
+        ensureRegime(world, change.country).tax_code = JSON.parse(canonicalizeJson(item.tax_code));
+        break;
+      }
+      case "enact_budget": {
+        if (item.budget !== null) {
+          const treasury = lookup(world.actors, item.budget.treasury_id);
+          requireRule((enacted || change.mode === "initialize") && treasury?.actor_type === "organization" && treasury.country_id === change.country,
+            "state_economy/budget", "预算案须经批准程序且国库账户属于本国");
+          ensureRegime(world, change.country).budget = {
+            ...JSON.parse(canonicalizeJson(item.budget)),
+            enacted_case_id: enacted?.id ?? item.budget.enacted_case_id,
+          };
+        } else {
+          requireRule(enacted || change.mode === "initialize", "state_economy/budget", "终止预算须经批准程序");
+          ensureRegime(world, change.country).budget = null;
+        }
+        break;
+      }
+      case "set_central_bank": {
+        const issuer = item.central_bank.issuer_org_id ? lookup(world.actors, item.central_bank.issuer_org_id) : undefined;
+        requireRule((enacted || change.mode === "initialize") && (!item.central_bank.issuer_org_id || issuer?.country_id === change.country),
+          "state_economy/central_bank", "央行制度变更须经批准程序且发行主体属于本国");
+        ensureRegime(world, change.country).central_bank = JSON.parse(canonicalizeJson(item.central_bank));
+        break;
+      }
+      case "set_market_regulation": {
+        requireRule(enacted || change.mode === "initialize", "state_economy/regulation", "市场监管法案须经批准程序");
+        ensureRegime(world, change.country).regulation = JSON.parse(canonicalizeJson(item.regulation));
+        break;
+      }
+      case "set_state_holding": {
+        if (item.org_id !== null) {
+          const org = lookup(world.actors, item.org_id);
+          requireRule((enacted || change.mode === "initialize") && org?.actor_type === "organization" && org.country_id === change.country,
+            "state_economy/state_holding", "国有控股主体须属于本国机构");
+          ensureRegime(world, change.country).state_holding_org_id = item.org_id;
+        } else {
+          requireRule(enacted || change.mode === "initialize", "state_economy/state_holding", "撤销国有控股须经批准程序");
+          delete ensureRegime(world, change.country).state_holding_org_id;
         }
         break;
       }

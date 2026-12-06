@@ -1,6 +1,7 @@
 import type { Actor, Amounts, Id } from "./domain.js";
 import { liquidMoney, poolLoans } from "./finance.js";
 import type { Journal } from "./ledger.js";
+import type { SeasonLogistics } from "./logistics.js";
 import type { UnitProduction } from "./production.js";
 import { exchange } from "./monetary.js";
 import { referencePrice } from "./rounds.js";
@@ -13,11 +14,13 @@ function inventoryValue(world: WorldState, actor: Actor, stock = actor.inventory
 }
 
 export function recordAccounts(
-  world: WorldState, opening: WorldState, production: readonly UnitProduction[], journal: Journal,
+  world: WorldState, opening: WorldState, production: readonly UnitProduction[], journal: Journal, logistics?: SeasonLogistics,
 ): { readonly units: JsonObject[]; readonly actors: JsonObject[]; readonly sam: Record<Id, Amounts> } {
   const sam: Record<Id, Amounts> = {};
   const transfersByUnit = new Map<Id, number>();
   const moneyByActor = new Map<Id, Amounts>();
+  const tradingByActor: Amounts = {};
+  for (const sale of logistics?.filledOrders ?? []) addAmount(tradingByActor, sale.seller_id, sale.sale_basis);
   function account(id: Id | null, category: string, qty: number) {
     if (id === null) return;
     const entries = moneyByActor.get(id) ?? {};
@@ -50,6 +53,7 @@ export function recordAccounts(
     return {
       ...(world.monetary ? { currency: world.actors[meta.operator]!.currency!, constant_price_currency: world.monetary.reference_currency } : {}),
       tick: world.tick, unit_id: meta.id, operator_id: meta.operator, market_zone_id: meta.zone,
+      ...(world.economy_month === undefined ? {} : { month: world.economy_month }),
       actual_scale: meta.scale, installed_scale: meta.installed_scale, bottleneck: meta.bottleneck,
       output_qty: meta.outputs, output_current_price: meta.market_output_value, output_constant_price: meta.constant_price_output,
       intermediate_inputs: meta.intermediate_value, gross_value_added: meta.market_output_value - meta.intermediate_value,
@@ -57,6 +61,7 @@ export function recordAccounts(
       wage_arrears_paid: wageClaims.reduce((sum, claim) => sum + claim.last_arrears_paid, 0),
       wage_new_arrears: wageClaims.reduce((sum, claim) => sum + claim.last_new_arrears, 0),
       depreciation: meta.depreciation, mixed_income: selfEmployed ? operatingResidual : 0,
+      ...(meta.historical_input_cost === undefined ? {} : { historical_input_cost: meta.historical_input_cost }),
       net_operating_surplus: selfEmployed ? 0 : operatingResidual,
     };
   });
@@ -67,11 +72,21 @@ export function recordAccounts(
       priorRates.set(row.actor_id, row.reporting_rate);
     }
   }
+  const inTransitCostByOwner = new Map<Id, number>();
+  for (const link of orderedValues(world.transport_links)) {
+    for (const batch of link.in_transit) {
+      if (batch.status !== "in_transit" && batch.status !== "stranded") continue;
+      const cost = batch.acquisition_cost ?? batch.qty * referencePrice(world, batch.target_zone, batch.good_id);
+      inTransitCostByOwner.set(batch.owner_id, (inTransitCostByOwner.get(batch.owner_id) ?? 0) + cost);
+    }
+  }
   const actors: JsonObject[] = orderedValues(world.actors).map(actor => {
     const original = opening.actors[actor.id];
     const stocks = { ...actor.inventory };
+    for (const [good, qty] of Object.entries(actor.trading_inventory ?? {})) addAmount(stocks, good, qty);
     for (const good of orderedKeys(actor.isolated_reserves)) addAmount(stocks, good, amount(actor.isolated_reserves, good));
     const openingStocks = { ...original?.inventory };
+    for (const [good, qty] of Object.entries(original?.trading_inventory ?? {})) addAmount(openingStocks, good, qty);
     for (const good of orderedKeys(original?.isolated_reserves ?? {})) {
       addAmount(openingStocks, good, amount(original!.isolated_reserves, good));
     }
@@ -89,9 +104,12 @@ export function recordAccounts(
       .reduce((sum, claim) => sum + valueOfClaim(claim.asset, claim.arrears), 0);
     const payables = claims.filter(claim => claim.payer_id === actor.id)
       .reduce((sum, claim) => sum + valueOfClaim(claim.asset, claim.arrears), 0);
-    const netWorth = liquidMoney(actor) + closingValue + loanAssets + fundValue + receivables -
-      sumAmounts(actor.loans) - depositLiabilities - payables;
-    const reference = world.monetary?.reference_currency;
+    const publicBonds = sumAmounts(actor.public_bonds ?? {});
+    const publicDebt = sumAmounts(actor.public_debt ?? {});
+    const issued = actor.issued_currency_liability ?? 0;
+    const netWorth = liquidMoney(actor) + closingValue + loanAssets + fundValue + receivables + publicBonds -
+      sumAmounts(actor.loans) - depositLiabilities - payables - publicDebt - issued;
+    const reference = world.monetary?.reporting_currency ?? world.monetary?.reference_currency;
     const rate = reference && actor.currency ? exchange(world, 1, actor.currency, reference) : undefined;
     const oldRate = reference && actor.currency ? (priorRates.get(actor.id) ?? exchange(opening, 1, actor.currency, reference)) : undefined;
     return {
@@ -100,10 +118,27 @@ export function recordAccounts(
         reporting_net_worth: rate === undefined ? null : netWorth * rate,
         opening_cash_fx_revaluation: rate === undefined || oldRate === undefined ? null : (original?.cash ?? 0) * (rate - oldRate) } : {}),
       tick: world.tick, actor_id: actor.id, country_id: actor.country_id, actor_type: actor.actor_type,
+      ...(world.economy_month === undefined ? {} : { month: world.economy_month, public_bonds: publicBonds, public_debt: publicDebt,
+        issued_currency_liability: issued, inventory_cost_of_sales: amount(tradingByActor, actor.id) }),
       opening_liquid: original ? liquidMoney(original) : 0, closing_liquid: liquidMoney(actor),
       cash: actor.cash, deposits: sumAmounts(actor.deposits), loans_payable: sumAmounts(actor.loans),
       loans_receivable: loanAssets, deposits_payable: depositLiabilities,
       inventory_qty: stocks, inventory_value: closingValue, inventory_volume_change: closingAtOpening - openingValue,
+      ...(world.economy_month === undefined ? {} : (() => {
+        const onHandCost = Object.values(actor.inventory_costs ?? {}).reduce((total, book) => total + sumAmounts(book), 0);
+        const inTransitCost = inTransitCostByOwner.get(actor.id) ?? 0;
+        const byLocation: Amounts = {};
+        for (const [node, buckets] of Object.entries(actor.location_inventory_costs ?? {})) {
+          const total = Object.values(buckets).reduce((sum, book) => sum + sumAmounts(book ?? {}), 0);
+          if (total > 0) byLocation[node] = total;
+        }
+        return {
+          inventory_cost: onHandCost,
+          in_transit_inventory_cost: inTransitCost,
+          total_inventory_cost: onHandCost + inTransitCost,
+          inventory_cost_by_location: byLocation,
+        };
+      })()),
       inventory_revaluation: closingValue - closingAtOpening, fund_value: fundValue, claim_receivables: receivables,
       claim_payables: payables, net_worth: netWorth, claim_income: actor.tick_claim_income,
       operating_income: actor.tick_operating_income, wage_income: actor.tick_wage_income,

@@ -3,6 +3,10 @@ import { canonicalizeJson, compareIds, type CanonicalWorldSnapshot, type WorldSt
 
 export const QUANTITY_EPSILON = 1e-9;
 
+export function economicTick(world: Pick<WorldState, "tick" | "economy_month">): number {
+  return world.economy_month ?? world.tick;
+}
+
 export function newWorld(): WorldState {
   return {
     schema_version: 1, tick: 0, nodes: {}, market_zones: {}, transport_links: {}, commodities: {},

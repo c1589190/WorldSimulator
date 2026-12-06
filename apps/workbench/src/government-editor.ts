@@ -99,6 +99,11 @@ function operationLabel(operation: GovernmentOperation, names: (id: string) => s
     case "use_template": return "套用模板 · " + operation.template;
     case "set_legacy_seats": return "调整旧席位迁移清单";
     case "put_procedure": return "登记政治程序 · " + operation.procedure.id;
+    case "set_tax_code": return "修订税法 · 企业税 " + (operation.tax_code.corporate_profit_tax * 100).toFixed(1) + "%";
+    case "enact_budget": return operation.budget ? "颁布预算案 · " + operation.budget.budget_id : "终止常态预算";
+    case "set_central_bank": return "调整央行制度 · 基准利率 " + (operation.central_bank.policy_rate * 100).toFixed(2) + "%";
+    case "set_market_regulation": return "修订市场监管法案";
+    case "set_state_holding": return operation.org_id ? "设立国有控股 · " + names(operation.org_id) : "撤销国有控股";
   }
 }
 

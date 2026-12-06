@@ -3,7 +3,8 @@ import type { TradeSettlement, WorkbenchCurrency } from "./contracts.js";
 
 export function currenciesAt(world: CanonicalWorldSnapshot): WorkbenchCurrency | undefined {
   const money = world.monetary;
-  return money && { reference: money.reference_currency, rates: money.rates, currencies: money.currencies };
+  return money && { reference: money.reference_currency, rates: money.rates, currencies: money.currencies,
+    ...(money.reporting_currency && { reporting_currency: money.reporting_currency }) };
 }
 
 export function settlementsAt(world: CanonicalWorldSnapshot, logistics?: LogisticsResult,
