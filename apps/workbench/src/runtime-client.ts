@@ -26,6 +26,21 @@ export class RuntimeClient {
     return result as T;
   }
 
+  async get<T>(path: string): Promise<T> {
+    const clean = path.replace(/^\/+/u, "");
+    const response = await fetch((this.isObserver ? "/observe/" : "/api/") + clean, {
+      method: "GET",
+      headers: { ...(this.#token ? { Authorization: "Bearer " + this.#token } : {}) },
+      cache: "no-store",
+    });
+    const result: unknown = await response.json();
+    if (!response.ok) {
+      const message = result && typeof result === "object" && "message" in result ? String(result.message) : "请求失败";
+      throw new Error(message);
+    }
+    return result as T;
+  }
+
   listen(update: (value: RoundStatus) => void, disconnect: (code: number) => void): WebSocket {
     if (this.isObserver) throw new Error("观战读取使用只读接口。");
     const url = new URL("/events", window.location.href);

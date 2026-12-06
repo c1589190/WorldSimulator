@@ -1,11 +1,12 @@
 import type { AtlasView, CampaignRuntime, DeliveryDraft, SeatArchive, SeatMessage } from "@worldsim/runtime";
+import { renderAgentContext } from "./agent-context-viewer.js";
 import { action, appendDecisions, appendNextRound, countryName, decisionDetails, seatName, seatStatus, showFields, text } from "./atlas-windows.js";
 import { disclosure, grid, options } from "./political-forms.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
-type Page = "tasks" | "messages" | "archive";
+type Page = "tasks" | "messages" | "archive" | "context";
 type Politics = Exclude<ReturnType<CampaignRuntime["queryPolitics"]>, { audience: "seat" }>;
-const pages = { tasks: "待办", messages: "往来", archive: "档案" } as const;
+const pages = { tasks: "待办", messages: "往来", archive: "档案", context: "上下文" } as const;
 const categories = { party: "政党", municipality: "地方政府", coalition: "联合主体" } as const;
 
 function download(archive: SeatArchive) {
@@ -65,6 +66,11 @@ export function mountDecisionPanel(
       }).catch(error => {
         if (current === lifecycle) details.textContent = error instanceof Error ? error.message : "席位资料暂不可用。";
       });
+      if (page === "context") void client.call<{ seat_id: string }>("seat_context", {}).then(identity => {
+        if (current === lifecycle) renderAgentContext(details, client, identity.seat_id, () => current === lifecycle);
+      }).catch(error => {
+        if (current === lifecycle) details.textContent = error instanceof Error ? error.message : "席位上下文暂不可用。";
+      });
       return;
     }
     const seats = scene?.seats ?? [];
@@ -92,6 +98,13 @@ export function mountDecisionPanel(
       showFields(details, seatName(seat), fields, jump);
       appendDecisions(details, seat, goodUnit);
       if (role === "host") details.append(...archiveButton(seat.seat_id));
+      return;
+    }
+    if (page === "context") {
+      showFields(details, seatName(seat), [], jump);
+      const box = text("div");
+      details.append(box);
+      renderAgentContext(box, client, seat.seat_id, () => current === lifecycle);
       return;
     }
     if (page === "messages") {

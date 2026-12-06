@@ -667,3 +667,79 @@ export interface SeatArchive {
     readonly narratives: readonly NarrativeReport[];
   }[];
 }
+
+export interface AgentContextFileItem {
+  readonly path: string;
+  readonly bytes: number;
+  readonly writable: boolean;
+  readonly sha256: string;
+  readonly updated_at: string;
+}
+
+export interface AgentContextAuditItem {
+  readonly seq: number;
+  readonly round_id: string | null;
+  readonly op: string;
+  readonly rel_path: string;
+  readonly bytes: number;
+  readonly actor: "host" | "agent";
+  readonly created_at: string;
+}
+
+export interface AgentContextSearchAuditItem {
+  readonly seq: number;
+  readonly round_id: string;
+  readonly sim_date: string | null;
+  readonly provider: string;
+  readonly op: "search" | "fetch";
+  readonly query_or_url: string;
+  readonly cached: boolean;
+  readonly result_count: number;
+  readonly spoiler_flags: readonly string[];
+  readonly error_code: string | null;
+  readonly created_at: string;
+}
+
+export interface AgentContextOocItem {
+  readonly category: string;
+  readonly severity: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly desired_action?: string | undefined;
+  readonly evidence?: string | undefined;
+}
+
+export interface AgentContextOocRecord {
+  readonly feedback_id: string;
+  readonly round_id: string;
+  readonly sim_date?: string | undefined;
+  readonly stage: "post_decision" | "post_turn";
+  readonly model: string;
+  readonly overall_assessment: string;
+  readonly items: readonly AgentContextOocItem[];
+  readonly created_at: string;
+}
+
+export interface AgentContextSeatSummary {
+  readonly seat_id: string;
+  readonly files: readonly AgentContextFileItem[];
+  readonly recent_audit: readonly AgentContextAuditItem[];
+  readonly search_audit: readonly AgentContextSearchAuditItem[];
+  readonly ooc_feedback: readonly AgentContextOocRecord[];
+}
+
+export interface AgentContextFileContent {
+  readonly seat_id: string;
+  readonly path: string;
+  readonly content: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly writable: boolean;
+  readonly truncated: boolean;
+}
+
+export interface AgentContextProvider {
+  listSeats(): readonly string[];
+  seatSummary(seatId: string): AgentContextSeatSummary | null;
+  readFile(seatId: string, path: string): AgentContextFileContent | null;
+}

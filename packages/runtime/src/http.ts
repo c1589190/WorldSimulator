@@ -4,14 +4,17 @@ import type { MapSubstrate } from "@worldsim/core";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { createMcpServer } from "./mcp.js";
+import type { AgentContextProvider } from "./contracts.js";
 import { invokeOperation } from "./operations.js";
 import type { CampaignRuntime } from "./service.js";
 import { ErrorProjector, RuntimeError, type ErrorCode } from "./visibility.js";
 
-interface ServerOptions {
+export interface ServerOptions {
   readonly origins?: readonly string[];
   readonly substrate?: MapSubstrate;
   readonly observerToken?: string;
+  readonly agentContext?: AgentContextProvider;
+  readonly allowObserverAgentContext?: boolean;
 }
 
 const requestLimit = 16 * 1024 * 1024;
@@ -95,9 +98,72 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
         }).end();
         return;
       }
-      const { pathname } = new URL(request.url ?? "/", "http://localhost");
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const { pathname, searchParams } = url;
       if (pathname === "/mcp") {
         await serveMcp(runtime, request, response);
+        return;
+      }
+      if (request.method === "GET" && (pathname.startsWith("/api/agent-context/") || pathname.startsWith("/observe/agent-context/"))) {
+        const isObserve = pathname.startsWith("/observe/agent-context/");
+        const sub = pathname.slice(isObserve ? "/observe/agent-context/".length : "/api/agent-context/".length);
+        let role: "host" | "seat" | "spectator" = "spectator";
+        let ownSeatId: string | undefined;
+        if (isObserve) {
+          if (!options.observerToken || !options.allowObserverAgentContext) {
+            json(response, 404, { code: "ERR_SCOPE", message: "当前接口不可用" });
+            return;
+          }
+        } else {
+          const token = bearer(request);
+          role = runtime.credentialRole(token);
+          if (role === "spectator" && !options.allowObserverAgentContext) throw new RuntimeError("ERR_SCOPE");
+          if (role === "seat") ownSeatId = runtime.seatContext(token).seat_id;
+        }
+        if (sub === "seats") {
+          if (!options.agentContext) {
+            json(response, 200, { available: false, seats: [] });
+            return;
+          }
+          const seats = ownSeatId !== undefined ? [ownSeatId] : options.agentContext.listSeats();
+          json(response, 200, { available: true, seats });
+          return;
+        }
+        if (!options.agentContext) {
+          json(response, 404, { code: "ERR_SCOPE", message: "当前运行时未挂载决策人上下文工作区" });
+          return;
+        }
+        if (sub === "seat") {
+          const seatId = searchParams.get("seat_id")?.trim();
+          if (!seatId) throw new RuntimeError("ERR_INVALID_INPUT");
+          if (ownSeatId !== undefined && seatId !== ownSeatId) throw new RuntimeError("ERR_SCOPE");
+          const summary = options.agentContext.seatSummary(seatId);
+          if (!summary) {
+            json(response, 404, { code: "ERR_INVALID_INPUT", message: "未找到该席位的上下文工作区" });
+            return;
+          }
+          json(response, 200, summary);
+          return;
+        }
+        if (sub === "file") {
+          const seatId = searchParams.get("seat_id")?.trim();
+          const relPath = searchParams.get("path")?.trim();
+          if (!seatId || !relPath) throw new RuntimeError("ERR_INVALID_INPUT");
+          if (ownSeatId !== undefined && seatId !== ownSeatId) throw new RuntimeError("ERR_SCOPE");
+          let file: ReturnType<AgentContextProvider["readFile"]> = null;
+          try {
+            file = options.agentContext.readFile(seatId, relPath);
+          } catch {
+            file = null;
+          }
+          if (!file) {
+            json(response, 404, { code: "ERR_INVALID_INPUT", message: "未找到或无权访问该工作区文件" });
+            return;
+          }
+          json(response, 200, file);
+          return;
+        }
+        json(response, 404, { code: "ERR_SCOPE", message: "当前接口不可用" });
         return;
       }
       if (pathname === "/api/map/substrate" && request.method === "GET" && options.substrate) {

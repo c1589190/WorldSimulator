@@ -8,7 +8,9 @@
     "./workspace": "./dist/workspace.js",
     "./search": "./dist/search/index.js",
     "./tools": "./dist/tools.js",
-    "./ooc-feedback": "./dist/ooc-feedback.js"
+    "./ooc-feedback": "./dist/ooc-feedback.js",
+    "./context-viewer": "./dist/context-viewer.js",
+    "./gm-translator": "./dist/gm-translator.js"
   },
   "dependencies": {
     "@worldsim/runtime": "0.1.0",

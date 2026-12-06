@@ -410,8 +410,8 @@ function attach(map: MapSubstrate) {
       page => {
         const political = byId("seat-politics-editor");
         political.hidden = page !== "tasks";
-        byId("seat-workflow").hidden = page === "archive";
-        if (page !== "archive") session.panels?.setSeatPage(page);
+        byId("seat-workflow").hidden = page === "archive" || page === "context";
+        if (page === "tasks" || page === "messages") session.panels?.setSeatPage(page);
         if (page === "tasks") {
           session.seatPolitics ??= mountPolitics(political, session.client, () => {}, () => {});
           const stamp = [session.selected ?? session.status?.node_hash, session.status?.inbox_sequence].join("/");
