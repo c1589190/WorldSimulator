@@ -84,6 +84,7 @@ export interface ProvinceControl {
 
 export interface TransportLinkBinding {
   railway_ids: string[];
+  railway_scope?: "segments";
   province_chain: number[];
   through_province_ids: number[];
   allowed_controller_ids?: string[];

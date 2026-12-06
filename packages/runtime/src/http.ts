@@ -17,10 +17,10 @@ interface ServerOptions {
 const requestLimit = 16 * 1024 * 1024;
 const scopeStatus: Readonly<Record<ErrorCode, number>> = {
   ERR_AUTHENTICATION: 401, ERR_SCOPE: 403, ERR_INVALID_INPUT: 400, ERR_WORKFLOW: 409, ERR_STALE_ROUND: 409, ERR_FROZEN: 409,
-  ERR_STALE_DRAFT: 409, ERR_REVIEW_REQUIRED: 409, ERR_UNDELIVERED: 409,
+  ERR_STALE_DRAFT: 409, ERR_REVIEW_REQUIRED: 409, ERR_UNDELIVERED: 409, ERR_MAP_SUBSTRATE_REQUIRED: 409,
 };
 const observationTools = new Set(["round_status", "query_atlas", "query_atlas_timeline", "query_ledger", "query_population", "query_capacity",
-  "gm_query_government", "gm_search_government_nodes", "query_politics"]);
+  "query_country_economy", "query_market_detail", "gm_query_government", "gm_search_government_nodes", "query_politics"]);
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });

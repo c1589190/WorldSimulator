@@ -28,3 +28,5 @@ export type {
   BudgetLine, CentralBankState, CountryEconomicRegime, CountryFiscalSnapshot, MarketRegulation,
   SovereignBond, StandingBudget, TaxCode,
 } from "./state-economy.js";
+
+export * from "./map-edit.js";

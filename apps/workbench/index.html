@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
     <meta name="theme-color" content="#111b20">
+    <link rel="icon" href="data:,">
     <title>WorldSimulator · 推演工作台</title>
   </head>
   <body>
@@ -38,7 +39,7 @@
       <div class="map-controls" role="group" aria-label="地图范围">
         <button type="button" id="zoom-in" aria-label="放大地图">+</button>
         <button type="button" id="zoom-out" aria-label="缩小地图">−</button>
-        <button type="button" id="focus-scenario" hidden>试点</button>
+        <button type="button" id="focus-scenario" hidden>剧本范围</button>
         <button type="button" id="reset-view">全图</button>
       </div>
       <div class="map-layer-dock">
@@ -49,9 +50,6 @@
           <option value="market">市场区</option>
           <option value="price">价格热力</option>
         </select></label>
-        <label id="price-field" hidden>商品 <select id="price-good"></select></label>
-        <label id="price-currency-field" hidden>报价币种 <select id="price-currency"></select></label>
-        <span id="price-legend" hidden></span>
         <div class="layer-toggles" id="map-layers" hidden>
           <label><input id="terrain-borders" type="checkbox" checked>地形国界</label>
           <label><input id="routes-layer" type="checkbox" checked>通道</label>
@@ -62,7 +60,13 @@
           <select id="route-filter"><option value="all">全部</option><option value="blocked">阻断</option>
           <option value="backlog">有滞留</option></select>
         </label>
+        <div class="price-controls" id="price-controls" hidden>
+          <label id="price-field">商品 <select id="price-good"></select></label>
+          <label id="price-currency-field">报价币种 <select id="price-currency"></select></label>
+          <span id="price-legend"></span>
+        </div>
       </div>
+      <output class="map-hover" id="map-hover" hidden></output>
       <section class="timeline-dock" id="timeline" aria-label="时间线" hidden>
         <div class="timeline-branch">
           <label for="timeline-branch">分支</label>
@@ -74,10 +78,12 @@
         <button type="button" id="timeline-head">最新</button>
         <button type="button" id="open-adjudication" aria-expanded="false" aria-controls="adjudication-window" hidden>主持</button>
       </section>
-      <aside class="map-window country-window" id="country-window" aria-labelledby="country-title" data-fixed hidden>
+      <aside class="map-window country-window" id="country-window" aria-labelledby="country-title" data-layer="primary" data-fixed hidden>
         <header class="window-bar">
           <div class="country-heading"><h2 id="country-title">国家</h2><p id="country-date" aria-live="polite"></p></div>
-          <button type="button" data-close-window aria-label="关闭国家面板">×</button>
+          <div class="country-header-actions"><button type="button" id="inspect-country-province" hidden>查看地块</button>
+            <button type="button" id="return-to-market" hidden>返回市场区</button>
+            <button type="button" data-close-window aria-label="关闭国家面板">×</button></div>
         </header>
         <div class="country-layout">
           <div class="country-selector">
@@ -107,14 +113,13 @@
               <section id="country-military" role="tabpanel" aria-labelledby="tab-military" hidden></section>
               <section id="country-population" role="tabpanel" aria-labelledby="tab-population" hidden></section>
               <section id="country-economy" role="tabpanel" aria-labelledby="tab-economy" hidden>
-                <div id="country-markets"></div>
-                <section id="ledger-panel" aria-label="本国账簿及产能"></section>
+                <section id="ledger-panel" aria-label="国家经济"></section>
               </section>
             </div>
           </div>
         </div>
       </aside>
-      <aside class="map-window decisions-window" id="decisions-window" aria-labelledby="decisions-title" data-fixed hidden>
+      <aside class="map-window decisions-window" id="decisions-window" aria-labelledby="decisions-title" data-layer="primary" data-fixed hidden>
         <header class="window-bar"><h2 id="decisions-title">决策人</h2><button type="button" data-close-window aria-label="关闭决策人面板">×</button></header>
         <div class="window-body decisions-body">
           <div id="decision-directory"></div>
@@ -123,11 +128,15 @@
           <section id="seat-workflow" aria-label="席位往来" hidden></section>
         </div>
       </aside>
-      <aside class="map-window details-window" id="details-window" aria-labelledby="inspection-label" hidden>
+      <aside class="map-window market-window" id="market-window" aria-labelledby="market-title" data-layer="inspector" data-fixed hidden>
+        <header class="window-bar"><h2 id="market-title">市场区</h2><button type="button" data-close-window aria-label="关闭市场区">×</button></header>
+        <div class="window-body market-body" id="market-inspector"></div>
+      </aside>
+      <aside class="map-window details-window" id="details-window" aria-labelledby="inspection-label" data-layer="inspector" hidden>
         <header class="window-bar"><h2 id="inspection-label">详情</h2><button type="button" data-close-window aria-label="关闭详情">×</button></header>
         <div class="window-body details" id="inspection"></div>
       </aside>
-      <aside class="map-window connection-window" id="connection-window" aria-labelledby="connection-title" hidden>
+      <aside class="map-window connection-window" id="connection-window" aria-labelledby="connection-title" data-layer="dialog" hidden>
         <header class="window-bar"><h2 id="connection-title">对局连接</h2><button type="button" data-close-window aria-label="关闭连接">×</button></header>
         <form class="window-body connection" id="connection">
           <label>分支 <input name="branch" value="main" required autocomplete="off" spellcheck="false"></label>
@@ -139,7 +148,7 @@
           <output id="connection-error" role="status"></output>
         </form>
       </aside>
-      <aside class="map-window work-window" id="adjudication-window" aria-labelledby="adjudication-window-title" hidden>
+      <aside class="map-window work-window" id="adjudication-window" aria-labelledby="adjudication-window-title" data-layer="dialog" hidden>
         <header class="window-bar"><h2 id="adjudication-window-title">主持</h2><button type="button" data-close-window aria-label="关闭裁定">×</button></header>
         <section id="turn-panel" class="work-panel" aria-labelledby="turn-title" hidden>
         <div class="panel-heading">

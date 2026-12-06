@@ -49,7 +49,7 @@ export function changeController(
   return zone.id;
 }
 
-export function applyProvinceMarkets(world: WorldState, journal: Journal): void {
+export function applyProvinceMarkets(world: WorldState, journal: Journal, includeTradingStock = false): void {
   if (!world.overlay) return;
   for (const node of orderedValues(world.nodes)) {
     const control = node.province_id === null ? undefined : lookup(world.overlay.province_controls, String(node.province_id));
@@ -62,7 +62,8 @@ export function applyProvinceMarkets(world: WorldState, journal: Journal): void 
     const old = actor.market_zone_id;
     if (old === node.market_zone_id) continue;
     actor.market_zone_id = node.market_zone_id;
-    const stocks = [actor.inventory, actor.isolated_reserves, ...orderedValues(world.military_forces)
+    const stocks = [actor.inventory, actor.isolated_reserves, ...(includeTradingStock && actor.trading_inventory ? [actor.trading_inventory] : []),
+      ...orderedValues(world.military_forces)
       .filter(force => force.owner_org_id === actor.id).map(force => force.equipment_stock)];
     for (const inventory of stocks) for (const good of orderedKeys(inventory)) {
       const qty = amount(inventory, good);
@@ -89,7 +90,16 @@ export function bindRailwayPaths(world: WorldState, substrate: MapTopology | und
     for (const id of binding.railway_ids) {
       const rail = railById.get(id);
       if (!rail) throw new Error(`经济通道引用未定义铁路 ${link.id}/${id}`);
-      for (const province of rail.province_ids) chain.add(province);
+      if (binding.railway_scope === "segments") {
+        const points = new Map(binding.province_chain.map((province, i) => [province, i]));
+        if (!rail.province_ids.slice(1).some((province, i) => {
+          const left = points.get(rail.province_ids[i]!);
+          const right = points.get(province);
+          return left !== undefined && right !== undefined && Math.abs(left - right) === 1;
+        })) throw new Error(`经济通道未使用指定铁路区段 ${link.id}/${id}`);
+      } else {
+        for (const province of rail.province_ids) chain.add(province);
+      }
     }
     for (const province of [...chain, ...binding.through_province_ids]) {
       const shape = provinces.get(province);

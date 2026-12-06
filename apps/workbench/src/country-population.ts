@@ -1,4 +1,4 @@
-import type { AtlasTimeline, PopulationRow, PopulationView } from "@worldsim/runtime";
+import type { PopulationRow, PopulationView } from "@worldsim/runtime";
 import { amount, showFields, text } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
@@ -38,22 +38,13 @@ function detail(panel: HTMLElement, row: PopulationRow) {
   }
 }
 
-export function mountCountryPopulation(root: HTMLElement, client: RuntimeClient, choose: (hash: string) => void) {
+export function mountCountryPopulation(root: HTMLElement, client: RuntimeClient) {
   let selected = "";
 
-  async function open(country: string, hash: string, nodes: AtlasTimeline["nodes"], isCurrent: () => boolean) {
-    const selector = text("select");
-    selector.setAttribute("aria-label", "人口时间节点");
-    selector.append(...nodes.map(node => new Option(node.sim_date + " · 第 " + node.tick + " 期", node.node_hash)));
-    selector.value = hash;
-    selector.addEventListener("change", () => { if (selector.value) choose(selector.value); });
-    const selectLabel = text("label", "时间节点");
-    selectLabel.append(selector);
-    const bar = text("div", "", "country-actions population-controls");
-    bar.append(selectLabel);
+  async function open(country: string, hash: string, isCurrent: () => boolean) {
     const body = text("div");
     body.append(text("p", "正在读取人口数据…", "empty"));
-    root.replaceChildren(bar, body);
+    root.replaceChildren(body);
     try {
       const data = await client.call<PopulationView>("query_population", { branch: client.branch, country_id: country, node_hash: hash });
       if (!isCurrent()) return;

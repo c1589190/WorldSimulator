@@ -6,6 +6,8 @@ import { z } from "zod";
 import type { ScenarioEvent, TurnBundle, TurnRules } from "./contracts.js";
 import type { CampaignRuntime } from "./service.js";
 import { RuntimeError } from "./visibility.js";
+import { mapAuditSchema, mapChangeSchema, mapCommitSchema, mapDraftRefSchema, mapPathSchema, mapPositionSchema,
+  mapRegionSchema, mapSummarySchema } from "./map-schema.js";
 
 const id = z.string().min(1).max(160);
 const branch = id.default("main");
@@ -54,6 +56,7 @@ const full = ["host", "spectator"] as const;
 const all = ["host", "seat", "spectator"] as const;
 const atBranch = z.strictObject({ branch });
 const atlasPosition = z.strictObject({ branch, node_hash: hash.optional() });
+const economyPosition = atlasPosition.extend({ limit_ticks: z.number().int().min(1).max(120).optional() });
 const atNode = z.strictObject({ node_hash: hash });
 const noArgs = z.strictObject({});
 const atRound = z.strictObject({ round_id: id });
@@ -86,10 +89,35 @@ const govRef = z.strictObject({ draft_id: id, version: z.number().int().positive
 export const operations: Readonly<Record<string, Operation>> = {
   round_status: operation(all, "读取当前分支和收单状态", true, atBranch, (r, t, a) => r.roundStatus(t, a.branch)),
   query_map: operation(all, "读取当前凭证获准的地图叠层、市场、通道和军力", true, atBranch, (r, t, a) => r.mapView(t, a.branch)),
+  gm_map_summary: operation(gm, "汇总节点上的国家、市场区和地图缺陷", true, mapSummarySchema, (r, t, a) => r.mapSummary(t, a)),
+  gm_query_map_region: operation(gm, "用国家、市场区、州、边界框或边境距离分页查询陆地省份", true, mapRegionSchema,
+    (r, t, a) => r.queryMapRegion(t, a)),
+  gm_audit_map_topology: operation(gm, "分页审计地图拓扑与锚定缺陷，返回可复用的地图操作", true, mapAuditSchema,
+    (r, t, a) => r.auditMap(t, a)),
+  gm_find_map_path: operation(gm, "查询连续陆路、铁路、海路或混合路径", true, mapPathSchema, (r, t, a) => r.findMapPath(t, a)),
+  gm_save_map_draft: operation(gm, "保存或另存带依据的地图草稿", false, mapPositionSchema.extend(mapChangeSchema.shape)
+    .extend({ previous: mapDraftRefSchema.optional() }),
+    (r, t, { reason, evidence, operations: edits, previous, ...position }) => r.saveMapDraft(t, position, { reason, evidence, operations: edits }, previous)),
+  gm_list_map_drafts: operation(gm, "分页列出本分支地图草稿的最新版本", true,
+    atBranch.extend({ limit: z.number().int().min(1).max(100).default(30), cursor: id.optional() }),
+    (r, t, a) => r.mapDrafts(t, a.branch, a.limit, a.cursor)),
+  gm_get_map_draft: operation(gm, "读取当前或指定历史版本的地图草稿", true, mapDraftRefSchema.partial({ version: true }),
+    (r, t, a) => r.mapDraft(t, a)),
+  gm_cancel_map_draft: operation(gm, "作废当前未提交的地图草稿版本", false, mapDraftRefSchema, (r, t, a) => r.cancelMapDraft(t, a)),
+  gm_preview_map_change: operation(gm, "试算地图草稿并返回拓扑差异、通行变化和审签摘要", true, mapDraftRefSchema,
+    (r, t, a) => r.previewMapChange(t, a)),
+  gm_commit_map_change: operation(gm, "按预览摘要原子提交地图修改并返回可核验回执", false, mapCommitSchema,
+    (r, t, a) => r.commitMapChange(t, a, a.digest)),
+  gm_export_map_overlay: operation(gm, "按节点确定性导出地图叠层与重算邻接底册", true,
+    mapPositionSchema.extend({ country_ids: z.array(id).max(100).optional() }), (r, t, a) => r.exportMapOverlay(t, a)),
   query_atlas_timeline: operation(all, "读取可浏览的分支与节点", true, atBranch, (r, t, a) => r.atlasTimeline(t, a.branch)),
   query_atlas: operation(all, "按节点读取获准的地图与决策席", true, atlasPosition, (r, t, a) => r.atlasView(t, a.branch, a.node_hash)),
   query_ledger: operation(all, "读取本视角的 SNA 账表和可查询产能目录", true, atlasPosition,
     (r, t, a) => r.ledgerView(t, a.branch, a.node_hash)),
+  query_country_economy: operation(all, "读取获准的国家经济、生产单位与历史指标", true,
+    economyPosition.extend({ country_id: id }), (r, t, a) => r.countryEconomyView(t, a.branch, a.country_id, a.node_hash, a.limit_ticks)),
+  query_market_detail: operation(all, "读取获准的市场区物价、主体、通道与历史报价", true,
+    economyPosition.extend({ market_zone_id: id }), (r, t, a) => r.marketDetailView(t, a.branch, a.market_zone_id, a.node_hash, a.limit_ticks)),
   query_population: operation(all, "按节点查看人口分组与季度经济状态", true, atlasPosition.extend({ country_id: id }),
     (r, t, a) => r.populationView(t, a.branch, a.country_id, a.node_hash)),
   query_capacity: operation(all, "读取获准的四口径产能统计", true, atlasPosition.extend({ country_id: id, good_id: id }),

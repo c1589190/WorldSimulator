@@ -22,7 +22,6 @@ interface CountryNavigation {
   frame: (country: CountryEntity) => void;
   locateForce: (force: MapForce) => void;
   openSeat: (id: string) => void;
-  openMarket: (id: string) => void;
   placeName: (id: number) => string;
   goodName: (id: string) => string;
   goodUnit: (id: string) => string | undefined;
@@ -161,15 +160,6 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
     fill();
   }
 
-  function showMarkets(country: CountryEntity | undefined) {
-    const panel = find("country-markets");
-    const markets = country?.markets ?? [];
-    const links = text("div", "", "country-actions");
-    links.append(...markets.map(market => action(market.name, () => navigation.openMarket(market.id))));
-    panel.replaceChildren();
-    if (markets.length) panel.append(text("h3", "市场区"), links);
-  }
-
   function update(entries: ReadonlyMap<string, CountryEntity>, next: CountryPosition) {
     const previousTab = position?.tab;
     const changedPlace = position?.id !== next.id;
@@ -192,7 +182,6 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
     }
     if (destination === "overview" && (changedPlace || changedNode || previousTab !== next.tab || !find("country-overview").childElementCount)) showOverview(country);
     if (destination === "military") showMilitary(country, next.force);
-    if (destination === "economy") showMarkets(country);
   }
 
   return { update };

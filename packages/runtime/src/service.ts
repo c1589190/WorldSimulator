@@ -1,13 +1,13 @@
 import {
   activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, copyWorld,
-  effectiveGrants, politicalCaseStatus, simulateTurn, strategicCapacity,
-  type CanonicalWorldSnapshot, type GovernmentChange, type OpeningAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type TurnOptions, type TurnPreview, type WorldCommand,
+  effectiveGrants, mergeMapTopology, politicalCaseStatus, simulateTurn, strategicCapacity,
+  type CanonicalWorldSnapshot, type GovernmentChange, type OpeningAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type MapEditChange, type TurnOptions, type TurnPreview, type WorldCommand,
 } from "@worldsim/core";
 import type {
   AdjudicationInput, AtlasDecisionItem, AtlasSeat, AtlasTimeline, AtlasView, BriefingPacket, CampaignSettings, DecisionSubmission, FrozenSubmission, OperatorType, QueryView,
   FormalOffer, NarrativeReport, RoundAnchor, RoundStatus, ScenarioEvent, SeatArchive, SeatOperatorBinding, SeatReceipt, TimelineNode, TimelineSummary,
   DeliveryDraft, GovernmentDisclosure, PoliticalIdentity, RoundPreparation, SeatMessage, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
-  PopulationView,
+  CountryEconomyView, EconomyTimePoint, MarketDetailView, PopulationView,
 } from "./contracts.js";
 import { validateBundle } from "./adjudication.js";
 import { createMapProjection } from "./map-projection.js";
@@ -21,6 +21,10 @@ import { actorFromSeat, actorSeatId, governmentProjection, politicalSeats, type 
 import { GovernmentWorkspace, type GovernmentDraftRef, type GovernmentPosition } from "./government-workspace.js";
 import { agendaFor, PoliticalWorkspace, type PoliticalSubmission } from "./political-workspace.js";
 import { transportActivity } from "./transport-activity.js";
+import { economyAccess, economyAccounts, economyBanks, economyGoods, economyPoint, economyUnits, fxReserve,
+  marketLinks, marketPopulation } from "./economy-projection.js";
+import type { MountedMapSubstrate } from "./map-substrate.js";
+import { MapWorkspace, verifyMapChange, type MapApprovalContext, type MapDraftRef, type MapPosition } from "./map-workspace.js";
 
 const views: readonly QueryView[] = ["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"];
 const idPattern = /^[^\s\u0000-\u001f]{1,160}$/u;
@@ -239,14 +243,18 @@ export class CampaignRuntime {
   readonly #communication: Communications;
   readonly #government: GovernmentWorkspace;
   readonly #politics: PoliticalWorkspace;
+  readonly #economyPoints = new Map<string, Map<string, EconomyTimePoint>>();
+  readonly #mapWorkspace: MapWorkspace;
 
-  constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements) {
+  constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements,
+    mapSubstrate?: MountedMapSubstrate) {
     validateMeasurements(legacyMeasurements);
     this.#store = new CampaignStore(path);
     this.#clock = clock;
     this.#communication = new Communications(this.#store, () => this.#now());
     this.#government = new GovernmentWorkspace(this.#store);
     this.#politics = new PoliticalWorkspace(this.#store);
+    this.#mapWorkspace = new MapWorkspace(this.#store, mapSubstrate);
   }
 
   close(): void { this.#store.close(); }
@@ -804,6 +812,77 @@ export class CampaignRuntime {
     });
   }
 
+  mapSummary(host: string, position: Parameters<MapWorkspace["summary"]>[0]) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.summary(position); });
+  }
+
+  queryMapRegion(host: string, position: Parameters<MapWorkspace["query"]>[0]) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.query(position); });
+  }
+
+  auditMap(host: string, position: Parameters<MapWorkspace["audit"]>[0]) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.audit(position); });
+  }
+
+  findMapPath(host: string, position: Parameters<MapWorkspace["find"]>[0]) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.find(position); });
+  }
+
+  mapDrafts(host: string, branch: Id, limit = 30, cursor?: string) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.list(branch, limit, cursor); });
+  }
+
+  mapDraft(host: string, reference: Parameters<MapWorkspace["get"]>[0]) {
+    this.#host(host);
+    return this.#mapWorkspace.get(reference);
+  }
+
+  saveMapDraft(host: string, position: MapPosition, change: MapEditChange, previous?: MapDraftRef) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.save(position, change, this.#now(), previous); });
+  }
+
+  cancelMapDraft(host: string, reference: MapDraftRef) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.cancel(reference); });
+  }
+
+  #mapApprovalContext(branch: Id, plan: Row | undefined): MapApprovalContext {
+    const branchRow = this.#store.row("SELECT epoch FROM branches WHERE branch=?", branch);
+    if (!branchRow) throw new RuntimeError("ERR_SCOPE");
+    return { epoch: Number(branchRow.epoch), plan: plan ? {
+      round_id: String(plan.round_id), state: String(plan.state),
+      collected: Number(this.#store.row("SELECT COUNT(*) AS total FROM submissions WHERE round_id=?", String(plan.round_id))!.total),
+    } : null };
+  }
+
+  previewMapChange(host: string, reference: MapDraftRef) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const draft = this.#mapWorkspace.get(reference);
+      return this.#mapWorkspace.preview(draft, this.#mapApprovalContext(draft.branch, this.#plan(draft.branch))).preview;
+    });
+  }
+
+  commitMapChange(host: string, reference: MapDraftRef, approval: string) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const committed = this.#mapWorkspace.committed(reference, approval);
+      if (committed) return committed;
+      const draft = this.#mapWorkspace.get(reference);
+      const plan = this.#plan(draft.branch);
+      const context = this.#mapApprovalContext(draft.branch, plan);
+      const { preview, next } = this.#mapWorkspace.preview(draft, context);
+      if (!next || preview.digest !== approval) {
+        throw new RuntimeError("ERR_STALE_DRAFT", preview.blockers[0]?.message ?? "地图变更的预览依据已改变");
+      }
+      if (plan) this.#voidPlan(plan);
+      return this.#mapWorkspace.publish(next, draft, preview, context, this.#now());
+    });
+  }
+
+  exportMapOverlay(host: string, position: Parameters<MapWorkspace["export"]>[0]) {
+    return this.#store.transaction(() => { this.#host(host); return this.#mapWorkspace.export(position); });
+  }
+
   #governmentPreview(reference: GovernmentDraftRef) {
     const draft = this.#government.get(reference);
     const head = this.#mustHead(draft.branch);
@@ -1348,8 +1427,8 @@ export class CampaignRuntime {
         moneyFields = { monetary: money, settlements, audience: role, trade_constraints: tradeConstraints,
           currencies_by_country: Object.fromEntries([...currencies].map(([country, codes]) => [country, [...codes].sort()])) };
       }
-      const industryFields = economicMonth === undefined ? {} : {
-        economy_month: economicMonth,
+      const industryFields = {
+        ...(economicMonth === undefined ? {} : { economy_month: economicMonth,
         external_cash_flows: scope ? [] : externalCashFlows(node.snapshot, closedMonths, quarterLogistics),
         ...(role === "host" && node.snapshot.monetary?.order_book && { fx_book: node.snapshot.monetary.order_book }),
         equity_flows: node.snapshot.op_log.flatMap(op => {
@@ -1365,11 +1444,14 @@ export class CampaignRuntime {
             market: node.snapshot.market_zones[enterprise.market_zone_id]!.name, industry: unit.name, equity: op.payload.equity,
             currency: op.payload.currency }];
         }),
+        }),
         industries: Object.values(node.snapshot.actors).flatMap(actor => {
-          if (actor.actor_type !== "organization" || !["enterprises", "enterprise", "state_enterprise"].includes(actor.org_kind) || !actor.industry_id ||
+          if ((role !== "host" && fxReserve(actor)) ||
             (scope && (!scope.allowed_query_views.includes("sna") || !scope.owned_actor_ids.includes(actor.id)))) return [];
           const production = Object.values(node.snapshot.units).filter(unit => unit.operator_id === actor.id);
           const projects = Object.values(node.snapshot.expansion_orders).filter(order => order.operator_id === actor.id);
+          const industry = actor.actor_type === "organization" ? actor.industry_id : undefined;
+          if (!industry && !production.length && !projects.length) return [];
           const accounts = rows.find(row => row.actor_id === actor.id);
           const batches = Object.values(node.snapshot.funds).filter(fund => fund.operator_id === actor.id && fund.batch_unit_id)
             .flatMap(fund => {
@@ -1384,8 +1466,11 @@ export class CampaignRuntime {
                   required_hours: build.construction.required }) }];
             });
           return [{ id: actor.id, name: actor.name, country_id: actor.country_id,
-            market: node.snapshot.market_zones[actor.market_zone_id]!.name,
-            industry: node.snapshot.commodities[actor.industry_id]?.name ?? actor.industry_id, currency: actor.currency ?? currency ?? "",
+            market: node.snapshot.market_zones[actor.market_zone_id]?.name ?? actor.market_zone_id,
+            industry: industry ? node.snapshot.commodities[industry]?.name ?? industry :
+              [...new Set(production.flatMap(unit => Object.keys(node.snapshot.recipes[unit.active_recipe_id]?.flow_outputs ?? {})))]
+                .map(id => node.snapshot.commodities[id]?.name ?? id).join("、") || "生产服务",
+            currency: actor.currency ?? currency ?? "",
             cash: actor.cash, deposits: Object.values(actor.deposits).reduce((a, b) => a + b, 0),
             loans: Object.values(actor.loans).reduce((a, b) => a + b, 0),
             installed: production.reduce((sum, unit) => sum + unit.last_installed_scale, 0),
@@ -1394,13 +1479,134 @@ export class CampaignRuntime {
             wages: node.snapshot.sna_unit_logs.reduce((sum, row) => row.month === economicMonth && row.operator_id === actor.id
               ? sum + Number(row.wages_paid ?? 0) : sum, 0),
             revenue: Number(accounts?.operating_income ?? 0),
-            concentration: Object.values(actor.control_blocks ?? {}).reduce((sum, share) => sum + share ** 2, 0),
+            concentration: actor.actor_type === "organization"
+              ? Object.values(actor.control_blocks ?? {}).reduce((sum, share) => sum + share ** 2, 0) : 0,
             batches,
           }];
         }),
       };
       return { turn: node.snapshot.tick, rows, actors, ...moneyFields, ...industryFields,
         ...(currency ? { currency } : {}), ...catalog, goods, seat_ids: seatIds };
+    });
+  }
+
+  #economyHistory(token: string, branch: Id, countryId: Id | undefined, nodeHash: string | undefined, limit: number, market?: Id) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 120) throw new RuntimeError("ERR_INVALID_INPUT");
+    const { node, role, scope, packet } = this.#ledgerContext(token, branch, nodeHash);
+    const world = node.snapshot;
+    const country = market && Object.hasOwn(world.market_zones, market) ? world.market_zones[market]?.country_id : countryId;
+    const access = economyAccess(world, role, scope, packet);
+    if (scope && !["accounts", "sna", "capacity", "map"].some(view => scope.allowed_query_views.includes(view as QueryView))) {
+      throw new RuntimeError("ERR_SCOPE");
+    }
+    if (!country || !access.country(country) || (market && !access.market(market))) throw new RuntimeError("ERR_SCOPE");
+    const cacheKey = JSON.stringify([role, country, market]);
+    const packets = scope ? new Map(this.#visibleBriefings(this.#branchBinding(token, branch), branch)
+      .map(item => [item.base_node_hash, item])) : undefined;
+    if (scope && !this.#store.hasAncestor(this.#mustHead(branch).node_hash, node.node_hash)) throw new RuntimeError("ERR_SCOPE");
+    const hashes = this.#store.lineage(node.node_hash, packets ? -1 : limit)
+      .filter(item => !packets || packets.has(item.node_hash)).slice(-limit);
+    const series = hashes.flatMap(({ node_hash }) => {
+      if (scope && packets) {
+        const historical = node_hash === node.node_hash ? node : this.#store.lookupNode(node_hash);
+        if (!historical) return [];
+        const allowed = node_hash === node.node_hash ? access : economyAccess(historical.snapshot, role, scope, packets.get(node_hash));
+        return allowed.country(country) && (!market || allowed.market(market)) ? [economyPoint(historical, allowed, country, market)] : [];
+      }
+      const cached = this.#economyPoints.get(node_hash) ?? new Map<string, EconomyTimePoint>();
+      this.#economyPoints.delete(node_hash);
+      this.#economyPoints.set(node_hash, cached);
+      if (this.#economyPoints.size > 128) this.#economyPoints.delete(this.#economyPoints.keys().next().value!);
+      const existing = cached.get(cacheKey);
+      if (existing) return [existing];
+      const historical = node_hash === node.node_hash ? node : this.#store.lookupNode(node_hash);
+      if (!historical) return [];
+      const point = economyPoint(historical, node_hash === node.node_hash ? access : economyAccess(historical.snapshot, role), country, market);
+      if (cached.size >= 128) cached.delete(cached.keys().next().value!);
+      cached.set(cacheKey, point);
+      return [point];
+    });
+    if (!series.length) throw new RuntimeError("ERR_SCOPE");
+    return { node, role, access, series: structuredClone(series) };
+  }
+
+  #economyReceipt(hash: string) {
+    const receipt = this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience='host'", hash);
+    return receipt ? json<{ logistics?: LogisticsResult; months?: TurnPreview["months"] }>(receipt, "receipt_json") : undefined;
+  }
+
+  #economyJournal(node: TimelineNode) {
+    if (node.snapshot.economy_month === undefined) return undefined;
+    const snapshot = this.#store.row("SELECT json_extract(preview_json, '$.journal') AS journal FROM timeline_nodes WHERE node_hash=?",
+      node.node_hash);
+    return snapshot?.journal ? json<TurnPreview["journal"]>(snapshot, "journal") : undefined;
+  }
+
+  countryEconomyView(token: string, branch: Id, country: Id, nodeHash?: string, limit = 24): CountryEconomyView {
+    return this.#store.transaction(() => {
+      const { node, role, access, series } = this.#economyHistory(token, branch, country, nodeHash, limit);
+      const world = node.snapshot;
+      const current = series.at(-1)!;
+      const state = access.scoped ? undefined : world.state_economy?.[country];
+      const fiscal = access.scoped ? [] : (world.fiscal_reports ?? []).filter(row => row.country_id === country).slice(-limit);
+      const recorded = access.scoped ? undefined : this.#economyReceipt(node.node_hash);
+      const settlements = settlementsAt(world, recorded?.logistics).filter(row => row.from_country === country || row.to_country === country);
+      const diagnostics = (recorded?.logistics?.diagnostics ?? []).flatMap(row => {
+        const market = world.market_zones[row.zone_id];
+        return row.unshipped_reason && market?.country_id === country ? [{ country_id: country, market: market.name,
+          good_id: row.good_id, reason: row.unshipped_reason }] : [];
+      });
+      const units = economyUnits(world, access, country, undefined, access.scoped ? undefined : this.#economyJournal(node));
+      const ids = [...series.flatMap(point => [...Object.keys(point.output), ...point.markets.flatMap(market => Object.keys(market.prices ?? {}))]),
+        ...units.flatMap(unit => [...Object.keys(unit.recipe?.flow_outputs ?? {}), ...Object.keys(unit.recipe?.flow_inputs ?? {}),
+          ...Object.keys(unit.inventory)]), ...settlements.map(row => row.good_id), ...diagnostics.map(row => row.good_id)];
+      const safeState = role === "spectator" && state ? { ...state, sovereign_bonds: Object.fromEntries(
+        Object.entries(state.sovereign_bonds).filter(([, bond]) => {
+          const holder = world.actors[bond.holder_id];
+          return !holder || !fxReserve(holder);
+        })) } : state;
+      return { audience: role, country_id: country, current, series, goods: economyGoods(world, ids, this.#measurements()),
+        ...(access.money ? { monetary: access.money } : {}), ...(safeState ? { state_economy: safeState } : {}),
+        fiscal_reports: fiscal, banks: economyBanks(world, access, country), units, accounts: economyAccounts(world, access, country),
+        external: { ...(role === "host" && world.monetary?.order_book ? { fx_book: world.monetary.order_book } : {}),
+          settlements: role === "spectator" ? settlements.map(row => ({ ...row,
+            payments: row.payments.map(({ recipient_id: _recipient, ...payment }) => payment) })) : settlements,
+          external_cash_flows: recorded ? externalCashFlows(world, recorded.months?.length ?? 0, recorded.logistics)
+            .filter(row => row.country_id === country) : [], trade_constraints: diagnostics },
+      };
+    });
+  }
+
+  marketDetailView(token: string, branch: Id, market: Id, nodeHash?: string, limit = 24): MarketDetailView {
+    return this.#store.transaction(() => {
+      const { node, access, series } = this.#economyHistory(token, branch, undefined, nodeHash, limit, market);
+      const world = node.snapshot;
+      const zone = world.market_zones[market]!;
+      const summary = series.at(-1)?.markets[0];
+      if (!summary) throw new RuntimeError("ERR_SCOPE");
+      const commodities = Object.entries(summary.prices ?? {}).map(([good_id, price]) => {
+        const history = series.map(point => ({ node: point.node, price: point.markets[0]?.prices?.[good_id] ?? null,
+          reference_price: point.markets[0]?.reference_prices[good_id] ?? null }));
+        const previous = history.at(-2)?.price;
+        const ration = access.scoped ? {} : Object.fromEntries(Object.entries(zone.ration_tiers[good_id] ?? {})
+          .filter(([id]) => !world.actors[id] || access.permit(world.actors[id]!)));
+        return { good_id, price, reference_price: summary.reference_prices[good_id] ?? null,
+          change: previous && previous > 0 ? price / previous - 1 : null,
+          funded_shortfall: access.scoped ? null : zone.funded_shortfall?.[good_id] ?? null,
+          price_cap: access.scoped ? null : zone.price_caps[good_id] ?? null, ration, history };
+      });
+      const report = access.scoped ? undefined : this.#economyReceipt(node.node_hash)?.logistics;
+      const links = marketLinks(node, access, market, report, report && node.parent_node_hash
+        ? this.#store.lookupNode(node.parent_node_hash)?.snapshot : undefined);
+      const units = economyUnits(world, access, zone.country_id, market, access.scoped ? undefined : this.#economyJournal(node));
+      const regulation = access.scoped ? undefined : world.state_economy?.[zone.country_id]?.regulation;
+      const goods = economyGoods(world, [...commodities.map(row => row.good_id),
+        ...units.flatMap(unit => [...Object.keys(unit.recipe?.flow_outputs ?? {}), ...Object.keys(unit.recipe?.flow_inputs ?? {}),
+          ...Object.keys(unit.inventory)]), ...links.flatMap(link => [...link.batches.map(batch => batch.good_id),
+            ...Object.keys(link.activity?.dispatched ?? {}), ...Object.keys(link.activity?.arrived ?? {})])], this.#measurements());
+      return { market: summary, node: series.at(-1)!.node, reference_currency: access.money?.reference ?? null,
+        goods, commodities, units, population: marketPopulation(world, access, market),
+        banks: economyBanks(world, access, zone.country_id, market), links, ...(regulation ? { regulation } : {}) };
     });
   }
 
@@ -1622,14 +1828,15 @@ export class CampaignRuntime {
         const context = this.#commandContext(bundle.branch, roundId);
         validateBundle(bundle, this.#frozen(round), this.#briefings(roundId), this.#offers(roundId),
           new Set(Object.keys(context.scenario_events ?? {})));
-        const topology = this.#store.settings().topology;
         const head = this.#mustHead(bundle.branch);
+        const { substrate: requested, ...rulesWithoutTopology } = clone(rules);
+        const topology = this.#store.mapTopology(head.node_hash, requested ?? this.#store.settings().topology);
         const dynamic = bundle.rules_version === "dynamic-market-v2";
         const epoch = rules.policies?.fx_market && !dynamic
           ? this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL") : undefined;
         const nextDate = epoch ? turnDate(String(epoch.sim_date), bundle.turn - Number(epoch.world_tick),
           this.#store.settings().months_per_turn) : undefined;
-        const input: TurnOptions = { ...(topology ? { substrate: topology } : {}), ...clone(rules),
+        const input: TurnOptions = { ...rulesWithoutTopology, ...(topology ? { substrate: topology } : {}),
           ...(dynamic && { economy_version: "dynamic-market-v2", start_date: head.sim_date, months: this.#store.settings().months_per_turn ?? 3 }),
           commands: bundle.commands, authority: context, recordRouteFlows: true, ...(nextDate && { next_date: nextDate }) };
         return { roundId, head, bundle, contextHash: this.#contextHash(bundle.branch, context), input };
@@ -1794,20 +2001,33 @@ export class CampaignRuntime {
   }
 
   async replay(host: string, branch: Id): Promise<readonly { node_hash: string; state_hash: string }[]> {
-    const stages = this.#store.transaction(() => {
+    const { stages, baseTopology } = this.#store.transaction(() => {
       this.#host(host);
-      return this.#store.ancestors(this.#mustHead(branch).node_hash).reverse().map(node => ({
+      const stages = this.#store.ancestors(this.#mustHead(branch).node_hash).reverse().map(node => ({
         node, archived: this.#store.row("SELECT replay_input_json,preview_json FROM timeline_nodes WHERE node_hash=?", node.node_hash)!,
         amendment: this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", node.node_hash),
         government: this.#store.row(`SELECT d.change_json FROM government_changes c JOIN government_drafts d
           ON d.draft_id=c.draft_id AND d.version=c.version WHERE c.node_hash=?`, node.node_hash),
+        map: this.#mapWorkspace.change(node.node_hash),
       }));
+      return { stages, baseTopology: this.#store.settings().topology };
     });
     const opening = stages[0]!.node;
     let snapshot = opening.snapshot;
+    let topology = baseTopology;
+    const mapDeltas: NonNullable<(typeof stages)[number]["map"]>["topology_delta"][] = [];
     if (digest(snapshot) !== opening.state_hash) throw new Error("期初快照摘要不一致");
     const result = [{ node_hash: opening.node_hash, state_hash: opening.state_hash }];
-    for (const { node, archived, amendment, government } of stages.slice(1)) {
+    for (const { node, archived, amendment, government, map } of stages.slice(1)) {
+      if (map) {
+        if (map.topology_delta.provinces.length || map.topology_delta.railways.length) {
+          topology = mergeMapTopology(topology, map.topology_delta);
+          mapDeltas.push(map.topology_delta);
+        }
+        snapshot = verifyMapChange(snapshot, node, map, topology);
+        result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
+        continue;
+      }
       if (amendment || government) {
         snapshot = government ? applyGovernmentChange(snapshot, json(government, "change_json")) :
           applyOpeningAmendment(snapshot, json(amendment!, "amendment_json"));
@@ -1817,7 +2037,12 @@ export class CampaignRuntime {
         result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
         continue;
       }
-      const replayed = await simulateTurn(snapshot, json<TurnOptions>(archived, "replay_input_json"));
+      const input = json<TurnOptions>(archived, "replay_input_json");
+      if (mapDeltas.length && canonicalizeJson(input.substrate ?? null) !==
+        canonicalizeJson(mapDeltas.reduce((value, delta) => mergeMapTopology(value, delta), input.substrate) ?? null)) {
+        throw new Error("回合归档缺少祖先地图拓扑 " + node.node_hash);
+      }
+      const replayed = await simulateTurn(snapshot, input);
       if (replayed.state_hash !== node.state_hash || canonicalizeJson(replayed) !== archived.preview_json ||
         canonicalizeJson(replayed.snapshot) !== canonicalizeJson(node.snapshot)) throw new Error("离线重放与节点不一致 " + node.node_hash);
       snapshot = replayed.snapshot;
@@ -1835,8 +2060,10 @@ export class CampaignRuntime {
       const government = this.#store.row(`SELECT d.change_json,d.draft_id,d.version,c.digest FROM government_changes c JOIN government_drafts d
         ON d.draft_id=c.draft_id AND d.version=c.version WHERE c.node_hash=?`, nodeHash);
       const amended = this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", nodeHash);
+      const map = this.#mapWorkspace.change(nodeHash);
       return { node_hash: nodeHash, ...(government ? { government_change: json(government, "change_json"),
         government_approval: { draft_id: government.draft_id, version: government.version, digest: government.digest } } : {}),
+        ...(map ? { map_change: map } : {}),
         ...(amended ? { amendment: json(amended, "amendment_json") } : {}), created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,
         receipts: Object.fromEntries(facts.map(row => [String(row.audience), json(row, "receipt_json")])),
         narratives: this.#store.rows("SELECT * FROM narrative_reports WHERE node_hash=? ORDER BY audience,version", nodeHash),

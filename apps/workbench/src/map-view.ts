@@ -3,9 +3,8 @@ import type { MapForce, MapLink, WorkbenchMap } from "@worldsim/runtime";
 import { priceIn } from "./currency-display.js";
 import { geographicName, matchingRoute, type RouteFilter } from "./atlas-windows.js";
 
-export type Mode = "province" | "state" | "railway" | "supply" | "market" | "link" | "force";
-export type Surface = "terrain" | "owner" | "controller" | "market" | "price";
-export type Selection = { readonly mode: Mode; readonly id: string };
+import { surfacePick, type Mode, type Selection, type Surface } from "./map-modes.js";
+export type { Mode, Selection, Surface } from "./map-modes.js";
 
 type ProvinceShape = { readonly province: ProvincePolygon; readonly outline: Path2D };
 type RailSegment = { readonly id: string; readonly start: Point; readonly end: Point };
@@ -117,8 +116,8 @@ export class MapView {
   #currency = "";
   #priceBounds: readonly [number, number] = [0, 0];
   #borders: Borders | null = null;
-  #countryBorders: Borders | null = null;
   #country: string | null = null;
+  #highlightPaths = new Map<string, { fill: Path2D; edge: Path2D }>();
   #terrainBorders = true;
   #routeLayer = true;
   #routeFilter: RouteFilter = "all";
@@ -133,7 +132,8 @@ export class MapView {
   #y = 0;
   #frame = 0;
 
-  constructor(canvas: HTMLCanvasElement, map: MapSubstrate, onSelect: (selection: Selection | null) => void) {
+  constructor(canvas: HTMLCanvasElement, map: MapSubstrate, onSelect: (selection: Selection | null) => void,
+    private readonly onHover: (selection: Selection | null, event?: PointerEvent) => void) {
     this.#canvas = canvas;
     const context = canvas.getContext("2d", { alpha: false });
     if (!context) throw new Error("浏览器没有启用 Canvas 2D");
@@ -185,6 +185,12 @@ export class MapView {
     }
   }
 
+  selectMarket(id: string) {
+    this.selectCountry(null);
+    this.#selection = { mode: "market", id };
+    this.#requestFrame();
+  }
+
   clearSelection() {
     this.#selection = null;
     this.#requestFrame();
@@ -192,7 +198,6 @@ export class MapView {
 
   selectCountry(id: string | null) {
     this.#country = id;
-    this.#countryBorders = id === null ? null : this.#boundaries(this.#surface === "controller" ? "controller" : "owner", id);
     this.#requestFrame();
   }
 
@@ -210,6 +215,7 @@ export class MapView {
   }
 
   setProjection(projection: WorkbenchMap | null) {
+    this.#highlightPaths.clear();
     this.#projection = projection;
     this.#marketMembers.clear();
     this.#routeShapes.clear();
@@ -262,7 +268,7 @@ export class MapView {
     });
     this.#priceBounds = prices.length > 0 ? [Math.min(...prices), Math.max(...prices)] : [0, 0];
     this.#borders = this.#boundaries(surface);
-    this.selectCountry(this.#country);
+    this.onHover(null);
     this.#requestFrame();
   }
 
@@ -295,7 +301,7 @@ export class MapView {
     this.#requestFrame();
   }
 
-  locate(id: string): boolean {
+  locate(id: string, notify = true): boolean {
     const numericId = Number(id);
     const mode = this.#mode;
     let anchor: Point | undefined;
@@ -324,7 +330,8 @@ export class MapView {
     this.#scale = Math.max(this.#scale, this.#fit * 3);
     this.#x = this.#canvas.clientWidth / 2 - anchor[0] * this.#scale;
     this.#y = this.#canvas.clientHeight / 2 - anchor[1] * this.#scale;
-    this.#select({ mode, id });
+    if (notify) this.#select({ mode, id });
+    else this.#requestFrame();
     return true;
   }
 
@@ -367,7 +374,7 @@ export class MapView {
     this.#requestFrame();
   }
 
-  #pick(screenX: number, screenY: number): Selection | null {
+  #pick(screenX: number, screenY: number, drill = false): Selection | null {
     const point = this.#toWorld(screenX, screenY);
     const [x, y] = point;
     const radius = 9 / this.#scale;
@@ -380,7 +387,7 @@ export class MapView {
       }
       return best ? { mode: "supply", id: best.id } : null;
     }
-    if (this.#mode === "force" || (this.#mode === "province" && this.#forceLayer)) {
+    if (!drill && (this.#mode === "force" || (this.#mode === "province" && this.#forceLayer))) {
       for (const { force, anchor, offset } of this.#forceShapes.values()) {
         const dx = x - anchor[0] - offset * 24 / this.#scale;
         const dy = y - anchor[1];
@@ -388,7 +395,7 @@ export class MapView {
       }
       if (this.#mode === "force") return null;
     }
-    if (this.#mode === "railway" || this.#mode === "link" || (this.#mode === "province" && this.#routeLayer)) {
+    if (!drill && (this.#mode === "railway" || this.#mode === "link" || (this.#mode === "province" && this.#routeLayer))) {
       let best: { id: string; distance: number } | undefined;
       const grid = this.#mode === "railway" ? this.#railGrid : this.#routeGrid;
       for (const segment of grid.search([x - radius, y - radius, x + radius, y + radius])) {
@@ -404,9 +411,8 @@ export class MapView {
       const [minX, minY, maxX, maxY] = province.bounds;
       if (x < minX || x > maxX || y < minY || y > maxY) continue;
       if (this.#context.isPointInPath(outline, x, y, "evenodd")) {
-        const id = this.#mode === "market" ? this.#projection?.provinces[String(province.id)]?.market_zone_id
-          : this.#mode === "state" ? province.state_id : province.id;
-        return id == null ? null : { mode: this.#mode, id: String(id) };
+        if (this.#mode === "state") return province.state_id == null ? null : { mode: "state", id: String(province.state_id) };
+        return surfacePick(this.#surface, province, this.#projection?.provinces[String(province.id)], drill);
       }
     }
     return null;
@@ -420,12 +426,19 @@ export class MapView {
       canvas.setPointerCapture(event.pointerId);
       drag = { pointer: event.pointerId, downX: event.clientX, downY: event.clientY, x: this.#x, y: this.#y, moved: false };
     });
+    canvas.addEventListener("pointerleave", () => this.onHover(null));
     canvas.addEventListener("pointermove", event => {
-      if (drag?.pointer !== event.pointerId) return;
+      if (!drag) {
+        const rect = canvas.getBoundingClientRect();
+        this.onHover(this.#pick(event.clientX - rect.left, event.clientY - rect.top, event.altKey || event.shiftKey), event);
+        return;
+      }
+      if (drag.pointer !== event.pointerId) return;
       const dx = event.clientX - drag.downX;
       const dy = event.clientY - drag.downY;
       if (Math.hypot(dx, dy) > 4) drag.moved = true;
       if (!drag.moved) return;
+      this.onHover(null);
       canvas.classList.add("dragging");
       this.#x = drag.x + dx;
       this.#y = drag.y + dy;
@@ -435,7 +448,7 @@ export class MapView {
       if (drag?.pointer !== event.pointerId) return;
       if (!drag.moved) {
         const rect = canvas.getBoundingClientRect();
-        this.#select(this.#pick(event.clientX - rect.left, event.clientY - rect.top));
+        this.#select(this.#pick(event.clientX - rect.left, event.clientY - rect.top, event.altKey || event.shiftKey));
       }
     });
     canvas.addEventListener("lostpointercapture", () => {
@@ -480,7 +493,7 @@ export class MapView {
     return control?.market_zone_id;
   }
 
-  #boundaries(surface: Surface, country?: string): Borders | null {
+  #boundaries(surface: Surface): Borders | null {
     if (!this.#projection) return null;
     const arcs = new Map<number, Set<string>>();
     const shared = new Set<number>();
@@ -499,7 +512,7 @@ export class MapView {
     }
     const paths: Borders = { shared: new Path2D(), coast: new Path2D(), coverage: new Path2D() };
     for (const [ref, regions] of arcs) {
-      if ((shared.has(ref) && regions.size === 1) || (country && !regions.has(country))) continue;
+      if (shared.has(ref) && regions.size === 1) continue;
       const path = shared.has(ref) ? paths.shared : this.#waterArcs.has(ref) ? paths.coast : paths.coverage;
       const arc = this.#map.arcs[ref - 1]!;
       path.moveTo(arc[0]!, arc[1]!);
@@ -579,7 +592,7 @@ export class MapView {
     }
 
     if (this.#borders && (this.#surface !== "terrain" || this.#terrainBorders)) this.#drawBorders(this.#borders, false);
-    if (this.#countryBorders) this.#drawBorders(this.#countryBorders, true);
+    if (this.#country) this.#highlight({ mode: "country", id: this.#country });
 
     if (this.#mode === "railway" || this.#mode === "supply") {
       context.strokeStyle = "#e1af6b";
@@ -600,7 +613,7 @@ export class MapView {
     if (this.#routeLayer || this.#mode === "link") this.#drawRoutes();
     if (this.#forceLayer || this.#mode === "force") this.#drawForces();
     this.#drawPlaces(viewport);
-    if (this.#selection) this.#highlight(this.#selection);
+    if (this.#selection && this.#selection.mode !== "country") this.#highlight(this.#selection);
     context.resetTransform();
   }
 
@@ -713,13 +726,37 @@ export class MapView {
         force.anchor[1] - 8 / this.#scale, 24 / this.#scale, 16 / this.#scale);
       return;
     }
-    const ids = mode === "state" ? this.#stateMembers.get(Number(id)) ?? []
-      : mode === "market" ? this.#marketMembers.get(id) ?? [] : [Number(id)];
-    for (const province of ids) {
-      const shape = this.#shapes.get(province)!;
-      context.fillStyle = "#fff4c843";
-      context.fill(shape.outline, "evenodd");
-      context.stroke(shape.outline);
+    const ownership = this.#surface === "controller" ? "controller" : "owner";
+    const key = JSON.stringify([mode, id, ownership]);
+    let geometry = this.#highlightPaths.get(key);
+    if (!geometry) {
+      const ids = mode === "state" ? this.#stateMembers.get(Number(id)) ?? []
+        : mode === "market" ? this.#marketMembers.get(id) ?? []
+        : mode === "country" ? Object.keys(this.#projection?.provinces ?? {}).map(Number)
+          .filter(province => this.#region(province, ownership) === id) : [Number(id)];
+      const fill = new Path2D();
+      const edge = new Path2D();
+      const arcs = new Set<number>();
+      for (const province of ids) {
+        const shape = this.#shapes.get(province);
+        if (!shape || (mode !== "province" && shape.province.kind !== "land")) continue;
+        fill.addPath(shape.outline);
+        for (const ring of shape.province.rings) for (const ref of ring) {
+          const arc = Math.abs(ref);
+          if (!arcs.delete(arc)) arcs.add(arc);
+        }
+      }
+      for (const ref of arcs) {
+        const arc = this.#map.arcs[ref - 1]!;
+        edge.moveTo(arc[0]!, arc[1]!);
+        for (let i = 2; i < arc.length; i += 2) edge.lineTo(arc[i]!, arc[i + 1]!);
+      }
+      geometry = { fill, edge };
+      if (this.#highlightPaths.size >= 32) this.#highlightPaths.clear();
+      this.#highlightPaths.set(key, geometry);
     }
+    context.fillStyle = "#fff4c82b";
+    context.fill(geometry.fill, "evenodd");
+    context.stroke(geometry.edge);
   }
 }

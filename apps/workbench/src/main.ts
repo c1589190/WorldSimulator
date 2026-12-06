@@ -1,5 +1,5 @@
 import type { MapSubstrate, ProvinceKind } from "@worldsim/core";
-import type { AtlasTimeline, AtlasView, CampaignRuntime, MapMarket, RoundStatus } from "@worldsim/runtime";
+import type { AtlasTimeline, AtlasView, CampaignRuntime, RoundStatus } from "@worldsim/runtime";
 import {
   action, amount, countriesFor, countryName, forceNames, geographicName, routeStatus, showFields, text,
   timelineControls, type CountryEntity, type Entity, type Field, type OpenAction, type RouteFilter,
@@ -7,12 +7,14 @@ import {
 import { isCountryTab, mountCountryWorkbench, type CountryTab } from "./country-workbench.js";
 import { priceIn, referenceSelection } from "./currency-display.js";
 import { mountCountryPopulation } from "./country-population.js";
-import { mountCountryLedger } from "./country-ledger.js";
+import { isEconomySection, mountCountryLedger, type EconomySection } from "./country-ledger.js";
+import { isMarketTab, mountMarketInspector, type MarketTab } from "./market-inspector.js";
 import { mountDecisionPanel } from "./decision-panel.js";
 import { mountDashboard } from "./dashboard.js";
 import { mountGovernmentEditor } from "./government-editor.js";
 import { mountPolitics } from "./politics-workbench.js";
 import { MapView, type Mode, type Selection, type Surface } from "./map-view.js";
+import { mapModes } from "./map-modes.js";
 import { RuntimeClient } from "./runtime-client.js";
 import { mapWindows } from "./windows.js";
 import "./style.css";
@@ -25,10 +27,15 @@ const terrainNames: Readonly<Record<string, string>> = {
   urban: "城市", jungle: "丛林", lakes: "湖泊", ocean: "海洋",
 };
 const modeNames: Record<Mode, string> = { province: "省份", state: "州", railway: "铁路", supply: "补给节点",
-  market: "市场区", link: "通道", force: "部队" };
+  market: "市场区", link: "通道", force: "部队", country: "国家" };
 const audiences = { host: "主持", spectator: "观战", seat: "席位" };
 const batchStatus = { stranded: "滞留", unavailable: "到货受阻", in_transit: "在途", arrived: "到货" };
 type Inspection = Entity | { kind: "place"; selection: Selection };
+type CountryContext = { id: string; tab: CountryTab; force?: string; province?: number };
+type MarketContext = { id: string; tab: MarketTab; entity: string | null; province?: number };
+type NavigationEntry =
+  | { view: "country"; context: CountryContext; section: EconomySection; entity: string | null }
+  | { view: "market"; context: MarketContext };
 
 function index<T extends { readonly id: number | string }>(values: readonly T[]) {
   return new Map(values.map(item => [String(item.id), item]));
@@ -44,6 +51,7 @@ interface SceneSession {
   politics?: ReturnType<typeof mountPolitics>;
   seatPolitics?: ReturnType<typeof mountPolitics>;
   ledger?: ReturnType<typeof mountCountryLedger>;
+  market?: ReturnType<typeof mountMarketInspector>;
   population?: ReturnType<typeof mountCountryPopulation>;
   decisions?: ReturnType<typeof mountDecisionPanel>;
   countryKey?: string;
@@ -69,11 +77,13 @@ function attach(map: MapSubstrate) {
   const countryButton = byId<HTMLButtonElement>("open-country");
   const decisionButton = byId<HTMLButtonElement>("open-decisions");
   const countryWindow = byId("country-window");
+  const marketWindow = byId("market-window");
+  const hover = byId("map-hover");
   const adjudication = byId<HTMLButtonElement>("open-adjudication");
   const surface = byId<HTMLSelectElement>("surface");
   const good = byId<HTMLSelectElement>("price-good");
   const priceCurrency = byId<HTMLSelectElement>("price-currency");
-  const priceField = byId("price-field");
+  const priceControls = byId("price-controls");
   const priceLegend = byId("price-legend");
   const terrainBorders = byId<HTMLInputElement>("terrain-borders");
   const routeMarker = byId<HTMLInputElement>("routes-layer");
@@ -89,7 +99,13 @@ function attach(map: MapSubstrate) {
   let scene: AtlasView | null = null;
   let countries = new Map<string, CountryEntity>();
   let selected: Inspection | null = null;
-  let countrySelection: { id: string; tab: CountryTab; force?: string } | undefined;
+  let countrySelection: CountryContext | undefined;
+  let countrySection: EconomySection = "overview";
+  let countryEntity: string | null = null;
+  let marketSelection: MarketContext | undefined;
+  let detailReturnMarket = false;
+  const navigation: NavigationEntry[] = [];
+  let manualPriceCurrency: string | undefined;
   let focusMapDetail = false;
   let live: SceneSession | null = null;
   let framed = false;
@@ -104,8 +120,6 @@ function attach(map: MapSubstrate) {
   const quantities = (items: Readonly<Record<string, number>> | null, empty: string) =>
     items === null ? "旧档案缺少分段记录" :
       Object.entries(items).map(([id, qty]) => goodQuantity(id, qty)).join("、") || empty;
-  const prices = (market: MapMarket): Field[] => Object.entries(market.prices ?? {}).map(([id, price]) =>
-    [goodName(id), `${amount.format(price)} ${priceUnit(market.currency, id)}`]);
   const open = (entity: Entity) => {
     if (entity.kind === "country") { openCountry(entity.id); return; }
     if (entity.kind === "force") {
@@ -128,8 +142,12 @@ function attach(map: MapSubstrate) {
     frame(country) { showMap(); view.selectCountry(country.id); view.frameProvinces([...country.territory, ...country.controls]); },
     locateForce(force) { showMap(); locate("force", force.id, true); },
     openSeat: openDecisions,
-    openMarket(id) { showMap(); locate("market", id); },
   });
+
+  function toggleParam(url: URL, name: string, value?: string | null) {
+    if (value) url.searchParams.set(name, value);
+    else url.searchParams.delete(name);
+  }
 
   function rememberCountry() {
     const url = new URL(window.location.href);
@@ -140,53 +158,198 @@ function attach(map: MapSubstrate) {
     if (countrySelection && !countryWindow.hidden) {
       url.searchParams.set("country", countrySelection.id);
       url.searchParams.set("tab", countrySelection.tab);
-      if (countrySelection.force) url.searchParams.set("force", countrySelection.force);
-      else url.searchParams.delete("force");
-    } else for (const key of ["country", "tab", "force"]) url.searchParams.delete(key);
+      toggleParam(url, "force", countrySelection.force);
+      toggleParam(url, "section", countrySelection.tab === "economy" ? countrySection : null);
+    } else for (const key of ["country", "tab", "force", "section"]) url.searchParams.delete(key);
+    const market = !marketWindow.hidden || detailReturnMarket ? marketSelection : undefined;
+    toggleParam(url, "market", market?.id);
+    toggleParam(url, "market_tab", market?.tab);
+    const returning = navigation.at(-1);
+    toggleParam(url, "return_market", !market && returning?.view === "market" ? returning.context.id : null);
+    toggleParam(url, "return_market_tab", !market && returning?.view === "market" ? returning.context.tab : null);
+    const place = !byId("details-window").hidden && selected?.kind === "place"
+      ? selected.selection.mode + ":" + selected.selection.id : null;
+    toggleParam(url, "entity", place ?? (market ? market.entity : !countryWindow.hidden ? countryEntity : null));
+    toggleParam(url, "country_entity", market && !countryWindow.hidden ? countryEntity : null);
     if (url.href !== window.location.href) window.history.replaceState(null, "", url);
   }
 
   function showMap() {
+    navigation.length = 0;
+    marketSelection = undefined;
+    detailReturnMarket = false;
     windows.hide("country-window");
     windows.hide("decisions-window");
     windows.hide("adjudication-window");
     windows.hide("details-window");
+    windows.hide("market-window");
     mapButton.setAttribute("aria-pressed", "true");
     rememberCountry();
   }
 
-  function openCountry(country?: string, tab: CountryTab = "overview", force?: string) {
+  function openCountry(country?: string, tab: CountryTab = "overview", force?: string, province?: number) {
     if (!live || !scene) return;
     const id = country || countrySelection?.id || countries.keys().next().value;
     if (!id) return;
     const same = countrySelection?.id === id;
     const selectedForce = force || (same && tab === "military" ? countrySelection?.force : undefined);
-    countrySelection = { id, tab, ...(selectedForce ? { force: selectedForce } : {}) };
+    const pointed = province ?? (same ? countrySelection?.province : undefined);
+    if (!same) {
+      countrySection = "overview";
+      countryEntity = null;
+    }
+    countrySelection = { id, tab, ...(selectedForce ? { force: selectedForce } : {}), ...(pointed === undefined ? {} : { province: pointed }) };
     selected = { kind: "country", id };
     if (!selectedForce) view.clearSelection();
     view.selectCountry(id);
     updateBorderLegend();
     windows.hide("details-window");
+    windows.hide("market-window");
     windows.hide("decisions-window");
     windows.show("country-window");
+    byId("inspect-country-province").hidden = pointed === undefined;
+    byId("return-to-market").hidden = navigation.at(-1)?.view !== "market";
     mapButton.setAttribute("aria-pressed", "false");
     rememberCountry();
     renderCountry(live, scene);
   }
 
+  function restoreNavigation() {
+    const entry = navigation.pop();
+    detailReturnMarket = false;
+    if (!entry) { showMap(); return; }
+    if (entry.view === "market") {
+      windows.hide("country-window");
+      marketSelection = entry.context;
+      openMarket(entry.context.id, entry.context.province, entry.context.tab, false);
+    } else {
+      countrySelection = entry.context;
+      countrySection = entry.section;
+      countryEntity = entry.entity;
+      openCountry(entry.context.id, entry.context.tab, entry.context.force);
+    }
+  }
+
+  function openMarket(id: string, province?: number, tab: MarketTab = "prices", record = true) {
+    if (!live || !scene || !scene.map.markets[id]) return;
+    if (record && countrySelection && !countryWindow.hidden && marketWindow.hidden) {
+      navigation.push({ view: "country", context: countrySelection, section: countrySection, entity: countryEntity });
+    }
+    const existing = marketSelection?.id === id ? marketSelection : undefined;
+    marketSelection = { id, tab, entity: existing?.entity ?? null, ...(province === undefined ? {} : { province }) };
+    detailReturnMarket = false;
+    windows.hide("details-window");
+    windows.hide("decisions-window");
+    windows.show("market-window");
+    view.selectMarket(id);
+    updateBorderLegend();
+    renderMarket(live, scene);
+    rememberCountry();
+  }
+
+  function renderMarket(session: SceneSession, picture: AtlasView) {
+    if (!marketSelection || marketWindow.hidden) return;
+    session.market ??= mountMarketInspector(byId("market-inspector"), byId("market-title"), session.client, {
+      node: chooseTimelineNode,
+      tab(tab) {
+        if (!marketSelection || !scene) return;
+        marketSelection = { ...marketSelection, tab, entity: null };
+        renderMarket(session, scene);
+        rememberCountry();
+      },
+      entity(entity) {
+        if (!marketSelection || !scene) return;
+        marketSelection = { ...marketSelection, entity };
+        renderMarket(session, scene);
+        rememberCountry();
+      },
+      country(id) {
+        if (!marketSelection) return;
+        const previous = navigation.at(-1);
+        if (previous?.view === "country" && previous.context.id === id && previous.context.tab === "economy") { restoreNavigation(); return; }
+        navigation.push({ view: "market", context: marketSelection });
+        openCountry(id, "economy");
+      },
+      frame(id) {
+        view.frameProvinces(Object.entries(scene?.map.provinces ?? {})
+          .flatMap(([province, control]) => control.market_zone_id === id ? [Number(province)] : []));
+        view.selectMarket(id);
+      },
+      province(id) { inspectLocation({ mode: "province", id: String(id) }, true); },
+      link(link) {
+        view.setMode("link");
+        view.locate(link.id, false);
+        view.setMode("province");
+        view.selectEntity("link", link.id);
+        inspectLocation({ mode: "link", id: link.id }, true);
+      },
+      marketName,
+    });
+    const returning = navigation.at(-1);
+    session.market.open({ ...marketSelection, ...(returning?.view === "country" ? { origin: {
+      label: (countries.get(returning.context.id)?.name ?? countryName(returning.context.id)) + (returning.context.tab === "economy" ? " / 经济" : ""),
+      run: restoreNavigation,
+    } } : {}) }, picture.node.node_hash, marketName(marketSelection.id));
+  }
+
+  function inspectLocation(selection: Selection, fromMarket = false) {
+    if (fromMarket) {
+      detailReturnMarket = true;
+      windows.hide("market-window");
+    }
+    view.selectCountry(null);
+    selected = { kind: "place", selection };
+    updateBorderLegend();
+    drawDetail();
+    windows.show("details-window");
+    rememberCountry();
+  }
+
+  windows.onClose("market-window", restoreNavigation);
+  windows.onClose("country-window", () => {
+    if (navigation.length) restoreNavigation();
+    else showMap();
+  });
+  windows.onClose("decisions-window", showMap);
+  windows.onClose("details-window", () => {
+    windows.hide("details-window");
+    if (detailReturnMarket && marketSelection) openMarket(marketSelection.id, marketSelection.province, marketSelection.tab, false);
+    else rememberCountry();
+  });
+  byId("return-to-market").addEventListener("click", restoreNavigation);
+  byId("inspect-country-province").addEventListener("click", () => {
+    if (countrySelection?.province !== undefined) inspectLocation({ mode: "province", id: String(countrySelection.province) });
+  });
+
   function renderCountry(session: SceneSession, picture: AtlasView) {
     if (!countrySelection || countryWindow.hidden) return;
     const { id, tab, force } = countrySelection;
     workspace.update(countries, { ...countrySelection, date: picture.node.sim_date, node: picture.node.node_hash, historical: Boolean(session.selected) });
-    const key = [id, tab, picture.node.node_hash, force, Boolean(session.selected)].join("/");
+    const key = [id, tab, picture.node.node_hash, force, Boolean(session.selected), countrySection, countryEntity].join("/");
     if (session.countryKey === key) return;
     session.countryKey = key;
     if (tab === "economy") {
-      session.ledger ??= mountCountryLedger(byId("ledger-panel"), session.client);
-      session.ledger.open(id, picture.node.node_hash);
+      session.ledger ??= mountCountryLedger(byId("ledger-panel"), session.client, {
+        node: chooseTimelineNode,
+        market: market => openMarket(market),
+        section(section) {
+          countrySection = section;
+          countryEntity = null;
+          countryWindow.querySelector(".country-scroll")?.scrollTo(0, 0);
+          if (scene) renderCountry(session, scene);
+          rememberCountry();
+        },
+        entity(entity) {
+          countryEntity = entity;
+          if (entity) countryWindow.querySelector(".country-scroll")?.scrollTo(0, 0);
+          if (scene) renderCountry(session, scene);
+          rememberCountry();
+        },
+      });
+      session.ledger.open(id, picture.node.node_hash, countrySection, countryEntity);
     } else if (tab === "population") {
-      session.population ??= mountCountryPopulation(byId("country-population"), session.client, chooseTimelineNode);
-      void session.population.open(id, picture.node.node_hash, session.timeline?.nodes ?? [],
+      session.population ??= mountCountryPopulation(byId("country-population"), session.client);
+      void session.population.open(id, picture.node.node_hash,
         () => live === session && session.countryKey === key);
     } else if (tab === "government") {
       session.government ??= mountGovernmentEditor(byId("government-editor"), session.client, picture.map.audience,
@@ -238,6 +401,7 @@ function attach(map: MapSubstrate) {
     if (!session || !role) return;
     windows.hide("country-window");
     windows.hide("details-window");
+    windows.hide("market-window");
     windows.show("decisions-window");
     mapButton.setAttribute("aria-pressed", "false");
     rememberCountry();
@@ -357,9 +521,6 @@ function attach(map: MapSubstrate) {
       } else if (kind === "supply") {
         const hub = hubs.get(id);
         if (hub) { showFields(details, "补给节点", [["编号", id], ["省份", placeName(hub.province_id)]]); return; }
-      } else {
-        const market = scene?.map.markets[id];
-        if (market) { showFields(details, market.name, [["市场区编号", id], ["计价单位", market.currency], ...prices(market)]); return; }
       }
     }
     details.replaceChildren(text("p", "这个节点没有该实体的可见记录。", "empty"));
@@ -367,15 +528,52 @@ function attach(map: MapSubstrate) {
 
   const view = new MapView(canvas, map, selection => {
     if (!selection) return;
+    if (selection.mode === "country") { openCountry(selection.id, "overview", undefined, selection.province); return; }
+    if (selection.mode === "market") { openMarket(selection.id, selection.province); return; }
     if (selection.mode === "force" && !focusMapDetail) {
       const force = scene?.map.forces.find(item => item.id === selection.id);
       if (force) { openCountry(force.country_id, "military", force.id); return; }
     }
-    view.selectCountry(null);
-    selected = { kind: "place", selection };
-    updateBorderLegend();
-    drawDetail();
-    windows.show("details-window");
+    inspectLocation(selection, !marketWindow.hidden);
+  }, (selection, event) => {
+    if (!selection || !event) { hover.hidden = true; return; }
+    const { id, mode } = selection;
+    const displayMode = mapModes[surface.value as Surface].preview;
+    let summary = "";
+    if (mode === "market") {
+      const market = scene?.map.markets[id];
+      if (market) {
+        const money = scene?.map.monetary;
+        const native = market.prices?.[good.value];
+        const converted = priceIn(market, good.value, referenceSelection, money);
+        summary = [market.name, market.country_id ? (countries.get(market.country_id)?.name ?? countryName(market.country_id)) : "",
+          displayMode === "price" && native !== undefined
+            ? `${goodName(good.value)} ${amount.format(native)} ${market.currency}${converted === undefined ? "" : " / " +
+              amount.format(converted) + " " + money?.reference}` : market.currency].filter(Boolean).join(" · ");
+      }
+    } else if (mode === "country") {
+      const country = countries.get(id);
+      const pointed = selection.province && scene?.map.provinces[String(selection.province)];
+      const isControl = displayMode === "control";
+      summary = [country?.name ?? countryName(id), isControl ? (pointed && pointed.owner_id !== id ? "占领区" : "战时实控") : "法定归属",
+        country ? `${isControl ? country.controls.length : country.territory.length} 省 · ${country.markets.length} 市场区` : ""].join(" · ");
+    } else if (mode === "province") {
+      const province = provinces.get(id);
+      const owner = scene?.map.provinces[id]?.owner_id;
+      if (province) summary = [placeName(province.id), terrainNames[province.terrain] ?? kinds[province.kind],
+        owner ? (countries.get(owner)?.name ?? countryName(owner)) : ""].filter(Boolean).join(" · ");
+    } else if (mode === "force") {
+      summary = scene?.map.forces.find(force => force.id === id)?.name ?? "";
+    } else if (mode === "link") {
+      const link = scene?.map.links.find(item => item.id === id);
+      if (link) summary = `${marketName(link.from_zone_id)} → ${marketName(link.to_zone_id)} · ${routeStatus(link)}`;
+    }
+    if (!summary) { hover.hidden = true; return; }
+    hover.textContent = summary;
+    hover.hidden = false;
+    const bounds = canvas.getBoundingClientRect();
+    hover.style.left = Math.max(6, Math.min(event.clientX - bounds.left + 13, bounds.width - hover.offsetWidth - 6)) + "px";
+    hover.style.top = Math.max(6, event.clientY - bounds.top - hover.offsetHeight - 12) + "px";
   });
 
   function clearSearch() {
@@ -390,6 +588,7 @@ function attach(map: MapSubstrate) {
     view.setMode("province");
     focusMapDetail = false;
     if (found) clearSearch();
+    else if (kind === "market" && scene?.map.markets[id]) { openMarket(id); clearSearch(); return true; }
     return found;
   }
 
@@ -455,19 +654,19 @@ function attach(map: MapSubstrate) {
 
   function changeSurface() {
     updateBorderLegend();
-    priceField.hidden = surface.value !== "price";
-    priceLegend.hidden = priceField.hidden;
+    priceControls.hidden = surface.value !== "price";
     const markets = Object.values(scene?.map.markets ?? {}).filter(market => market.prices?.[good.value] !== undefined);
     const currencies = [...new Set(markets.map(market => market.currency))].sort();
-    const previousCurrency = priceCurrency.value;
     const money = scene?.map.monetary;
     const options = currencies.map(currency => new Option(currency || "币种未登记", currency));
-    if (money) options.push(new Option("统一折算为 " + money.reference, referenceSelection));
+    if (money) options.unshift(new Option("统一折算基准币（" + money.reference + "）", referenceSelection));
     priceCurrency.replaceChildren(...options);
-    if (options.some(option => option.value === previousCurrency)) priceCurrency.value = previousCurrency;
-    byId("price-currency-field").hidden = priceField.hidden || options.length < 2;
+    if (manualPriceCurrency !== undefined && options.some(option => option.value === manualPriceCurrency)) {
+      priceCurrency.value = manualPriceCurrency;
+    }
+    byId("price-currency-field").hidden = options.length < 2;
     view.setSurface(surface.value as Surface, good.value, priceCurrency.value);
-    if (!priceLegend.hidden) {
+    if (!priceControls.hidden) {
       const values = markets.flatMap(market => {
         const value = priceIn(market, good.value, priceCurrency.value, money);
         return value === undefined ? [] : [value];
@@ -477,7 +676,7 @@ function attach(map: MapSubstrate) {
   }
   surface.addEventListener("change", changeSurface);
   good.addEventListener("change", changeSurface);
-  priceCurrency.addEventListener("change", changeSurface);
+  priceCurrency.addEventListener("change", () => { manualPriceCurrency = priceCurrency.value; changeSurface(); });
   terrainBorders.addEventListener("change", () => {
     view.showTerrainBorders(terrainBorders.checked);
     changeSurface();
@@ -552,8 +751,16 @@ function attach(map: MapSubstrate) {
   const timeline = timelineControls(chooseTimelineNode, branch => {
     if (live && live.client.branch !== branch) {
       const restore = !countryWindow.hidden ? countrySelection : undefined;
+      const market = marketWindow.hidden ? undefined : marketSelection;
+      const entries = [...navigation];
       void connect(live.client.inBranch(branch)).then(() => {
-        if (restore && live?.client.branch === branch) openCountry(restore.id, restore.tab, restore.force);
+        if (live?.client.branch !== branch) return;
+        navigation.push(...entries);
+        if (restore) openCountry(restore.id, restore.tab, restore.force);
+        if (market) {
+          marketSelection = market;
+          openMarket(market.id, market.province, market.tab, false);
+        }
       });
     }
   });
@@ -569,7 +776,11 @@ function attach(map: MapSubstrate) {
     session?.seatPolitics?.close();
     session?.decisions?.close();
     session?.ledger?.close();
-    for (const id of ["country-window", "details-window", "adjudication-window", "decisions-window"]) windows.hide(id);
+    session?.market?.close();
+    navigation.length = 0;
+    marketSelection = undefined;
+    detailReturnMarket = false;
+    for (const id of ["country-window", "details-window", "market-window", "adjudication-window", "decisions-window"]) windows.hide(id);
     selected = null;
     view.clearSelection();
     view.selectCountry(null);
@@ -597,6 +808,7 @@ function attach(map: MapSubstrate) {
     if (session.status) session.panels.update(session.status);
     timeline(session.timeline, picture.node.node_hash);
     renderCountry(session, picture);
+    renderMarket(session, picture);
     if (!byId("decisions-window").hidden) session.decisions?.open(picture, undefined, Boolean(session.selected));
     adjudication.disabled = picture.map.audience === "host" && Boolean(session.selected);
     if (adjudication.disabled) windows.hide("adjudication-window");
@@ -695,9 +907,31 @@ function attach(map: MapSubstrate) {
       if (!live?.client.isObserver) return;
       const legacyJurisdiction = link.get("jurisdiction");
       const country = link.get("country") || legacyGovernment || legacyJurisdiction?.split("/")[0];
-      if (isCountryTab(tab)) openCountry(country, tab, link.get("force") ?? undefined);
+      const section = link.get("section");
+      const market = link.get("market");
+      const marketTab = link.get("market_tab");
+      const returnMarket = link.get("return_market");
+      const returnTab = link.get("return_market_tab");
+      const entity = link.get("entity");
+      const details = entity?.match(/^(province|state|railway|supply|force|link):(.+)$/u);
+      if (returnMarket) navigation.push({ view: "market", context: { id: returnMarket, tab: isMarketTab(returnTab) ? returnTab : "prices", entity: null } });
+      if (isCountryTab(tab)) {
+        if (country) countrySelection = { id: country, tab };
+        countrySection = isEconomySection(section) ? section : "overview";
+        countryEntity = market ? link.get("country_entity") : details ? null : entity;
+        openCountry(country, tab, link.get("force") ?? undefined);
+      }
       else if (politics === "legislature" || politics === "elections") openCountry(country, politics);
       else if (legacyGovernment !== null) openCountry(country, "government");
+      if (market) {
+        marketSelection = { id: market, tab: isMarketTab(marketTab) ? marketTab : "prices", entity: details ? null : entity };
+        openMarket(market, undefined, marketSelection.tab);
+      }
+      if (details) {
+        const selection = { mode: details[1] as Mode, id: details[2]! };
+        if (selection.mode === "force" || selection.mode === "link") view.selectEntity(selection.mode, selection.id);
+        inspectLocation(selection, Boolean(market));
+      }
     },
   };
 }

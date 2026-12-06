@@ -516,6 +516,134 @@ export interface WorkbenchLedger {
   readonly seat_ids: readonly Id[];
 }
 
+export interface EconomyMarket extends MapMarket {
+  readonly country_id: Id;
+  readonly province_count: number;
+  readonly reference_prices: Readonly<Record<Id, number>>;
+}
+
+export interface EconomyIndicators {
+  readonly cash: number | null;
+  readonly treasury_cash: number | null;
+  readonly output_at_base_prices: number | null;
+  readonly tax: number | null;
+  readonly spending: number | null;
+  readonly fiscal_balance: number | null;
+  readonly public_debt: number | null;
+  readonly loan_rate: number | null;
+  readonly deposit_rate: number | null;
+  readonly price_index: number | null;
+}
+
+export interface EconomyTimePoint {
+  readonly node: TimelineSummary;
+  readonly currency: Id | null;
+  readonly indicators: EconomyIndicators;
+  readonly output: Readonly<Record<Id, number>>;
+  readonly markets: readonly EconomyMarket[];
+  readonly bank_rates: Readonly<Record<Id, { readonly loan: number; readonly deposit: number }>>;
+}
+
+export interface EconomyGood {
+  readonly id: Id;
+  readonly name: string;
+  readonly unit?: string;
+}
+
+export interface EconomyUnit {
+  readonly unit: Pick<CanonicalWorldSnapshot["units"][Id], "id" | "name" | "market_zone_id" | "line_state" |
+    "last_scale" | "last_outputs" | "last_bottleneck" | "last_shortfall_scale" | "last_wc_borrowed" | "wage_regime">;
+  readonly operator: Readonly<{ id: Id; name: string; industry_id?: Id }>;
+  readonly recipe: CanonicalWorldSnapshot["recipes"][Id] | null;
+  readonly installed_scale: number;
+  readonly utilization: number | null;
+  readonly currency: Id | null;
+  readonly labor: readonly (CanonicalWorldSnapshot["units"][Id]["labor_bindings"][number] & { readonly name: string })[];
+  readonly accounts: CanonicalWorldSnapshot["sna_unit_logs"][number] | null;
+  readonly inventory: Readonly<Record<Id, number>>;
+  readonly inventory_scope: "location" | "operator";
+  readonly funds: readonly (Pick<CanonicalWorldSnapshot["funds"][Id], "id" | "fund_type" | "capacity" | "spec_rating" |
+    "depreciation_rate" | "depletable_reserve" | "valuation_per_unit" | "upkeep"> & {
+    readonly maintenance_paid: number | null;
+    readonly maintenance_materials: Readonly<Record<Id, number>>;
+  })[];
+  readonly orders: readonly CanonicalWorldSnapshot["expansion_orders"][Id][];
+}
+
+export interface EconomyBank {
+  readonly id: Id;
+  readonly name: string;
+  readonly market_zone_id: Id;
+  readonly currency: Id | null;
+  readonly cash: number;
+  readonly deposits: number;
+  readonly loans: number;
+  readonly overdue: number;
+  readonly nonperforming: number;
+  readonly equity: number;
+  readonly reserve_ratio: number;
+  readonly cash_to_deposits: number | null;
+  readonly capital_ratio: number | null;
+  readonly min_capital_ratio: number;
+  readonly deposit_rate: number;
+  readonly loan_rate: number;
+  readonly suspended: boolean;
+  readonly depositors: readonly { readonly id: Id; readonly name: string; readonly amount: number }[];
+  readonly borrowers: readonly { readonly id: Id; readonly name: string; readonly loan: Readonly<
+    Omit<Extract<CanonicalWorldSnapshot["actors"][Id], { actor_type: "credit_pool" }>["loans_out"][Id],
+    "collateral_fund_id" | "guarantor_id">
+  > }[];
+}
+
+export interface EconomyAccount {
+  readonly id: Id;
+  readonly name: string;
+  readonly kind: CanonicalWorldSnapshot["actors"][Id]["actor_type"];
+  readonly market_zone_id: Id;
+  readonly currency: Id | null;
+  readonly cash: number;
+  readonly deposits: number;
+  readonly loans: number;
+  readonly statement: CanonicalWorldSnapshot["sna_actor_logs"][number] | null;
+}
+
+export interface CountryEconomyView {
+  readonly audience: WorkbenchMap["audience"];
+  readonly country_id: Id;
+  readonly current: EconomyTimePoint;
+  readonly series: readonly EconomyTimePoint[];
+  readonly monetary?: WorkbenchCurrency;
+  readonly goods: readonly EconomyGood[];
+  readonly state_economy?: NonNullable<CanonicalWorldSnapshot["state_economy"]>[Id];
+  readonly fiscal_reports: NonNullable<CanonicalWorldSnapshot["fiscal_reports"]>;
+  readonly banks: readonly EconomyBank[];
+  readonly units: readonly EconomyUnit[];
+  readonly accounts: readonly EconomyAccount[];
+  readonly external: Pick<WorkbenchLedger, "fx_book" | "external_cash_flows" | "settlements" | "trade_constraints">;
+}
+
+export interface MarketDetailView {
+  readonly market: EconomyMarket;
+  readonly node: TimelineSummary;
+  readonly reference_currency: Id | null;
+  readonly goods: readonly EconomyGood[];
+  readonly commodities: readonly {
+    readonly good_id: Id;
+    readonly price: number;
+    readonly reference_price: number | null;
+    readonly change: number | null;
+    readonly funded_shortfall: number | null;
+    readonly price_cap: number | null;
+    readonly ration: Readonly<Record<Id, number>>;
+    readonly history: readonly { readonly node: TimelineSummary; readonly price: number | null; readonly reference_price: number | null }[];
+  }[];
+  readonly units: readonly EconomyUnit[];
+  readonly population: readonly PopulationRow[];
+  readonly banks: readonly EconomyBank[];
+  readonly regulation?: NonNullable<CanonicalWorldSnapshot["state_economy"]>[Id]["regulation"];
+  readonly links: readonly MapLink[];
+}
+
 export interface SeatArchive {
   readonly branch: Id;
   readonly seat_id: Id;

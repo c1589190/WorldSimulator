@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { canonicalizeJson, type CanonicalWorldSnapshot, type Id } from "@worldsim/core";
+import { canonicalizeJson, mergeMapTopology, type CanonicalWorldSnapshot, type Id, type MapTopology, type TopologyDelta } from "@worldsim/core";
 import { useGovernmentSeats } from "./government-seats.js";
 import type { CampaignSettings, TimelineNode, TimelineSummary } from "./contracts.js";
 
@@ -151,6 +151,25 @@ export class CampaignStore {
         version INTEGER NOT NULL, digest TEXT NOT NULL UNIQUE,
         FOREIGN KEY(draft_id,version) REFERENCES government_drafts(draft_id,version)
       );
+      CREATE TABLE IF NOT EXISTS map_drafts (
+        draft_id TEXT NOT NULL, version INTEGER NOT NULL, branch TEXT NOT NULL REFERENCES branches(branch),
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), change_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('draft','superseded','cancelled','committed')), created_at TEXT NOT NULL,
+        PRIMARY KEY(draft_id,version)
+      );
+      CREATE TABLE IF NOT EXISTS map_changes (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), draft_id TEXT NOT NULL, version INTEGER NOT NULL,
+        digest TEXT NOT NULL UNIQUE, resolved_patch_json TEXT NOT NULL, topology_delta_json TEXT NOT NULL,
+        diff_summary_json TEXT NOT NULL, approval_context_json TEXT NOT NULL,
+        FOREIGN KEY(draft_id,version) REFERENCES map_drafts(draft_id,version), UNIQUE(draft_id,version)
+      );
+      CREATE TRIGGER IF NOT EXISTS map_change_no_update BEFORE UPDATE ON map_changes
+        BEGIN SELECT RAISE(ABORT, 'map change is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS map_change_no_delete BEFORE DELETE ON map_changes
+        BEGIN SELECT RAISE(ABORT, 'map change is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS map_draft_content_immutable
+        BEFORE UPDATE OF draft_id,version,branch,base_hash,change_json,created_at ON map_drafts
+        BEGIN SELECT RAISE(ABORT, 'map draft content is immutable'); END;
       CREATE TABLE IF NOT EXISTS workflow_migrations (version INTEGER PRIMARY KEY);
       INSERT OR IGNORE INTO workflow_migrations VALUES (1);
       CREATE TRIGGER IF NOT EXISTS timeline_no_update BEFORE UPDATE ON timeline_nodes
@@ -238,12 +257,24 @@ export class CampaignStore {
     ) SELECT hash FROM ancestors WHERE hash=? LIMIT 1`, head, target));
   }
 
-  lineage(head: string): TimelineSummary[] {
-    return this.rows(`WITH RECURSIVE lineage(hash,depth) AS (
+  mapTopology(head: string, base: MapTopology | undefined): MapTopology | undefined {
+    const deltas = this.rows(`WITH RECURSIVE lineage(hash,depth) AS (
       SELECT ?,0 UNION ALL
       SELECT n.parent_hash,l.depth+1 FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash WHERE n.parent_hash IS NOT NULL
+    ) SELECT c.topology_delta_json FROM lineage l JOIN map_changes c ON c.node_hash=l.hash ORDER BY l.depth DESC`, head);
+    return deltas.reduce<MapTopology | undefined>((topology, row) => {
+      const delta = parse<TopologyDelta>(row.topology_delta_json);
+      return delta.provinces.length || delta.railways.length ? mergeMapTopology(topology, delta) : topology;
+    }, base);
+  }
+
+  lineage(head: string, limit = -1): TimelineSummary[] {
+    return this.rows(`WITH RECURSIVE lineage(hash,depth) AS (
+      SELECT ?,0 UNION ALL
+      SELECT n.parent_hash,l.depth+1 FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash
+      WHERE n.parent_hash IS NOT NULL AND (? < 0 OR l.depth + 1 < ?)
     ) SELECT n.node_hash,n.branch,n.sim_date,n.world_tick FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash
-      ORDER BY l.depth DESC`, head).map(row => ({
+      ORDER BY l.depth`, head, limit, limit).reverse().map(row => ({
       node_hash: String(row.node_hash), branch: String(row.branch), sim_date: String(row.sim_date), tick: Number(row.world_tick),
     }));
   }

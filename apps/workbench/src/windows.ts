@@ -1,16 +1,32 @@
 export function mapWindows(workspace: HTMLElement) {
-  let depth = 100;
+  let depth = 0;
   const windows = [...workspace.querySelectorAll<HTMLElement>(".map-window")];
-  function raise(window: HTMLElement) { window.style.zIndex = String(++depth); }
+  const focusOrder = new Map<HTMLElement, number>();
+  const closeActions = new Map<string, () => void>();
+  function raise(window: HTMLElement) {
+    focusOrder.set(window, ++depth);
+    const base = window.dataset.layer === "dialog" ? 130 : window.dataset.layer === "inspector" ? 115 : 100;
+    const peers = windows.filter(item => item.dataset.layer === window.dataset.layer)
+      .sort((a, b) => (focusOrder.get(a) ?? 0) - (focusOrder.get(b) ?? 0));
+    peers.forEach((item, index) => { item.style.zIndex = String(base + index); });
+  }
 
   function set(id: string, open: boolean) {
     const window = document.getElementById(id);
     if (!window) return;
     window.hidden = !open;
     if (open) raise(window);
+    workspace.classList.toggle("has-primary-window", windows.some(item => item.dataset.layer === "primary" && !item.hidden));
+    workspace.classList.toggle("has-market-window", !document.getElementById("market-window")?.hidden);
     for (const trigger of document.querySelectorAll<HTMLElement>(`[aria-controls="${id}"]`)) {
       trigger.setAttribute("aria-expanded", String(open));
     }
+  }
+
+  function close(id: string) {
+    const action = closeActions.get(id);
+    if (action) action();
+    else set(id, false);
   }
 
   function keepVisible(window: HTMLElement, left: number, top: number) {
@@ -24,7 +40,7 @@ export function mapWindows(workspace: HTMLElement) {
   for (const window of windows) {
     const bar = window.querySelector<HTMLElement>(".window-bar")!;
     window.addEventListener("pointerdown", () => raise(window));
-    bar.querySelector("[data-close-window]")?.addEventListener("click", () => set(window.id, false));
+    bar.querySelector("[data-close-window]")?.addEventListener("click", () => close(window.id));
     if (window.hasAttribute("data-fixed")) continue;
     let drag: { pointer: number; x: number; y: number; left: number; top: number } | undefined;
     bar.addEventListener("pointerdown", event => {
@@ -48,9 +64,12 @@ export function mapWindows(workspace: HTMLElement) {
   });
   workspace.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
-    const active = windows.filter(window => !window.hidden).sort((a, b) => Number(b.style.zIndex) - Number(a.style.zIndex))[0];
-    if (active) set(active.id, false);
+    const active = windows.filter(window => !window.hidden).sort((a, b) =>
+      Number(getComputedStyle(b).zIndex) - Number(getComputedStyle(a).zIndex) ||
+      (focusOrder.get(b) ?? 0) - (focusOrder.get(a) ?? 0))[0];
+    if (active) close(active.id);
   });
   return { show: (id: string) => set(id, true), hide: (id: string) => set(id, false),
+    onClose: (id: string, action: () => void) => closeActions.set(id, action),
     toggle: (id: string) => set(id, document.getElementById(id)?.hidden ?? true) };
 }

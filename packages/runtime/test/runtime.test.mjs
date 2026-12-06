@@ -725,3 +725,57 @@ test("发布、撤回与交接不自动披露，原收件箱保留并可核对�
   assert.equal(runtime.roundStatus(tokens.war, "main").round, null);
   assert.ok(runtime.deliveryDrafts(host, "main").filter(item => item.kind === "correction").length > 1);
 });
+
+test("经济时序只使用分支祖先节点和席位实收简报，截断与重复读取一致", async t => {
+  const { runtime, host, tokens } = harness(t);
+  const spectator = runtime.grantSpectator(host);
+  const first = runtime.worldView(host, "main");
+  assert.throws(() => runtime.countryEconomyView(tokens.war, "main", "A"), { code: "ERR_SCOPE" });
+  const initial = runtime.countryEconomyView(spectator, "main", "A");
+  assert.deepEqual(initial.series.map(point => point.node.node_hash), [first.node_hash]);
+  const input = simpleRound(runtime, host, "main", cutoff, tokens);
+  const preview = await runtime.previewTurn(host, bundle(input, "economy-history"));
+  assert.equal(preview.kind, "valid");
+  const second = runtime.commitTurn(host, "main", preview.bundle_digest);
+  assert.deepEqual(runtime.countryEconomyView(host, "main", "A").series.map(point => point.node.node_hash),
+    [first.node_hash, second.node_hash]);
+  assert.throws(() => runtime.countryEconomyView(tokens.war, "main", "A", second.node_hash), { code: "ERR_SCOPE" });
+  assert.throws(() => runtime.marketDetailView(tokens.war, "main", "C"), { code: "ERR_SCOPE" });
+  assert.deepEqual(runtime.countryEconomyView(tokens.war, "main", "A").accounts.map(row => row.id), ["marshal"]);
+  assert.equal(runtime.marketDetailView(tokens.war, "main", "A").commodities.length, 0);
+  const tail = runtime.countryEconomyView(spectator, "main", "A", undefined, 1);
+  assert.deepEqual(tail.series.map(point => point.node.node_hash), [second.node_hash]);
+  assert.deepEqual(runtime.countryEconomyView(spectator, "main", "A", first.node_hash), initial);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    assert.deepEqual(runtime.countryEconomyView(spectator, "main", "A", undefined, 1), tail);
+  }
+  tail.current.node.tick = -1;
+  assert.notEqual(runtime.countryEconomyView(spectator, "main", "A", undefined, 1).current.node.tick, -1);
+  assert.throws(() => runtime.countryEconomyView(spectator, "main", "A", undefined, 121), { code: "ERR_INVALID_INPUT" });
+});
+
+test("default 德国经济查询保留没有 industry_id 的生产单位，并按视角处理储备账户", async t => {
+  const { readBaseline } = await import("../../../scenarios/default/baseline.mjs");
+  const { settings, world, date } = await readBaseline();
+  const runtime = new CampaignRuntime(":memory:");
+  t.after(() => runtime.close());
+  const host = runtime.initialize(settings, world, date);
+  const spectator = runtime.grantSpectator(host);
+  const germany = runtime.countryEconomyView(host, "main", "DE");
+  const expected = Object.values(world.units).filter(unit => unit.country_id === "DE");
+  assert.ok(expected.length > 0);
+  assert.deepEqual(germany.units.map(row => row.unit.id).sort(), expected.map(row => row.id).sort());
+  assert.ok(germany.units.some(row => !row.operator.industry_id && row.funds.length && row.installed_scale > 0));
+  assert.ok(germany.state_economy?.central_bank);
+  assert.ok(germany.banks.length);
+  assert.ok(runtime.ledgerView(host, "main").industries.some(row => row.country_id === "DE"));
+  const reserve = Object.values(world.actors).find(actor => actor.country_id === "DE" && actor.org_kind === "fx_reserve");
+  assert.ok(reserve);
+  assert.ok(germany.accounts.some(row => row.id === reserve.id));
+  const publicView = runtime.countryEconomyView(spectator, "main", "DE");
+  assert.ok(!publicView.accounts.some(row => row.id === reserve.id));
+  assert.equal(publicView.external.fx_book, undefined);
+  const west = runtime.marketDetailView(spectator, "main", "DE-WEST");
+  assert.ok(west.units.length && west.commodities.length && west.population.length && west.links.length);
+  assert.ok(west.commodities.every(row => row.history.length === 1 && row.reference_price > 0));
+});
