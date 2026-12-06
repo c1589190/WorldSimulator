@@ -23,7 +23,11 @@ export function organization(world, country, zone, key, name, cash, kind = "ente
 }
 
 function households(world, country, zone, count, serviceCount) {
-  const shares = { farmers: zone.farm, owners: 0.055, workers: zone.output[0] > 0.3 ? 0.49 : 0.39 };
+  const shares = {
+    farmers: zone.farm,
+    owners: 0.055,
+    workers: Math.min(zone.output[0] > 0.3 ? 0.49 : 0.39, Math.max(0.15, 0.86 - zone.farm - 0.055)),
+  };
   let unassigned = count;
   const pops = {};
   for (const [key, profile] of Object.entries(strata).sort(([a], [b]) => Number(a === "service") - Number(b === "service"))) {
@@ -87,7 +91,7 @@ function plant(world, { country, zone, good, capacity, operator, owner, labor, w
   }
   if (operator.id !== owner.id) {
     const claim = id + "/rent";
-    const rentFactor = good === "manufactures" || good === "fuel" ? 0.08 : 0.14;
+    const rentFactor = owner.id === treasuryId ? 0.04 : (good === "manufactures" || good === "fuel" ? 0.14 : 0.22);
     world.claims[claim] = {
       ...newClaim(claim, operator.id, owner.id, "fixed"), unit_id: id,
       rate_or_amount: cashIn(country, capacity * (goods[good].base * rentFactor)),
@@ -135,7 +139,7 @@ export function openEconomy(world, country, zones, capital) {
       const historicalIndex = historicalGoods.indexOf(good);
       const capacity = historicalIndex >= 0
         ? (country.production[good]?.value ?? 0) / 4 * zone.output[historicalIndex]
-        : count * ({ services: (1 - zone.farm * 0.5) * 0.00048, fuel: 0.000035, manufactures: 0.00009 }[good]);
+        : count * ({ services: 0.00050, fuel: 0.000035, manufactures: 0.000055 }[good]);
       if (capacity <= 0) continue;
       const farm = good === "grain";
       const services = good === "services";
@@ -193,7 +197,7 @@ export function openEconomy(world, country, zones, capital) {
         wage_transfer_pop_id: capitalWorkersId,
         wage_share: 0.65,
         good_id: "steel",
-        qty: Math.max(5, Math.round((country.production.steel?.value ?? 0) / 80)),
+        qty: Math.max(2, Math.round((country.production.steel?.value ?? 0) / 80)),
         max_price: steelPrice * 1.4,
       },
     ];
@@ -247,5 +251,22 @@ export function openEconomy(world, country, zones, capital) {
     };
   }
 
-  return { treasury: treasury.id, issuer: issuer.id, reserve: reserve.id, service: service.id, bank: bank.id };
+  const mandates = [];
+  const addExecMandate = (suffix, action, principal, agent, target, params = {}) => {
+    const id = `econ/${country.id}/${suffix}`;
+    world.mandates[id] = {
+      id, principal_id: principal, agent_id: agent, target_ref: target, action,
+      active: true, starts_at_tick: 0, ends_before_tick: null, priority: 10, fee_rate: 0, params,
+    };
+    mandates.push(id);
+  };
+  addExecMandate("transfer_money", "transfer_money", treasury.id, treasury.id, treasury.id);
+  addExecMandate("policy_rate", "set_policy_rate", issuer.id, treasury.id, country.id);
+  addExecMandate("inject_bank_capital", "inject_bank_capital", treasury.id, treasury.id, bank.id);
+  addExecMandate("exchange_currency", "exchange_currency", treasury.id, treasury.id, treasury.id);
+  for (const zone of zones) {
+    addExecMandate(`market_decree/${zone.id}`, "set_market_decree", treasury.id, treasury.id, zone.id);
+  }
+
+  return { treasury: treasury.id, issuer: issuer.id, reserve: reserve.id, service: service.id, bank: bank.id, mandates };
 }

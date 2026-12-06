@@ -6,7 +6,7 @@ import { quoteLocalMarket, type LocalMarketPolicy, type LocalOffer } from "./loc
 import { effectiveMandates, effectivePriceCap } from "./authority.js";
 import { marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
 import type { EconomyPolicies } from "./policies.js";
-import { cheapestRoutes, SeasonLogistics, type FreightBid, type FreightOffer, type LogisticsResult } from "./logistics.js";
+import { activePassages, cheapestRoutes, routePayerKey, SeasonLogistics, type FreightBid, type FreightOffer, type LogisticsResult, type Route } from "./logistics.js";
 import { atPrice, canBuy, clearPool, offerLimit, type Fill, type MarketClearing, type SellOffer } from "./market.js";
 import { installedScale, type UnitProduction } from "./production.js";
 import { exchange, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
@@ -357,10 +357,23 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
     }
     mandatoryShares.set(grant.target_ref, Math.max(mandatoryShares.get(grant.target_ref) ?? 0, rule.competitive_share));
   }
-  const remaining = new Map(orderedValues(world.transport_links).map(link => [link.id, link.phys_capacity]));
+  const orderedLinks = orderedValues(world.transport_links);
+  const remaining = new Map(orderedLinks.map(link => [link.id, link.phys_capacity]));
+  const passages = activePassages(world, orderedLinks);
+  const feeAccounts = new Set<Id>();
+  let maxCap = 0;
+  for (const link of orderedLinks) {
+    feeAccounts.add(link.carrier_org_id);
+    if (link.customs_org_id) feeAccounts.add(link.customs_org_id);
+    if (link.phys_capacity > maxCap) maxCap = link.phys_capacity;
+  }
+  const routeContext = { links: orderedLinks, passages };
+  const routeCache = new Map<string, Map<Id, Route[]>>();
   for (const zone of orderedValues(world.market_zones)) {
     for (const good of new Set(raw.filter(offer => world.actors[offer.seller_id]!.market_zone_id === zone.id)
       .map(offer => offer.good_id))) {
+      const goodObj = world.commodities[good]!;
+      const canShip = goodObj.trade_access === "public" && maxCap / goodObj.unit_transport_load > QUANTITY_EPSILON;
       const supply = raw.filter(offer => offer.good_id === good);
       const orders = bids.filter(bid => bid.good_id === good && world.actors[bid.buyer_id]!.market_zone_id === zone.id);
       const controlled = new Map<string, FreightOffer>();
@@ -371,11 +384,21 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
         const ask = Math.max(priceFloor(world, owner.market_zone_id), source.minimum_price ?? reference * 0.7);
         if (owner.market_zone_id !== zone.id) {
           const buyer = orders[0];
-          if (!buyer || world.commodities[good]!.trade_access !== "public") continue;
+          if (!buyer || !canShip) continue;
           const payer = world.actors[buyer.buyer_id]!;
           const horizon = Math.max(...orders.map(order => order.restock_within_ticks ?? 0));
-          const route = cheapestRoutes(world, owner.market_zone_id, remaining, 0, world.monetary ? payer : undefined, horizon)
-            .find(path => path.zone === zone.id);
+          const cacheKey = JSON.stringify([owner.market_zone_id, routePayerKey(world.monetary ? payer : undefined, feeAccounts), horizon]);
+          let byZone = routeCache.get(cacheKey);
+          if (!byZone) {
+            byZone = new Map<Id, Route[]>();
+            for (const path of cheapestRoutes(world, owner.market_zone_id, remaining, 0, world.monetary ? payer : undefined, horizon, routeContext)) {
+              const bucket = byZone.get(path.zone);
+              if (bucket) bucket.push(path);
+              else byZone.set(path.zone, [path]);
+            }
+            routeCache.set(cacheKey, byZone);
+          }
+          const route = byZone.get(zone.id)?.[0];
           if (!route) continue;
           const cargo = Math.min(source.qty, ...route.links.map(id =>
             (remaining.get(id) ?? 0) / world.commodities[good]!.unit_transport_load));

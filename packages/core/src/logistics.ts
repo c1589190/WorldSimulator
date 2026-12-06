@@ -128,17 +128,64 @@ function key(zone: Id, delay: boolean): string {
   return JSON.stringify([zone, delay]);
 }
 
+const linksJsonCache = new WeakMap<readonly Id[], string>();
+
+function routeLinksKey(links: readonly Id[]): string {
+  let cached = linksJsonCache.get(links);
+  if (cached === undefined) {
+    cached = JSON.stringify(links);
+    linksJsonCache.set(links, cached);
+  }
+  return cached;
+}
+
 function compareRoute(a: Route, b: Route): number {
   return a.cost - b.cost || a.links.length - b.links.length ||
-    compareIds(JSON.stringify(a.links), JSON.stringify(b.links)) || compareIds(a.zone, b.zone);
+    compareIds(routeLinksKey(a.links), routeLinksKey(b.links)) || compareIds(a.zone, b.zone);
+}
+
+export function activePassages(
+  world: CanonicalWorldSnapshot,
+  links: readonly TransportLink[],
+): Map<Id, Mandate> {
+  const passages = new Map<Id, Mandate>();
+  for (const link of links) {
+    const pass = winningPassage(world, link);
+    if (pass) passages.set(link.id, pass);
+  }
+  return passages;
+}
+
+export function routePayerKey(payer: Actor | undefined, feeAccounts: ReadonlySet<Id>): string {
+  if (!payer) return "";
+  if (feeAccounts.has(payer.id)) return "a:" + payer.id;
+  if (payer.cash_by_currency) {
+    for (const val of Object.values(payer.cash_by_currency)) {
+      if (val > QUANTITY_EPSILON) return "a:" + payer.id;
+    }
+  }
+  if (payer.foreign_wallets) {
+    for (const key of Object.keys(payer.foreign_wallets)) {
+      if (payer.foreign_wallets[key]) return "a:" + payer.id;
+    }
+  }
+  return "c:" + (payer.currency ?? "");
+}
+
+export interface RouteContext {
+  readonly links?: readonly TransportLink[];
+  readonly passages?: ReadonlyMap<Id, Mandate>;
 }
 
 export function cheapestRoutes(
   world: WorldState, origin: Id, remaining: ReadonlyMap<Id, number>, minimumLoad = 0, payer?: Actor, maxTransitDelay = Infinity,
+  context?: RouteContext,
 ): Route[] {
   const outgoing = new Map<Id, TransportLink[]>();
-  for (const link of orderedValues(world.transport_links)) {
-    if (link.transit_delay > maxTransitDelay || (remaining.get(link.id) ?? 0) <= minimumLoad || !winningPassage(world, link)) continue;
+  const orderedLinks = context?.links ?? orderedValues(world.transport_links);
+  for (const link of orderedLinks) {
+    const allowed = context?.passages ? context.passages.has(link.id) : winningPassage(world, link) !== undefined;
+    if (link.transit_delay > maxTransitDelay || (remaining.get(link.id) ?? 0) <= minimumLoad || !allowed) continue;
     finiteQuantity(link.unit_freight_cost, "单位运费");
     finiteQuantity(link.unit_tariff, "单位关税");
     if (world.monetary && !Number.isFinite(linkFees(world, link, payer))) continue;
@@ -510,7 +557,7 @@ export class SeasonLogistics {
 
   #candidate(
     offer: AvailableOffer, bid: AvailableBid, route: Route, used: Map<string, number>,
-    quoteOnly = false,
+    quoteOnly = false, passages?: ReadonlyMap<Id, Mandate>,
   ): Candidate | undefined {
     const world = this.#world;
     if (this.#result.candidates_examined !== undefined) this.#result.candidates_examined++;
@@ -538,7 +585,7 @@ export class SeasonLogistics {
       return undefined;
     }
     const price = originPrice + route.cost;
-    const authorizedPriority = route.links.map(id => winningPassage(world, world.transport_links[id]!)!);
+    const authorizedPriority = route.links.map(id => passages?.get(id) ?? winningPassage(world, world.transport_links[id]!)!);
     const foodPriority = this.#policy === "mandated_food_priority" && good.tier === "L1" &&
       authorizedPriority.some(pass => (pass.params.food_priority ?? 0) > 0);
     const effectiveTarget = Math.min(
@@ -629,8 +676,21 @@ export class SeasonLogistics {
       group.push(buyer);
       ordersByGood.set(good, group);
     }
+    const orderedLinks = orderedValues(world.transport_links);
+    const passages = activePassages(world, orderedLinks);
+    const feeAccounts = new Set<Id>();
+    for (const link of orderedLinks) {
+      feeAccounts.add(link.carrier_org_id);
+      if (link.customs_org_id) feeAccounts.add(link.customs_org_id);
+    }
+    const routeContext: RouteContext = { links: orderedLinks, passages };
+
     for (;;) {
-      const routes = new Map<Id, Route[]>();
+      const routesByKey = new Map<string, Map<Id, Route[]>>();
+      let maxRemainingCap = 0;
+      for (const cap of this.#remaining.values()) {
+        if (cap > maxRemainingCap) maxRemainingCap = cap;
+      }
       let best: Candidate | undefined;
       const monthly = world.economy_month !== undefined;
       const tenders: Candidate[] = [];
@@ -643,22 +703,31 @@ export class SeasonLogistics {
         const sellerZone = world.market_zones[offer.seller.market_zone_id];
         if (offer.remaining <= QUANTITY_EPSILON || (world.monetary && !sellerZone?.decree && offer.seller.currency !== sellerZone?.currency)) continue;
         const origin = offer.seller.market_zone_id;
+        const goodObj = world.commodities[offer.request.good_id]!;
+        const canShip = goodObj.trade_access === "public" && maxRemainingCap / goodObj.unit_transport_load > QUANTITY_EPSILON;
         for (const buyer of ordersByGood.get(offer.request.good_id) ?? []) {
           if (buyer.remaining <= QUANTITY_EPSILON || (world.economy_month !== undefined && buyer.budget <= QUANTITY_EPSILON)) continue;
           if (buyer.buyer.market_zone_id === origin && buyer.request.restock_within_ticks !== undefined) {
             const route = { zone: origin, ended_with_delay: false, cost: 0, links: [] };
-            consider(this.#candidate(offer, buyer, route, used, monthly));
+            consider(this.#candidate(offer, buyer, route, used, monthly, passages));
             continue;
           }
-          if (world.commodities[offer.request.good_id]!.trade_access !== "public") continue;
+          if (!canShip) continue;
           const payer = world.monetary ? buyer.buyer : undefined;
           const deadline = buyer.request.restock_within_ticks;
-          const key = JSON.stringify([origin, payer?.id, deadline]);
-          const paths = routes.get(key) ?? cheapestRoutes(world, origin, this.#remaining, QUANTITY_EPSILON, payer, deadline);
-          routes.set(key, paths);
-          for (const route of paths) {
-            if (buyer.buyer.market_zone_id !== route.zone) continue;
-            consider(this.#candidate(offer, buyer, route, used, monthly));
+          const cacheKey = JSON.stringify([origin, routePayerKey(payer, feeAccounts), deadline]);
+          let byZone = routesByKey.get(cacheKey);
+          if (!byZone) {
+            byZone = new Map<Id, Route[]>();
+            for (const route of cheapestRoutes(world, origin, this.#remaining, QUANTITY_EPSILON, payer, deadline, routeContext)) {
+              const bucket = byZone.get(route.zone);
+              if (bucket) bucket.push(route);
+              else byZone.set(route.zone, [route]);
+            }
+            routesByKey.set(cacheKey, byZone);
+          }
+          for (const route of byZone.get(buyer.buyer.market_zone_id) ?? []) {
+            consider(this.#candidate(offer, buyer, route, used, monthly, passages));
           }
         }
       }
@@ -667,7 +736,7 @@ export class SeasonLogistics {
         for (const prior of tenders.sort(compareCandidates)) {
           const { offer, bid, route } = prior;
           if (offer.remaining <= QUANTITY_EPSILON || bid.remaining <= QUANTITY_EPSILON || bid.budget <= QUANTITY_EPSILON) continue;
-          const candidate = this.#candidate(offer, bid, route, used);
+          const candidate = this.#candidate(offer, bid, route, used, false, passages);
           if (!candidate) continue;
           if (this.#dispatch(candidate)) {
             used.set(candidate.corridor, (used.get(candidate.corridor) ?? 0) + candidate.quantity);

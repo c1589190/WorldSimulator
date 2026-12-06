@@ -64,7 +64,7 @@ try {
   await gm.connect();
   const map = await gm.call("query_map", { branch: "main" });
   assert.equal(Object.keys(map.provinces).length, Object.keys(world.overlay.province_controls).length);
-  assert.equal(Object.keys(map.markets).length, 18);
+  assert.equal(Object.keys(map.markets).length, Object.keys(world.market_zones).length);
   assert.deepEqual(new Set(map.forces.map(force => force.country_id)), new Set(Object.keys(evidence.countries)));
   const [opening] = await gm.call("list_timeline", {});
   await gm.call("fork_branch", { branch, from_node: opening.node_hash });
@@ -124,7 +124,19 @@ for (const month of dynPreview.months) {
     assert.ok(Math.abs(month.conservation[metric] ?? 0) < 1e-5, `dynamic ${month.date} ${metric}=${month.conservation[metric]}`);
   }
 }
-assert.equal(dynPreview.snapshot.fiscal_reports?.length, Object.keys(evidence.countries).length * 3, "应生成全部 7 国 3 个月共 21 条财政报告");
+assert.equal(
+  dynPreview.snapshot.fiscal_reports?.length,
+  Object.keys(evidence.countries).length * 3,
+  `应生成全部 ${Object.keys(evidence.countries).length} 国 3 个月共 ${Object.keys(evidence.countries).length * 3} 条财政报告`,
+);
+for (const country of Object.keys(evidence.countries)) {
+  const execSeat = Object.keys(baseline.profiles).find(k => k.startsWith(`government:${country}/${country}/`));
+  assert.ok(execSeat, `${country} 缺少行政决策人档案`);
+  assert.ok(
+    Object.values(world.mandates).some(m => m.id.startsWith(`econ/${country}/set_` ) || m.id.startsWith(`econ/${country}/policy_rate`)),
+    `${country} 缺少经济政策授权`,
+  );
+}
 
 console.log(JSON.stringify({
   scenario: "default",

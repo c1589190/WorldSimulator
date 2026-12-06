@@ -9,9 +9,11 @@ export function isEffective(mandate: Readonly<Mandate>, tick: number): boolean {
 }
 
 export function effectiveMandates(world: Pick<WorldState, "mandates" | "tick">, action: string, target: Id): Mandate[] {
-  return orderedValues(world.mandates)
-    .filter(item => item.action === action && item.target_ref === target && isEffective(item, world.tick))
-    .sort((a, b) => b.priority - a.priority || compareIds(a.id, b.id));
+  const matched: Mandate[] = [];
+  for (const item of Object.values(world.mandates)) {
+    if (item.action === action && item.target_ref === target && isEffective(item, world.tick)) matched.push(item);
+  }
+  return matched.sort((a, b) => b.priority - a.priority || compareIds(a.id, b.id));
 }
 
 export function effectivePriceCap(world: WorldState, zone: Id, good: Id): number | undefined {

@@ -59,6 +59,15 @@ function openTrade(world, fiscal) {
         required_controller_ids: { [endpoints[0]]: origin.country_id, [endpoints[1]]: destination.country_id },
       };
     }
+    if (origin.country_id !== destination.country_id) {
+      const tariffMandate = `econ/${destination.country_id}/tariff/${id}`;
+      const dstTreasury = fiscal[destination.country_id].treasury;
+      world.mandates[tariffMandate] = {
+        id: tariffMandate, principal_id: dstTreasury, agent_id: dstTreasury, target_ref: id,
+        action: "set_tariff", active: true, starts_at_tick: 0, ends_before_tick: null, priority: 10, fee_rate: 0, params: {},
+      };
+      fiscal[destination.country_id].mandates.push(tariffMandate);
+    }
   }
 
   function connectBoth(a, b, opts) {
@@ -117,6 +126,43 @@ function openTrade(world, fiscal) {
   for (const [a, b, capacity, cost, tariff, delay] of beneluxCorridors) {
     connectBoth(a, b, { capacity, cost, tariff, delay });
   }
+
+  // 4. European 1936 rail, sea, ore, coal, oil, and grain corridors (IT, SU, PL, CS, ES, AT, HU, RO, SE)
+  const europeanCorridors = [
+    // Central & Eastern European rail network
+    ["DE-NORTH", "PL-CENTRAL", 8500, 0.42, 0.35, 0],
+    ["DE-WEST", "PL-SOUTH", 8000, 0.45, 0.35, 0],
+    ["DE-SOUTH", "CS-BOHEMIA", 7500, 0.35, 0.35, 0],
+    ["DE-SOUTH", "AT-DANUBE", 7000, 0.34, 0.30, 0],
+    ["PL-CENTRAL", "SU-CENTER", 9000, 0.65, 0.45, 0],
+    ["PL-SOUTH", "CS-BOHEMIA", 6500, 0.32, 0.35, 0],
+    ["PL-SOUTH", "CS-SLOVAKIA", 5500, 0.30, 0.35, 0],
+    ["PL-SOUTH", "SU-UKRAINE", 8500, 0.55, 0.45, 0],
+    ["CS-BOHEMIA", "AT-DANUBE", 6000, 0.28, 0.30, 0],
+    ["CS-SLOVAKIA", "HU-DANUBE", 5500, 0.28, 0.30, 0],
+    ["AT-DANUBE", "HU-DANUBE", 6000, 0.28, 0.25, 0],
+    ["AT-DANUBE", "IT-NORTH", 7000, 0.48, 0.35, 0],
+    ["HU-DANUBE", "RO-TRANSYLVANIA", 6000, 0.38, 0.35, 0],
+    ["RO-SOUTH", "SU-UKRAINE", 8500, 0.48, 0.40, 0],
+    // Mediterranean, Alpine & Iberian links
+    ["FR-SOUTH", "IT-NORTH", 8000, 0.45, 0.35, 0],
+    ["FR-SOUTH", "ES-NORTH", 6500, 0.42, 0.35, 0],
+    ["GB-SOUTH", "ES-CENTRAL", 7500, 0.82, 0.40, 0],
+    ["GB-SOUTH", "IT-SOUTH", 8000, 0.95, 0.40, 0],
+    ["IT-SOUTH", "RO-SOUTH", 7500, 0.78, 0.35, 0],
+    ["IT-SOUTH", "SU-UKRAINE", 8000, 0.85, 0.45, 0],
+    ["US-EAST", "IT-NORTH", 8000, 2.20, 0.60, 1],
+    ["US-EAST", "ES-NORTH", 6500, 1.95, 0.55, 1],
+    // Baltic & North Sea ore-coal corridors
+    ["SE-NORTH", "DE-NORTH", 8000, 0.52, 0.25, 0],
+    ["SE-SOUTH", "DE-NORTH", 8500, 0.42, 0.25, 0],
+    ["SE-SOUTH", "GB-INDUSTRY", 8500, 0.58, 0.30, 0],
+    ["SE-SOUTH", "PL-CENTRAL", 6500, 0.45, 0.30, 0],
+    ["SE-SOUTH", "SU-CENTER", 7000, 0.50, 0.35, 0],
+  ];
+  for (const [a, b, capacity, cost, tariff, delay] of europeanCorridors) {
+    connectBoth(a, b, { capacity, cost, tariff, delay });
+  }
 }
 
 export function defaultOpening() {
@@ -140,7 +186,7 @@ export function defaultOpening() {
   openTrade(world, fiscal);
 
   for (const country of countries) {
-    world = openPolitics(world, date, country, fiscal[country.id].treasury, profiles);
+    world = openPolitics(world, date, country, fiscal[country.id], profiles);
   }
 
   world.monetary = {

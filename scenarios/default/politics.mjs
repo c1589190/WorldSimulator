@@ -45,6 +45,70 @@ const politicalDesign = {
     council: "国务委员会",
     local: [["LU-MINETTE", "luxembourg-city", "卢森堡市政府"], ["LU-MINETTE", "esch", "阿尔泽特河畔埃施市政府"]],
   },
+  IT: {
+    system: "意大利王国法西斯法团政府", executive: "部长会议", legislature: "意大利议会",
+    head: "国王", premier: "政府首脑兼首相", party: "PNF", capacity: 400,
+    finance: "财政大臣", foreign: "外交大臣", local: [],
+  },
+  SU: {
+    system: "苏维埃社会主义共和国联盟", executive: "人民委员会", legislature: "苏联中央执行委员会",
+    head: "中央执行委员会主席", premier: "人民委员会主席", party: "VKP_b", capacity: 600,
+    finance: "财政人民委员", foreign: "外交人民委员", local: [],
+  },
+  PL: {
+    system: "波兰第二共和国政府", executive: "部长会议", legislature: "波兰国民议会",
+    head: "共和国总统", premier: "部长会议主席", party: "Sanacja", capacity: 208, upper: { name: "参议院", capacity: 96 },
+    finance: "财政部长", foreign: "外交部长", local: [],
+  },
+  CS: {
+    system: "捷克斯洛伐克第一共和国", executive: "联合内阁", legislature: "国民议会",
+    head: "共和国总统", premier: "总理", party: "Agrarian", capacity: 300, upper: { name: "参议院", capacity: 150 },
+    finance: "财政部长", foreign: "外交部长", local: [],
+  },
+  ES: {
+    system: "西班牙第二共和国政府", executive: "部长会议", legislature: "共和国议会",
+    head: "共和国总统", premier: "部长会议主席", party: "CEDA", capacity: 473,
+    finance: "财政部长", foreign: "国务与外交部长", local: [],
+  },
+  AT: {
+    system: "奥地利联邦国", executive: "联邦政府", legislature: "联邦议会",
+    head: "联邦总统", premier: "联邦总理", party: "VF", capacity: 59,
+    finance: "财政部长", foreign: "外交部长", local: [],
+  },
+  HU: {
+    system: "匈牙利王国摄政政府", executive: "王国政府内阁", legislature: "国民议会",
+    head: "摄政王", premier: "首相", party: "NEP", capacity: 245,
+    finance: "财政部长", foreign: "外交部长", local: [],
+  },
+  RO: {
+    system: "罗马尼亚王国政府", executive: "部长会议", legislature: "罗马尼亚议会",
+    head: "国王", premier: "部长会议主席", party: "PNL", capacity: 387,
+    finance: "财政部长", foreign: "外交部长", local: [],
+  },
+  SE: {
+    system: "瑞典王国君主立宪政府", executive: "王国政府内阁", legislature: "瑞典国会",
+    head: "国王", premier: "首相", party: "SAP", capacity: 230, upper: { name: "国会第一院", capacity: 150 },
+    finance: "财政大臣", foreign: "外交大臣", local: [],
+  },
+};
+
+const executiveObjectives = {
+  GB: "代表联合王国国民政府内阁统筹财政、英镑汇率稳定与帝国贸易关税，保障粮食进口与工业就业。",
+  US: "代表美国联邦政府推动新政财政扩张、降低结构性失业、维持美元与国内工业及农业均衡。",
+  FR: "代表法兰西第三共和国应对金本位通缩与财政赤字压力，权衡法郎稳定、社会福利与国防采购。",
+  DE: "代表德意志国政府在外汇管制与固定汇率框架下推进重工业就业、原料安全与再武装财政平衡。",
+  BE: "代表比利时王国政府维护安特卫普外贸走廊与瓦隆重工出口，兼顾比卢经济同盟与物价稳定。",
+  NL: "代表荷兰王国政府维持荷兰盾稳健与鹿特丹转口贸易，保障粮食供应及国内就业。",
+  LU: "代表卢森堡大公国政府保障鲁尔/法比煤炭进口，维护米内特钢铁生产与比卢平价货币稳定。",
+  IT: "代表意大利王国政府在进口能源受限下保障粮食与工业原料供应，维持里拉平价及重工运转。",
+  SU: "代表苏联人民委员会统筹欧洲核心区五年计划工业与农业生产、军事后勤及能源出口平衡。",
+  PL: "代表波兰政府推进工业建设并管理西里西亚煤炭出口，防范外汇流失与物价动荡。",
+  CS: "代表捷克斯洛伐克联合内阁兼顾波希米亚工业出口与国防采购，维护克朗稳定与多党议会财政。",
+  ES: "代表西班牙第二共和国缓解社会分化与失业问题，稳定比塞塔汇率并保护国内工商农业生产。",
+  AT: "代表奥地利联邦政府维系多瑙河与阿尔卑斯贸易通道，控制赤字并降低失业率。",
+  HU: "代表匈牙利王国政府依托蒂萨平原粮食出口换取工业品与能源，保持帕戈与财政稳定。",
+  RO: "代表罗马尼亚王国政府发挥普洛耶什蒂原油与农业出口优势，改善民生并推进国内工业发展。",
+  SE: "代表瑞典社民党政府依靠基律纳铁矿与钢材出口推行充分就业与稳健福利财政。",
 };
 
 const labels = {
@@ -63,6 +127,13 @@ const labels = {
   right: "右翼党", workers: "工人党", east: "东部独立党", independents: "独立议员",
   farmers: "农民与中产阶级党", north: "北部进步民主党",
   other: "其余席位（未细分）",
+  PNF: "国家法西斯党", VKP_b: "联共（布）", Sanacja: "萨纳齐亚阵营",
+  Agrarian: "捷克斯洛伐克农民党", SdP: "苏台德德意志党", CSDSD: "捷克社会民主党", KSC: "捷克斯洛伐克共产党",
+  CSNS: "捷克民族社会党", CSL: "捷克人民党", HSLS: "斯洛伐克人民党",
+  CEDA: "西班牙自治右翼联盟", PSOE: "西班牙工人社会党",
+  VF: "祖国阵线", NEP: "民族统一党", FKGP: "独立小农党", MSZDP: "匈牙利社会民主党",
+  PNL: "国家自由党（罗）", PNT: "国家农民党",
+  SAP: "瑞典社会民主工党", AVF: "保守党右翼", BF: "瑞典农民联盟", FP: "瑞典人民党",
 };
 
 const operationalParties = new Set([
@@ -73,6 +144,10 @@ const operationalParties = new Set([
   "catholic", "social", "liberal",
   "arp", "rksp", "chu", "vdb", "sdap",
   "right", "workers",
+  "PNF", "VKP_b", "Sanacja",
+  "Agrarian", "SdP", "CSDSD", "KSC",
+  "CEDA", "PSOE", "VF", "NEP", "FKGP", "PNL", "PNT",
+  "SAP", "AVF", "BF", "FP",
 ]);
 
 const permissions = ["propose", "amend", "sign"];
@@ -123,7 +198,9 @@ function belgianOpeningElection(chamberId) {
   };
 }
 
-export function openPolitics(world, date, country, treasury, profiles) {
+export function openPolitics(world, date, country, fiscalCountry, profiles) {
+  const treasury = typeof fiscalCountry === "string" ? fiscalCountry : fiscalCountry.treasury;
+  const execMandates = typeof fiscalCountry === "string" ? [] : (fiscalCountry.mandates ?? []);
   const spec = politicalDesign[country.id];
   const government = country.government;
   const id = suffix => country.id + "/" + suffix;
@@ -140,12 +217,14 @@ export function openPolitics(world, date, country, treasury, profiles) {
   const terms = [];
   const extraPolitical = [];
 
-  function node(key, name, kind, parent, evidence = historical, capacity) {
+  function node(key, name, kind, parent, evidence = historical, capacity, access) {
     operations.push({
       kind: "put_node",
       node: {
         id: id(key), name, kind, parent: parent ? id(parent) : null,
-        lawful: true, operational: true, evidence, ...(capacity ? { seats: capacity } : {}),
+        lawful: true, operational: true, evidence,
+        ...(capacity ? { seats: capacity } : {}),
+        ...(access ? { access } : {}),
       },
     });
   }
@@ -180,9 +259,26 @@ export function openPolitics(world, date, country, treasury, profiles) {
     ...(spec.interior && government.interior_minister ? [["interior", spec.interior, government.interior_minister, "executive"]] : []),
     ...(spec.colonies && government.colonies_minister ? [["colonies", spec.colonies, government.colonies_minister, "executive"]] : []),
   ];
+  const execKey = spec.premier ? "premier" : "head";
+  const execActorIds = Object.values(world.actors)
+    .filter(actor => actor.country_id === country.id && !(actor.actor_type === "organization" && actor.org_kind === "fx_reserve"))
+    .map(actor => actor.id)
+    .sort();
   const people = new Map();
   for (const [key, title, name, parent] of officials) {
-    node(key, title, "office", parent);
+    const access = key === execKey ? {
+      actor_ids: execActorIds,
+      mandate_ids: execMandates,
+      query_views: ["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"],
+      mode: "ai_agent",
+    } : undefined;
+    node(key, title, "office", parent, historical, undefined, access);
+    if (key === execKey) {
+      profiles[`government:${country.id}/${id(execKey)}`] = {
+        role: `${country.name} · ${title}（${name}）`,
+        objective: executiveObjectives[country.id] ?? "代表本国行政内阁制定经济、财税、货币与贸易政策。",
+      };
+    }
     if (!people.has(name)) {
       const person = { id: id("person/" + key), name, evidence: historical };
       people.set(name, person.id);
@@ -326,7 +422,7 @@ export function openPolitics(world, date, country, treasury, profiles) {
       for (const [party, count] of Object.entries(partySeats)) {
         const caucus = chamber + "/" + party;
         caucuses.push({ id: caucus, name: labels[party] ?? party, chamber, party });
-        if (operationalParties.has(party) && country.id !== "DE") {
+        if (operationalParties.has(party) && !["DE", "IT", "SU", "PL", "AT"].includes(country.id)) {
           grants.push({
             id: caucus + "/vote", actor: id(party), jurisdiction: country.id,
             target: { kind: "caucus", id: caucus }, permissions: ["amend", "vote", "sign"], from: date, source,

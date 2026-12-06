@@ -235,7 +235,8 @@ export function updateFxQuotes(world: WorldState, policy: FxMarketPolicy, pressu
   if (monthly) money.order_book = Object.fromEntries([...books].map(([code, book]) => [
     code, { demand: book.demand, supply: book.supply, private_sales: book.private_sales, thin: !mark.has(code) },
   ]));
-  const numeraire = mark.get(money.reference_currency) ?? 1;
+  const refRegime = policy.regimes_by_currency?.[money.reference_currency] ?? policy.regime;
+  const numeraire = refRegime === "fixed" ? 1 : (mark.get(money.reference_currency) ?? 1);
   let anyNonFixed = false;
   for (const [code, quote] of Object.entries(money.rates)) {
     const currRegime = policy.regimes_by_currency?.[code] ?? policy.regime;

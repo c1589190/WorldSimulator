@@ -649,6 +649,332 @@
           "note": ""
         }
       }
+    },
+    "IT": {
+      "name": "意大利",
+      "population": {
+        "value": 42621000,
+        "year": 1935,
+        "scope": "意大利王国本土常住人口年中估计",
+        "source": "ISTAT Historical Series (Popolazione presente ai confini del 1936)",
+        "note": "估算代理值"
+      },
+      "currency": "ITL",
+      "government": {
+        "head_of_state": "维托里奥·埃马努埃莱三世",
+        "head_of_government": "贝尼托·墨索里尼",
+        "finance_minister": "保罗·塔翁·迪·雷韦尔",
+        "foreign_minister": "贝尼托·墨索里尼",
+        "source": "https://en.wikipedia.org/wiki/Mussolini_Cabinet",
+        "parliament": {
+          "chamber": "众议院",
+          "year": 1934,
+          "seats": {
+            "PNF": 400
+          },
+          "source": "https://en.wikipedia.org/wiki/1934_Italian_general_election"
+        }
+      },
+      "production": {
+        "coal": { "value": 989, "year": 1935, "scope": "意大利无烟煤与褐煤折算年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "iron": { "value": 703, "year": 1935, "scope": "意大利生铁年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "steel": { "value": 2209, "year": 1935, "scope": "意大利粗钢年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "grain": { "value": 7696, "year": 1935, "scope": "意大利小麦年产", "source": "USDA World Wheat Prospects 1936" },
+        "crude": { "value": 16, "year": 1935, "scope": "意大利本土原油年产", "source": "League of Nations Statistical Year-Book 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.082471, "year": 1935, "scope": "1935 年平均每意大利里拉兑美元", "source": "Federal Reserve Banking and Monetary Statistics" },
+      "defense": { "value_note": "", "personnel": { "value": 350000, "year": 1935, "scope": "意大利王国常备陆军代理（含东非动员前常备骨干）", "source": "estimated" } }
+    },
+    "SU": {
+      "name": "苏联",
+      "population": {
+        "value": 132000000,
+        "year": 1935,
+        "scope": "苏联欧洲本土与高加索核心区人口代理（全盟约 1.62 亿）",
+        "source": "1937/1939 Census European USSR & Transcaucasia proxy",
+        "note": "仅计入本底图覆盖的欧洲与高加索核心区"
+      },
+      "currency": "SUR",
+      "government": {
+        "head_of_state": "米哈伊尔·加里宁",
+        "head_of_government": "维亚切斯拉夫·莫洛托夫",
+        "finance_minister": "格里戈里·格林科",
+        "foreign_minister": "马克西姆·李维诺夫",
+        "source": "https://en.wikipedia.org/wiki/Council_of_People%27s_Commissars",
+        "parliament": {
+          "chamber": "苏联中央执行委员会",
+          "year": 1935,
+          "seats": {
+            "VKP_b": 600
+          },
+          "source": "estimated"
+        }
+      },
+      "production": {
+        "coal": { "value": 109000, "year": 1935, "scope": "苏联欧洲与顿巴斯口径煤炭总产代理", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "iron": { "value": 12489, "year": 1935, "scope": "苏联生铁年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "steel": { "value": 12588, "year": 1935, "scope": "苏联粗钢年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "grain": { "value": 30800, "year": 1935, "scope": "苏联小麦口粮年产（欧洲/乌克兰主产区口径）", "source": "USDA World Wheat Prospects 1936 proxy" },
+        "crude": { "value": 25240, "year": 1935, "scope": "苏联巴库及高加索原油年产", "source": "League of Nations Statistical Year-Book 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.2000, "year": 1936, "scope": "1936 年官方结汇平价（1 USD = 5 SUR）", "source": "Soviet 1936 Official Ruble Peg (5 RUB/USD)" },
+      "defense": { "personnel": { "value": 1300000, "year": 1936, "scope": "工农红军 1936 年初员额", "source": "estimated" } }
+    },
+    "PL": {
+      "name": "波兰",
+      "population": {
+        "value": 33823000,
+        "year": 1935,
+        "scope": "波兰第二共和国常住人口估计",
+        "source": "GUS Mały Rocznik Statystyczny 1936"
+      },
+      "currency": "PLN",
+      "government": {
+        "head_of_state": "伊格纳齐·莫希奇茨基",
+        "head_of_government": "马里安·津德拉姆-科希恰乌科夫斯基",
+        "finance_minister": "欧根纽什·克维亚特科夫斯基",
+        "foreign_minister": "约瑟夫·贝克",
+        "source": "https://en.wikipedia.org/wiki/Poland_1935%E2%80%931936",
+        "parliament": {
+          "chamber": "众议院",
+          "year": 1935,
+          "seats": {
+            "Sanacja": 208
+          },
+          "source": "https://en.wikipedia.org/wiki/1935_Polish_parliamentary_election"
+        },
+        "upper_house": { "name": "参议院", "capacity": 96 }
+      },
+      "production": {
+        "coal": { "value": 28545, "year": 1935, "scope": "波兰煤炭年产（上西里西亚等）", "source": "GUS 1936" },
+        "iron": { "value": 394, "year": 1935, "scope": "波兰生铁年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "steel": { "value": 946, "year": 1935, "scope": "波兰粗钢年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "grain": { "value": 4500, "year": 1935, "scope": "波兰小麦与黑麦折算口粮篮", "source": "GUS 1936 staple proxy" },
+        "crude": { "value": 515, "year": 1935, "scope": "加利西亚波里斯拉夫油田原油", "source": "League of Nations Statistical Year-Book 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.188820, "year": 1935, "scope": "1935 年平均每波兰兹罗提兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 266000, "year": 1936, "scope": "波兰军队平时定额代理", "source": "estimated" } }
+    },
+    "CS": {
+      "name": "捷克斯洛伐克",
+      "population": {
+        "value": 15158000,
+        "year": 1935,
+        "scope": "捷克斯洛伐克第一共和国常住人口",
+        "source": "Statistická ročenka Republiky československé 1936"
+      },
+      "currency": "CSK",
+      "government": {
+        "head_of_state": "爱德华·贝奈斯",
+        "head_of_government": "米兰·霍扎",
+        "finance_minister": "卡雷尔·特拉普尔",
+        "foreign_minister": "米兰·霍扎",
+        "source": "https://en.wikipedia.org/wiki/First_Cabinet_of_Milan_Hod%C5%BEa",
+        "parliament": {
+          "chamber": "众议院",
+          "year": 1935,
+          "seats": {
+            "Agrarian": 45,
+            "SdP": 44,
+            "CSDSD": 38,
+            "KSC": 30,
+            "CSNS": 28,
+            "CSL": 22,
+            "HSLS": 22
+          },
+          "source": "https://en.wikipedia.org/wiki/1935_Czechoslovak_parliamentary_election"
+        },
+        "upper_house": { "name": "参议院", "capacity": 150 }
+      },
+      "production": {
+        "coal": { "value": 18000, "year": 1935, "scope": "黑煤与褐煤折算硬煤当量", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "iron": { "value": 811, "year": 1935, "scope": "捷克斯洛伐克生铁年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "steel": { "value": 1197, "year": 1935, "scope": "捷克斯洛伐克粗钢年产", "source": "League of Nations Statistical Year-Book 1935/36" },
+        "grain": { "value": 2400, "year": 1935, "scope": "小麦及谷物口粮折算代理", "source": "USDA / League of Nations 1935/36" },
+        "crude": { "value": 20, "year": 1935, "scope": "本土原油", "source": "League of Nations 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.041642, "year": 1935, "scope": "1935 年每捷克克朗兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 140000, "year": 1936, "scope": "平时现役陆军定额代理", "source": "estimated" } }
+    },
+    "ES": {
+      "name": "西班牙",
+      "population": {
+        "value": 24583000,
+        "year": 1935,
+        "scope": "西班牙第二共和国本土人口",
+        "source": "INE Historical Series 1935"
+      },
+      "currency": "ESP",
+      "government": {
+        "head_of_state": "尼塞托·阿尔卡拉-萨莫拉",
+        "head_of_government": "曼努埃尔·波特拉·巴利亚达雷斯",
+        "finance_minister": "曼努埃尔·里科·阿韦略",
+        "foreign_minister": "华金·乌尔萨伊斯",
+        "source": "https://en.wikipedia.org/wiki/Second_Spanish_Republic",
+        "parliament": {
+          "chamber": "议会",
+          "year": 1933,
+          "seats": {
+            "CEDA": 115,
+            "Radical": 102,
+            "PSOE": 59,
+            "Agrarian": 30
+          },
+          "source": "https://en.wikipedia.org/wiki/1933_Spanish_general_election"
+        }
+      },
+      "production": {
+        "coal": { "value": 7017, "year": 1935, "scope": "阿斯图里亚斯等煤田总产", "source": "League of Nations 1935/36" },
+        "iron": { "value": 356, "year": 1935, "scope": "西班牙生铁年产", "source": "League of Nations 1935/36" },
+        "steel": { "value": 597, "year": 1935, "scope": "西班牙粗钢年产", "source": "League of Nations 1935/36" },
+        "grain": { "value": 4300, "year": 1935, "scope": "西班牙小麦年产", "source": "USDA World Wheat Prospects 1936" },
+        "crude": { "value": 0, "year": 1935, "scope": "无本土商业原油产出", "source": "League of Nations 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.136783, "year": 1935, "scope": "1935 年每西班牙比塞塔兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 150000, "year": 1936, "scope": "1936 年初半岛常备陆军估计", "source": "estimated" } }
+    },
+    "AT": {
+      "name": "奥地利",
+      "population": {
+        "value": 6760000,
+        "year": 1935,
+        "scope": "奥地利联邦国常住人口",
+        "source": "Statistik Austria 1935"
+      },
+      "currency": "ATS",
+      "government": {
+        "head_of_state": "威廉·米克拉斯",
+        "head_of_government": "库尔特·许施尼格",
+        "finance_minister": "路德维希·德拉克斯勒",
+        "foreign_minister": "埃贡·贝格尔-瓦尔德内格",
+        "source": "https://en.wikipedia.org/wiki/Federal_State_of_Austria",
+        "parliament": {
+          "chamber": "联邦议会",
+          "year": 1934,
+          "seats": {
+            "VF": 59
+          },
+          "source": "estimated"
+        }
+      },
+      "production": {
+        "coal": { "value": 1700, "year": 1935, "scope": "施蒂利亚褐煤硬煤折算", "source": "League of Nations 1935/36" },
+        "iron": { "value": 193, "year": 1935, "scope": "奥地利生铁年产", "source": "League of Nations 1935/36" },
+        "steel": { "value": 364, "year": 1935, "scope": "奥地利粗钢年产", "source": "League of Nations 1935/36" },
+        "grain": { "value": 850, "year": 1935, "scope": "小麦与黑麦口粮代理", "source": "USDA / League of Nations 1935/36" },
+        "crude": { "value": 7, "year": 1935, "scope": "下奥地利初采原油", "source": "League of Nations 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.188309, "year": 1935, "scope": "1935 年每奥地利先令兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 38000, "year": 1935, "scope": "奥地利联邦军 1935/36 过渡员额", "source": "estimated" } }
+    },
+    "HU": {
+      "name": "匈牙利",
+      "population": {
+        "value": 8944000,
+        "year": 1935,
+        "scope": "匈牙利王国常住人口",
+        "source": "KSH Magyar Statisztikai Évkönyv 1935"
+      },
+      "currency": "HUP",
+      "government": {
+        "head_of_state": "霍尔蒂·米克洛什",
+        "head_of_government": "根伯什·久洛",
+        "finance_minister": "法比尼·蒂豪梅尔",
+        "foreign_minister": "卡尼亚·卡尔曼",
+        "source": "https://en.wikipedia.org/wiki/Kingdom_of_Hungary_(1920%E2%80%931946)",
+        "parliament": {
+          "chamber": "国民议会众议院",
+          "year": 1935,
+          "seats": {
+            "NEP": 170,
+            "FKGP": 22,
+            "MSZDP": 11
+          },
+          "source": "https://en.wikipedia.org/wiki/1935_Hungarian_parliamentary_election"
+        }
+      },
+      "production": {
+        "coal": { "value": 4200, "year": 1935, "scope": "煤炭与褐煤硬煤折算", "source": "League of Nations 1935/36" },
+        "iron": { "value": 186, "year": 1935, "scope": "匈牙利生铁年产", "source": "League of Nations 1935/36" },
+        "steel": { "value": 446, "year": 1935, "scope": "匈牙利粗钢年产", "source": "League of Nations 1935/36" },
+        "grain": { "value": 2292, "year": 1935, "scope": "匈牙利小麦年产", "source": "USDA World Wheat Prospects 1936" },
+        "crude": { "value": 0, "year": 1935, "scope": "1936 年初尚未大规模开发本土油田", "source": "League of Nations 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.296023, "year": 1935, "scope": "1935 年每匈牙利帕戈兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 35000, "year": 1935, "scope": "特里亚农条约常备陆军限额代理", "source": "estimated" } }
+    },
+    "RO": {
+      "name": "罗马尼亚",
+      "population": {
+        "value": 19088000,
+        "year": 1935,
+        "scope": "罗马尼亚王国常住人口",
+        "source": "Anuarul Statistic al României 1935/36"
+      },
+      "currency": "ROL",
+      "government": {
+        "head_of_state": "卡罗尔二世",
+        "head_of_government": "格奥尔基·塔塔雷斯库",
+        "finance_minister": "维克托·安托内斯库",
+        "foreign_minister": "尼古拉·蒂图莱斯库",
+        "source": "https://en.wikipedia.org/wiki/Gheorghe_T%C4%83t%C4%83rescu",
+        "parliament": {
+          "chamber": "众议院",
+          "year": 1933,
+          "seats": {
+            "PNL": 300,
+            "PNT": 29
+          },
+          "source": "https://en.wikipedia.org/wiki/1933_Romanian_general_election"
+        }
+      },
+      "production": {
+        "coal": { "value": 1800, "year": 1935, "scope": "日乌河谷等煤炭折算", "source": "League of Nations 1935/36" },
+        "iron": { "value": 82, "year": 1935, "scope": "罗马尼亚生铁年产", "source": "League of Nations 1935/36" },
+        "steel": { "value": 213, "year": 1935, "scope": "罗马尼亚粗钢年产", "source": "League of Nations 1935/36" },
+        "grain": { "value": 3600, "year": 1935, "scope": "罗马尼亚小麦与谷物口粮代理", "source": "USDA World Wheat Prospects 1936" },
+        "crude": { "value": 8394, "year": 1935, "scope": "普洛耶什蒂等原油年产", "source": "League of Nations Statistical Year-Book 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.009277, "year": 1935, "scope": "1935 年每罗马尼亚列伊兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 140000, "year": 1936, "scope": "罗马尼亚平时常备陆军代理", "source": "estimated" } }
+    },
+    "SE": {
+      "name": "瑞典",
+      "population": {
+        "value": 6250500,
+        "year": 1935,
+        "scope": "瑞典王国常住人口",
+        "source": "SCB Statistisk årsbok för Sverige 1936"
+      },
+      "currency": "SEK",
+      "government": {
+        "head_of_state": "古斯塔夫五世",
+        "head_of_government": "佩尔·阿尔宾·汉松",
+        "finance_minister": "恩斯特·维格福什",
+        "foreign_minister": "里卡德·桑德勒",
+        "source": "https://en.wikipedia.org/wiki/Hansson_I_Cabinet",
+        "parliament": {
+          "chamber": "国会第二院",
+          "year": 1932,
+          "seats": {
+            "SAP": 104,
+            "AVF": 58,
+            "BF": 36,
+            "FP": 24
+          },
+          "source": "https://en.wikipedia.org/wiki/1932_Swedish_general_election"
+        },
+        "upper_house": { "name": "国会第一院", "capacity": 150 }
+      },
+      "production": {
+        "coal": { "value": 424, "year": 1935, "scope": "斯科讷煤田年产", "source": "League of Nations 1935/36" },
+        "iron": { "value": 2200, "year": 1935, "scope": "生铁及基律纳富铁矿等效冶金代理", "source": "SCB / League of Nations 1935/36 proxy" },
+        "steel": { "value": 896, "year": 1935, "scope": "瑞典粗钢年产", "source": "League of Nations 1935/36" },
+        "grain": { "value": 950, "year": 1935, "scope": "瑞典小麦及黑麦口粮代理", "source": "SCB / USDA 1935/36" },
+        "crude": { "value": 0, "year": 1935, "scope": "无本土天然原油产出", "source": "League of Nations 1935/36" }
+      },
+      "usd_per_currency": { "value": 0.252710, "year": 1935, "scope": "1935 年每瑞典克朗兑美元", "source": "Federal Reserve 1935" },
+      "defense": { "personnel": { "value": 33000, "year": 1936, "scope": "常备骨干与征召期平均代理", "source": "estimated" } }
     }
   }
 }

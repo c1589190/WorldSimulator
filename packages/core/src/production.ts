@@ -269,7 +269,11 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
     if (unit.wage_regime === "post_sale" || bill === 0) continue;
     const unitZone = world.market_zones[unit.market_zone_id];
     const hasDecree = Boolean(unitZone?.decree);
-    const operatorAvail = () => hasDecree ? marketSpendableBudget(world, operator, unit.market_zone_id) : spendableMoney(operator, world);
+    const unitCurr = unitZone ? marketUnitCurrency(unitZone) : operator.currency;
+    const operatorAvail = () => {
+      const raw = hasDecree ? marketSpendableBudget(world, operator, unit.market_zone_id) : spendableMoney(operator, world);
+      return quantizeMoney(world, unitCurr, raw, "floor").qty;
+    };
     const held = amount(casualWageCommitments, operator.id);
     let shortfall = Math.max(0, bill - operatorAvail() + held);
     if (shortfall > 0 && unit.is_public_education && unit.public_sponsor_org_id) {
@@ -290,8 +294,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
         pop.alloc_idle_domestic[tier] += returned;
       }
 
-      const unitCurr = unitZone ? marketUnitCurrency(unitZone) : operator.currency;
-      const pay = quantizeMoney(world, unitCurr, binding.contracted_hours * binding.wage_per_hour, "round").qty;
+      const pay = quantizeMoney(world, unitCurr, binding.contracted_hours * binding.wage_per_hour, ratio < 1 ? "floor" : "round").qty;
       if (binding.is_guaranteed) {
         binding.guaranteed_pay = pay;
         binding.wage_accrued = pay;
@@ -330,7 +333,11 @@ function applyWages(
     if (binding.pop_id === operator.id) continue;
     const pop = requirePop(world, binding.pop_id);
     const hours = binding.is_guaranteed ? binding.contracted_hours : binding.actual_hours_worked;
-    const due = quantizeMoney(world, unitCurr, hours * binding.wage_per_hour, "round").qty;
+    let due = quantizeMoney(world, unitCurr, hours * binding.wage_per_hour, "round").qty;
+    if (unit.wage_regime !== "post_sale" && !binding.is_guaranteed && !hasDecree &&
+      due > spendableMoney(operator, world) + QUANTITY_EPSILON) {
+      due = quantizeMoney(world, unitCurr, hours * binding.wage_per_hour, "floor").qty;
+    }
     binding.wage_accrued = due;
     accrued += due;
     if (unit.wage_regime === "post_sale") {
