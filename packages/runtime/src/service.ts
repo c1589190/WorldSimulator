@@ -1547,8 +1547,14 @@ export class CampaignRuntime {
       const { node, role, access, series } = this.#economyHistory(token, branch, country, nodeHash, limit);
       const world = node.snapshot;
       const current = series.at(-1)!;
-      const state = access.scoped ? undefined : world.state_economy?.[country];
-      const fiscal = access.scoped ? [] : (world.fiscal_reports ?? []).filter(row => row.country_id === country).slice(-limit);
+      const canReadFiscal = access.fiscal(country);
+      const state = canReadFiscal ? world.state_economy?.[country] : undefined;
+      const fiscal = canReadFiscal ? (world.fiscal_reports ?? []).filter(row => row.country_id === country).slice(-limit) : [];
+      const countryZoneIds = new Set(Object.values(world.market_zones)
+        .filter(z => z.country_id === country && access.market(z.id)).map(z => z.id));
+      const marketReports = canReadFiscal
+        ? (world.market_reports ?? []).filter(row => countryZoneIds.has(row.zone_id)).slice(-limit * Math.max(1, countryZoneIds.size))
+        : [];
       const recorded = access.scoped ? undefined : this.#economyReceipt(node.node_hash);
       const settlements = settlementsAt(world, recorded?.logistics).filter(row => row.from_country === country || row.to_country === country);
       const diagnostics = (recorded?.logistics?.diagnostics ?? []).flatMap(row => {
@@ -1560,14 +1566,15 @@ export class CampaignRuntime {
       const ids = [...series.flatMap(point => [...Object.keys(point.output), ...point.markets.flatMap(market => Object.keys(market.prices ?? {}))]),
         ...units.flatMap(unit => [...Object.keys(unit.recipe?.flow_outputs ?? {}), ...Object.keys(unit.recipe?.flow_inputs ?? {}),
           ...Object.keys(unit.inventory)]), ...settlements.map(row => row.good_id), ...diagnostics.map(row => row.good_id)];
-      const safeState = role === "spectator" && state ? { ...state, sovereign_bonds: Object.fromEntries(
+      const safeState = role !== "host" && state ? { ...state, sovereign_bonds: Object.fromEntries(
         Object.entries(state.sovereign_bonds).filter(([, bond]) => {
           const holder = world.actors[bond.holder_id];
           return !holder || !fxReserve(holder);
         })) } : state;
       return { audience: role, country_id: country, current, series, goods: economyGoods(world, ids, this.#measurements()),
         ...(access.money ? { monetary: access.money } : {}), ...(safeState ? { state_economy: safeState } : {}),
-        fiscal_reports: fiscal, banks: economyBanks(world, access, country), units, accounts: economyAccounts(world, access, country),
+        fiscal_reports: fiscal, ...(marketReports.length ? { market_reports: marketReports } : {}),
+        banks: economyBanks(world, access, country), units, accounts: economyAccounts(world, access, country),
         external: { ...(role === "host" && world.monetary?.order_book ? { fx_book: world.monetary.order_book } : {}),
           settlements: role === "spectator" ? settlements.map(row => ({ ...row,
             payments: row.payments.map(({ recipient_id: _recipient, ...payment }) => payment) })) : settlements,
@@ -1584,29 +1591,37 @@ export class CampaignRuntime {
       const zone = world.market_zones[market]!;
       const summary = series.at(-1)?.markets[0];
       if (!summary) throw new RuntimeError("ERR_SCOPE");
+      const canReadZoneFiscal = access.marketFiscal(market);
       const commodities = Object.entries(summary.prices ?? {}).map(([good_id, price]) => {
         const history = series.map(point => ({ node: point.node, price: point.markets[0]?.prices?.[good_id] ?? null,
           reference_price: point.markets[0]?.reference_prices[good_id] ?? null }));
         const previous = history.at(-2)?.price;
-        const ration = access.scoped ? {} : Object.fromEntries(Object.entries(zone.ration_tiers[good_id] ?? {})
-          .filter(([id]) => !world.actors[id] || access.permit(world.actors[id]!)));
+        const ration = canReadZoneFiscal ? Object.fromEntries(Object.entries(zone.ration_tiers[good_id] ?? {})
+          .filter(([id]) => !world.actors[id] || access.permit(world.actors[id]!))) : {};
         return { good_id, price, reference_price: summary.reference_prices[good_id] ?? null,
           change: previous && previous > 0 ? price / previous - 1 : null,
-          funded_shortfall: access.scoped ? null : zone.funded_shortfall?.[good_id] ?? null,
-          price_cap: access.scoped ? null : zone.price_caps[good_id] ?? null, ration, history };
+          funded_shortfall: canReadZoneFiscal ? zone.funded_shortfall?.[good_id] ?? null : null,
+          price_cap: canReadZoneFiscal ? (zone.decree?.price_caps[good_id] ?? zone.price_caps[good_id] ?? null) : null,
+          ration, history };
       });
       const report = access.scoped ? undefined : this.#economyReceipt(node.node_hash)?.logistics;
       const links = marketLinks(node, access, market, report, report && node.parent_node_hash
         ? this.#store.lookupNode(node.parent_node_hash)?.snapshot : undefined);
       const units = economyUnits(world, access, zone.country_id, market, access.scoped ? undefined : this.#economyJournal(node));
-      const regulation = access.scoped ? undefined : world.state_economy?.[zone.country_id]?.regulation;
+      const regulation = canReadZoneFiscal ? world.state_economy?.[zone.country_id]?.regulation : undefined;
+      const zoneReports = canReadZoneFiscal
+        ? (world.market_reports ?? []).filter(row => row.zone_id === market).slice(-limit)
+        : [];
       const goods = economyGoods(world, [...commodities.map(row => row.good_id),
         ...units.flatMap(unit => [...Object.keys(unit.recipe?.flow_outputs ?? {}), ...Object.keys(unit.recipe?.flow_inputs ?? {}),
           ...Object.keys(unit.inventory)]), ...links.flatMap(link => [...link.batches.map(batch => batch.good_id),
             ...Object.keys(link.activity?.dispatched ?? {}), ...Object.keys(link.activity?.arrived ?? {})])], this.#measurements());
       return { market: summary, node: series.at(-1)!.node, reference_currency: access.money?.reference ?? null,
         goods, commodities, units, population: marketPopulation(world, access, market),
-        banks: economyBanks(world, access, zone.country_id, market), links, ...(regulation ? { regulation } : {}) };
+        banks: economyBanks(world, access, zone.country_id, market), links,
+        ...(regulation ? { regulation } : {}),
+        ...(zone.decree ? { decree: zone.decree } : {}),
+        ...(zoneReports.length ? { market_reports: zoneReports } : {}) };
     });
   }
 

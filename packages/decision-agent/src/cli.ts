@@ -1,25 +1,50 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { runDecisionAgents } from "./decision-agents.js";
+import { DeepSeekSearchProvider } from "./search/deepseek.js";
+import { WebResearchTool } from "./search/service.js";
+import { runDecisionAgents, type DecisionAgentSeat } from "./decision-agents.js";
 
-const { values } = parseArgs({ options: {
-  "seats": { type: "string" },
-  "profiles": { type: "string" },
-  "runtime": { type: "string", default: "http://127.0.0.1:4140/mcp" },
-  "branch": { type: "string", default: "main" },
-  "concurrency": { type: "string", default: "5" },
-  "timeout-ms": { type: "string", default: "120000" },
-  "memory": { type: "string", default: ".local/decision-agent.sqlite" },
-  "dry-run": { type: "boolean", default: false },
-  "help": { type: "boolean", short: "h" },
-} });
+const { values } = parseArgs({
+  options: {
+    "seats": { type: "string" },
+    "profiles": { type: "string" },
+    "runtime": { type: "string", default: "http://127.0.0.1:4140/mcp" },
+    "branch": { type: "string", default: "main" },
+    "concurrency": { type: "string", default: "5" },
+    "timeout-ms": { type: "string", default: "120000" },
+    "memory": { type: "string", default: ".local/decision-agent.sqlite" },
+    "dry-run": { type: "boolean", default: false },
+    "workspace-dir": { type: "string" },
+    "enable-tools": { type: "boolean", default: false },
+    "max-tool-steps": { type: "string", default: "12" },
+    "enable-search": { type: "boolean", default: false },
+    "search-cache": { type: "string", default: ".local/web-research-cache.sqlite" },
+    "search-quota": { type: "string", default: "5" },
+    "ooc-feedback": { type: "boolean", default: false },
+    "ooc-feedback-file": { type: "string" },
+    "help": { type: "boolean", short: "h" },
+  },
+});
+
+const profileEntrySchema = z.strictObject({
+  role: z.string().min(1).max(200),
+  objective: z.string().min(1).max(3000),
+  model: z.string().min(1).max(160).optional(),
+  base_url: z.string().min(1).max(500).optional(),
+  api_key_env: z.string().regex(/^[A-Z0-9_]{1,80}$/u).optional(),
+  country: z.string().min(1).max(40).optional(),
+  office: z.string().min(1).max(160).optional(),
+});
 
 if (values.help) {
   process.stdout.write(
-    "npm run seats:decide -- --seats <席位凭证 JSON> [--profiles <角色 JSON>] [--runtime <MCP 地址>] " +
-    "[--branch <分支>] [--memory <独立 SQLite>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] [--dry-run]\n" +
-    "模型通过 WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_MODEL、WORLDSIM_LLM_KEY_FILE 或 WORLDSIM_LLM_API_KEY 配置。\n",
+    "npm run seats:decide -- --seats <席位凭证 JSON> [--profiles <角色/分席模型 JSON>] [--runtime <MCP 地址>] " +
+    "[--branch <分支>] [--memory <独立 SQLite>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] " +
+    "[--workspace-dir <工作区目录>] [--enable-tools] [--max-tool-steps <步数>] " +
+    "[--enable-search] [--search-cache <SQLite>] [--search-quota <次数>] " +
+    "[--ooc-feedback] [--ooc-feedback-file <JSONL>] [--dry-run]\n" +
+    "模型通过 WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_MODEL、WORLDSIM_LLM_KEY_FILE 或 WORLDSIM_LLM_API_KEY 配置（可在 profiles 按席覆盖）。\n",
   );
 } else {
   await run();
@@ -33,26 +58,73 @@ async function run() {
     process.exitCode = 1;
     return;
   }
+
+  let webResearch: WebResearchTool | undefined;
   try {
     const seatData = z.record(z.string(), z.string().min(1)).safeParse(JSON.parse(await readFile(values.seats, "utf8")));
-    const profileData = z.record(z.string(), z.strictObject({ role: z.string().min(1).max(200), objective: z.string().min(1).max(3000) }))
+    const profileData = z.record(z.string(), profileEntrySchema)
       .safeParse(values.profiles ? JSON.parse(await readFile(values.profiles, "utf8")) : {});
     if (!seatData.success || Object.hasOwn(seatData.data, "host") || !profileData.success) {
       process.stderr.write("请使用只包含席位编号与令牌的 JSON 及有效的角色配置。\n");
       process.exitCode = 1;
       return;
     }
+
     const apiKey = keyFile ? (await readFile(keyFile, "utf8")).trim() : process.env.WORLDSIM_LLM_API_KEY!.trim();
+    if (values["enable-search"]) {
+      webResearch = new WebResearchTool({
+        provider: new DeepSeekSearchProvider(),
+        cacheDbPath: values["search-cache"],
+        maxCallsPerRound: Number(values["search-quota"]),
+      });
+    }
+
+    const seatList: DecisionAgentSeat[] = Object.entries(seatData.data).map(([id, token]) => {
+      const p = profileData.data[id];
+      return {
+        id,
+        token,
+        ...(p ? {
+          role: p.role,
+          objective: p.objective,
+          ...(p.model ? { model: p.model } : {}),
+          ...(p.base_url ? { baseUrl: p.base_url } : {}),
+          ...(p.api_key_env ? { apiKeyEnv: p.api_key_env } : {}),
+          ...(p.country ? { country: p.country } : {}),
+          ...(p.office ? { office: p.office } : {}),
+        } : {}),
+      };
+    });
+
     const results = await runDecisionAgents({
-      runtime: values.runtime, branch: values.branch, baseUrl, apiKey, memoryPath: values.memory,
+      runtime: values.runtime,
+      branch: values.branch,
+      baseUrl,
+      apiKey,
+      memoryPath: values.memory,
       model: process.env.WORLDSIM_LLM_MODEL ?? "gpt-6.1-terra",
-      timeoutMs: Number(values["timeout-ms"]), concurrency: Number(values.concurrency), dryRun: values["dry-run"],
-    }, Object.entries(seatData.data).map(([id, token]) => ({ id, token, ...profileData.data[id] })));
+      timeoutMs: Number(values["timeout-ms"]),
+      concurrency: Number(values.concurrency),
+      dryRun: values["dry-run"],
+      enableTools: values["enable-tools"] || Boolean(values["workspace-dir"] || webResearch),
+      maxToolSteps: Number(values["max-tool-steps"]),
+      ...(values["workspace-dir"] ? { workspaceBaseDir: values["workspace-dir"] } : {}),
+      ...(webResearch ? { webResearch } : {}),
+      ...(values["ooc-feedback"] ? {
+        oocFeedback: {
+          enabled: true,
+          ...(values["ooc-feedback-file"] ? { filePath: values["ooc-feedback-file"] } : {}),
+        },
+      } : {}),
+    }, seatList);
+
     process.stdout.write(JSON.stringify(results, null, 2) + "\n");
     if (results.some(result => result.status === "failed")) process.exitCode = 1;
   } catch {
     // Parsing and network errors can include input data. Keep connection credentials out of diagnostics.
     process.stderr.write("决策席配置无效或本地文件无法读取。请核对地址、文件格式和数值参数。\n");
     process.exitCode = 1;
+  } finally {
+    webResearch?.close();
   }
 }

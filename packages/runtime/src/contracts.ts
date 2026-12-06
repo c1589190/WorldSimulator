@@ -520,6 +520,7 @@ export interface EconomyMarket extends MapMarket {
   readonly country_id: Id;
   readonly province_count: number;
   readonly reference_prices: Readonly<Record<Id, number>>;
+  readonly decree?: CanonicalWorldSnapshot["market_zones"][Id]["decree"];
 }
 
 export interface EconomyIndicators {
@@ -533,6 +534,11 @@ export interface EconomyIndicators {
   readonly loan_rate: number | null;
   readonly deposit_rate: number | null;
   readonly price_index: number | null;
+  readonly unemployment_rate?: number | null;
+  readonly avg_l1_satisfaction?: number | null;
+  readonly fiscal_shortfall?: number | null;
+  readonly suspended_banks?: number | null;
+  readonly lolr_issued?: number | null;
 }
 
 export interface EconomyTimePoint {
@@ -588,6 +594,7 @@ export interface EconomyBank {
   readonly deposit_rate: number;
   readonly loan_rate: number;
   readonly suspended: boolean;
+  readonly cash_by_currency?: Readonly<Record<Id, number>>;
   readonly depositors: readonly { readonly id: Id; readonly name: string; readonly amount: number }[];
   readonly borrowers: readonly { readonly id: Id; readonly name: string; readonly loan: Readonly<
     Omit<Extract<CanonicalWorldSnapshot["actors"][Id], { actor_type: "credit_pool" }>["loans_out"][Id],
@@ -602,6 +609,7 @@ export interface EconomyAccount {
   readonly market_zone_id: Id;
   readonly currency: Id | null;
   readonly cash: number;
+  readonly cash_by_currency?: Readonly<Record<Id, number>>;
   readonly deposits: number;
   readonly loans: number;
   readonly statement: CanonicalWorldSnapshot["sna_actor_logs"][number] | null;
@@ -616,6 +624,7 @@ export interface CountryEconomyView {
   readonly goods: readonly EconomyGood[];
   readonly state_economy?: NonNullable<CanonicalWorldSnapshot["state_economy"]>[Id];
   readonly fiscal_reports: NonNullable<CanonicalWorldSnapshot["fiscal_reports"]>;
+  readonly market_reports?: NonNullable<CanonicalWorldSnapshot["market_reports"]>;
   readonly banks: readonly EconomyBank[];
   readonly units: readonly EconomyUnit[];
   readonly accounts: readonly EconomyAccount[];
@@ -641,6 +650,8 @@ export interface MarketDetailView {
   readonly population: readonly PopulationRow[];
   readonly banks: readonly EconomyBank[];
   readonly regulation?: NonNullable<CanonicalWorldSnapshot["state_economy"]>[Id]["regulation"];
+  readonly decree?: CanonicalWorldSnapshot["market_zones"][Id]["decree"];
+  readonly market_reports?: NonNullable<CanonicalWorldSnapshot["market_reports"]>;
   readonly links: readonly MapLink[];
 }
 

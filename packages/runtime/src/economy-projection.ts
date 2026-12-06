@@ -32,6 +32,8 @@ interface Access {
   scoped: boolean;
   market: (id: Id) => boolean;
   country: (id: Id) => boolean;
+  fiscal: (countryId: Id) => boolean;
+  marketFiscal: (zoneId: Id) => boolean;
 }
 
 export function economyAccess(world: World, role: WorkbenchMap["audience"], scope?: VisibilityScope, packet?: BriefingPacket): Access {
@@ -44,10 +46,31 @@ export function economyAccess(world: World, role: WorkbenchMap["audience"], scop
   const markets = new Set<Id>(Object.keys(packet?.map?.markets ?? {}));
   if (scope && (accounts || production)) for (const actor of actors) markets.add(actor.market_zone_id);
   const money = scope ? packet?.monetary : currenciesAt(world);
-  return { actors, accounts, sna, production, money, permit, packet, scoped: Boolean(scope),
-    market: (id: Id) => (!scope || markets.has(id)),
+  const scoped = Boolean(scope);
+  const market = (id: Id) => (!scope || markets.has(id));
+  const fiscal = (countryId: Id) => {
+    if (!scoped) return true;
+    if (!accounts && !sna) return false;
+    const treasuryId = world.state_economy?.[countryId]?.tax_code.treasury_id;
+    const treasury = treasuryId ? world.actors[treasuryId] : undefined;
+    return Boolean(treasury && permit(treasury));
+  };
+  const marketFiscal = (zoneId: Id) => {
+    if (!scoped) return true;
+    if (!market(zoneId)) return false;
+    const zone = world.market_zones[zoneId];
+    if (!zone) return false;
+    if (fiscal(zone.country_id)) return true;
+    const fiscalAccountId = zone.decree?.fiscal_account_id;
+    const fiscalActor = fiscalAccountId ? world.actors[fiscalAccountId] : undefined;
+    return Boolean(fiscalActor && permit(fiscalActor));
+  };
+  return { actors, accounts, sna, production, money, permit, packet, scoped,
+    market,
     country: (id: Id) => actors.some(actor => actor.country_id === id) ||
-      Object.values(world.market_zones).some(zone => zone.country_id === id && (!scope || markets.has(zone.id))) };
+      Object.values(world.market_zones).some(zone => zone.country_id === id && (!scope || markets.has(zone.id))),
+    fiscal,
+    marketFiscal };
 }
 
 function currencyRate(currency: Id | null, money?: WorkbenchCurrency) {
@@ -66,6 +89,7 @@ export function marketSummary(world: World, zone: World["market_zones"][Id], acc
   return { id: zone.id, name: zone.name, country_id: zone.country_id, currency: zone.currency,
     province_count: Object.values(provinces ?? {}).filter(item => item.market_zone_id === zone.id).length,
     ...(quotes == null ? {} : { exchange_rate: quotes }), ...(prices ? { prices } : {}),
+    ...(zone.decree ? { decree: zone.decree } : {}),
     reference_prices: rate == null ? {} : Object.fromEntries(Object.entries(prices ?? {}).map(([id, price]) => [id, price * rate])) };
 }
 
@@ -92,11 +116,12 @@ export function economyPoint(node: TimelineNode, access: Access, country: Id, ma
   }));
   const unitIds = new Set(units.map(unit => unit.id));
   const unitRows = access.sna ? currentRows(world.sna_unit_logs, world).filter(row => unitIds.has(String(row.unit_id))) : [];
-  const fiscal = !access.scoped ? world.fiscal_reports?.filter(row => row.country_id === country).at(-1) : undefined;
+  const canReadFiscal = access.fiscal(country);
+  const fiscal = canReadFiscal ? world.fiscal_reports?.filter(row => row.country_id === country).at(-1) : undefined;
   const fiscalRate = currencyRate(typeof fiscal?.currency === "string" ? fiscal.currency : null, access.money);
   const fiscalValue = (key: string) => numeric(fiscal?.[key]) === null || fiscalRate === null ? null : Number(fiscal?.[key]) * fiscalRate;
   const treasuryId = world.state_economy?.[country]?.tax_code.treasury_id;
-  const treasury = !access.scoped ? actors.find(actor => actor.id === treasuryId) : undefined;
+  const treasury = canReadFiscal ? actors.find(actor => actor.id === treasuryId) : undefined;
   const rates = actors.flatMap(actor => actor.actor_type === "credit_pool" && access.accounts ? [{
     actor, loans: sum(Object.values(actor.loans_out).map(loan => loan.principal)) * (currencyRate(actor.currency ?? null, access.money) ?? 0),
     deposits: sum(amounts(actor.deposits_in)) * (currencyRate(actor.currency ?? null, access.money) ?? 0),
@@ -121,6 +146,11 @@ export function economyPoint(node: TimelineNode, access: Access, country: Id, ma
       tax: fiscalValue("tax_total"), spending: fiscalValue("spend_total"), fiscal_balance: fiscalValue("fiscal_balance"),
       public_debt: fiscalValue("sovereign_debt_outstanding"), price_index: averages.length ? sum(averages) / averages.length : null,
       loan_rate: weightedRate("loans", "base_interest_rate"), deposit_rate: weightedRate("deposits", "deposit_interest_rate"),
+      unemployment_rate: numeric(fiscal?.unemployment_rate),
+      avg_l1_satisfaction: numeric(fiscal?.avg_l1_satisfaction),
+      fiscal_shortfall: fiscalValue("fiscal_shortfall"),
+      suspended_banks: numeric(fiscal?.suspended_banks),
+      lolr_issued: fiscalValue("lolr_issued"),
     },
   };
 }
@@ -206,6 +236,7 @@ export function economyBanks(world: World, access: Access, country: Id, market?:
       equity: actor.capital_equity, reserve_ratio: actor.reserve_ratio, cash_to_deposits: deposits > 0 ? actor.cash / deposits : null,
       capital_ratio: loanTotal > 0 ? actor.capital_equity / loanTotal : null, min_capital_ratio: actor.min_capital_ratio,
       deposit_rate: actor.deposit_interest_rate, loan_rate: actor.base_interest_rate, suspended: actor.liquidity_suspended ?? false,
+      ...(actor.cash_by_currency && Object.keys(actor.cash_by_currency).length > 0 ? { cash_by_currency: { ...actor.cash_by_currency } } : {}),
       depositors: Object.entries(actor.deposits_in).flatMap(([id, amount]) => {
         const owner = world.actors[id];
         return owner && access.permit(owner) ? [{ id, name: owner.name, amount }] : [];
@@ -225,7 +256,10 @@ export function economyAccounts(world: World, access: Access, country: Id): Econ
     const statement = access.sna ? rows.get(actor.id) ?? null : null;
     if (!access.accounts && !statement) return [];
     return [{ id: actor.id, name: actor.name, kind: actor.actor_type, market_zone_id: actor.market_zone_id,
-      currency: actor.currency ?? null, cash: actor.cash, deposits: sum(amounts(actor.deposits)), loans: sum(amounts(actor.loans)), statement }];
+      currency: actor.currency ?? null, cash: actor.cash,
+      ...(access.accounts && actor.cash_by_currency && Object.keys(actor.cash_by_currency).length > 0
+        ? { cash_by_currency: { ...actor.cash_by_currency } } : {}),
+      deposits: sum(amounts(actor.deposits)), loans: sum(amounts(actor.loans)), statement }];
   });
 }
 

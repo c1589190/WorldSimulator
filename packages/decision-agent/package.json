@@ -6,7 +6,9 @@
   "exports": {
     ".": "./dist/decision-agents.js",
     "./workspace": "./dist/workspace.js",
-    "./search": "./dist/search/index.js"
+    "./search": "./dist/search/index.js",
+    "./tools": "./dist/tools.js",
+    "./ooc-feedback": "./dist/ooc-feedback.js"
   },
   "dependencies": {
     "@worldsim/runtime": "0.1.0",
