@@ -292,3 +292,151 @@ test("createFileAgentContextProvider and HTTP /agent-context endpoints enforce r
   const obsSeats = await fetch(`${base}/observe/agent-context/seats`);
   assert.equal(obsSeats.status, 200);
 });
+
+test("adjudicateFrozenRound supports TransferMoney target/alias normalization, annual->monthly rate, multi-command clauses, and concurrent translation", async t => {
+  const dir = makeTempDir("gm-translate-v2-");
+  const unmappedStore = new UnmappedOrdersStore(join(dir, "unmapped.jsonl"));
+
+  const world = newWorld();
+  world.economy_month = 1;
+  world.market_zones.A = { ...zone("A", { grain: 2 }, "A"), currency: "CURA" };
+  world.market_zones.B = { ...zone("B", { grain: 2 }, "B"), currency: "CURB" };
+  world.nodes.A = node("A", "A", "A");
+  world.nodes.B = node("B", "B", "B");
+  world.actors["treasury-A"] = actor("treasury-A", "A", { country_id: "A", org_kind: "treasury", currency: "CURA", cash: 500 });
+  world.actors["workers-A"] = actor("workers-A", "A", { country_id: "A", currency: "CURA", cash: 10 });
+  world.actors["services-A"] = actor("services-A", "A", { country_id: "A", currency: "CURA", cash: 10 });
+  world.actors["treasury-B"] = actor("treasury-B", "B", { country_id: "B", org_kind: "treasury", currency: "CURB", cash: 500 });
+  world.actors["workers-B"] = actor("workers-B", "B", { country_id: "B", currency: "CURB", cash: 10 });
+  world.state_economy = {
+    A: {
+      country_id: "A", tax_code: { corporate_profit_tax: 0.2, treasury_id: "treasury-A" }, budget: null,
+      central_bank: {
+        issuer_org_id: "treasury-A", policy_rate: 0.005, discount_window_enabled: true,
+        lolr_collateral_haircut: 0.2, lolr_monthly_limit: 50, min_reserve_ratio: 0.1,
+        deposit_insurance: true, monetization_limit_per_quarter: 20, fx_regime: "floating",
+      },
+      regulation: { minimum_wages: {} }, sovereign_bonds: {},
+    },
+    B: {
+      country_id: "B", tax_code: { corporate_profit_tax: 0.2, treasury_id: "treasury-B" }, budget: null,
+      central_bank: {
+        issuer_org_id: "treasury-B", policy_rate: 0.005, discount_window_enabled: true,
+        lolr_collateral_haircut: 0.2, lolr_monthly_limit: 50, min_reserve_ratio: 0.1,
+        deposit_insurance: true, monetization_limit_per_quarter: 20, fx_regime: "floating",
+      },
+      regulation: { minimum_wages: {} }, sovereign_bonds: {},
+    },
+  };
+  world.mandates["m-rate-a"] = mandate("m-rate-a", "A", "set_policy_rate", "treasury-A");
+  world.mandates["m-tx-a"] = mandate("m-tx-a", "treasury-A", "transfer_money", "treasury-A");
+  world.mandates["m-tx-b"] = mandate("m-tx-b", "treasury-B", "transfer_money", "treasury-B");
+
+  const runtime = new CampaignRuntime(":memory:");
+  t.after(() => runtime.close());
+  const host = runtime.initialize({
+    spectators_enabled: false,
+    seats: [
+      { seat_id: "A-exec", tier: 2, actor_ids: ["treasury-A"], mandate_ids: ["m-rate-a", "m-tx-a"] },
+      { seat_id: "B-exec", tier: 2, actor_ids: ["treasury-B"], mandate_ids: ["m-tx-b"] },
+    ],
+    scopes: [
+      { scope_id: "sa", seat_id: "A-exec", owned_actor_ids: ["treasury-A"], intel_channels: [], allowed_query_views: ["accounts", "mandates"] },
+      { scope_id: "sb", seat_id: "B-exec", owned_actor_ids: ["treasury-B"], intel_channels: [], allowed_query_views: ["accounts", "mandates"] },
+    ],
+  }, world, "1936-01-01");
+
+  const tokA = runtime.bindSeat(host, "main", "A-exec", "op/A", "ai_agent").active_session_token;
+  const tokB = runtime.bindSeat(host, "main", "B-exec", "op/B", "ai_agent").active_session_token;
+  const plan = runtime.prepareRound(host, "main");
+  runtime.lockRoundBase(host, plan.round_id);
+  const drafts = runtime.deliveryDrafts(host, "main").map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+  runtime.approveDeliveries(host, drafts);
+  runtime.deliver(host, drafts);
+  const anchor = runtime.openIntake(host, plan.round_id, new Date(Date.now() + 60_000).toISOString());
+
+  runtime.submit(tokA, {
+    branch: "main", turn: anchor.turn, base_node_hash: anchor.base_node_hash, round_id: plan.round_id,
+    submission_id: "sub-a", seat_id: "A-exec", submission_status: "submitted",
+    items: [
+      { item_id: "a-rate", raw_order: "将年利率下调至 6%" },
+      { item_id: "a-split", raw_order: "分别向 workers-A 拨款 30、向 services-A 拨款 20" },
+    ],
+  });
+  runtime.submit(tokB, {
+    branch: "main", turn: anchor.turn, base_node_hash: anchor.base_node_hash, round_id: plan.round_id,
+    submission_id: "sub-b", seat_id: "B-exec", submission_status: "submitted",
+    items: [
+      { item_id: "b-tx", raw_order: "向 workers-B 转账 40" },
+    ],
+  });
+  runtime.freeze(host, "main");
+  const input = runtime.adjudicationInput(host, "main");
+  const head = runtime.worldView(host, "main");
+
+  const gmRelay = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const payload = JSON.parse(body.messages[1].content);
+    res.setHeader("Content-Type", "application/json");
+    if (payload.seat_id === "A-exec") {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              translations: [{
+                item_id: "a-split",
+                mapped: true,
+                outcome: "approved",
+                commands: [
+                  { op_type: "TransferMoney", mandate_id: "m-tx-a", target_id: "workers-A", payload: { qty: 30 } },
+                  { op_type: "TransferMoney", mandate_id: "m-tx-a", target_id: "treasury-A", payload: { to: "services-A", amount: 20 } },
+                ],
+              }],
+            }),
+          },
+        }],
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            translations: [{
+              item_id: "b-tx",
+              mapped: true,
+              outcome: "approved",
+              command: { op_type: "TransferMoney", mandate_id: "m-tx-b", target_id: "workers-B", payload: { amount: 40 } },
+            }],
+          }),
+        },
+      }],
+    }));
+  });
+  t.after(() => new Promise(resolveClose => gmRelay.close(resolveClose)));
+  const gmBase = await listen(gmRelay);
+
+  const adjudicated = await adjudicateFrozenRound({
+    world: head.snapshot,
+    input,
+    seatOperators: { "A-exec": "op/A", "B-exec": "op/B" },
+    mode: "hybrid",
+    bundleId: "bundle-v2",
+    concurrency: 2,
+    llm: { baseUrl: gmBase, apiKey: "gm-key", model: "gm-model" },
+    unmappedStore,
+  });
+
+  assert.equal(adjudicated.bundle.rules_version, "dynamic-market-v2");
+  assert.equal(adjudicated.translated_count, 4);
+  assert.equal(adjudicated.unmapped.length, 0);
+  assert.equal(adjudicated.bundle.commands[0].op_type, "SetPolicyRate");
+  assert.equal(adjudicated.bundle.commands[0].payload.policy_rate, 0.005);
+  assert.equal(adjudicated.bundle.commands[1].authority_claim.target_id, "treasury-A");
+  assert.equal(adjudicated.bundle.commands[1].payload.recipient, "workers-A");
+  assert.equal(adjudicated.bundle.commands[2].payload.recipient, "services-A");
+  assert.equal(adjudicated.bundle.commands[3].authority_claim.target_id, "treasury-B");
+  assert.equal(adjudicated.bundle.commands[3].payload.recipient, "workers-B");
+});

@@ -631,6 +631,13 @@ export interface CountryEconomyView {
   readonly units: readonly EconomyUnit[];
   readonly accounts: readonly EconomyAccount[];
   readonly external: Pick<WorkbenchLedger, "fx_book" | "external_cash_flows" | "settlements" | "trade_constraints">;
+  readonly units_meta?: {
+    readonly currency: Id | null;
+    readonly policy_rate_period: "monthly_decimal";
+    readonly policy_rate_example: string;
+    readonly wage_basis: string;
+    readonly good_units: Readonly<Record<Id, string>>;
+  };
 }
 
 export interface MarketDetailView {
@@ -838,6 +845,7 @@ export interface ActivityDigestPayload {
   readonly sim_date: string;
   readonly public_statements: readonly ActivityFeedEntry[];
   readonly direct_messages: readonly ActivityFeedEntry[];
+  readonly domestic_initiatives?: readonly ActivityFeedEntry[];
 }
 
 export interface ActivityRoundSummary {
@@ -850,6 +858,13 @@ export interface ActivityRoundSummary {
   readonly state: "open" | "closed";
   readonly seats: readonly Id[];
   readonly submitted_seats: readonly Id[];
+  readonly stats?: {
+    readonly active_seats: number;
+    readonly quiet_seats: number;
+    readonly public_statements: number;
+    readonly direct_messages: number;
+    readonly gm_initiatives: number;
+  };
 }
 
 export interface ActivitySeatStatusResult {

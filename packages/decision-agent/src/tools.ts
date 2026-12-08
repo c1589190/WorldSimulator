@@ -57,9 +57,17 @@ function defineTool<S extends z.ZodType>(
   };
 }
 
+export interface ScopedToolkitHints {
+  readonly allowedViews?: readonly string[] | undefined;
+  readonly viewEntityIds?: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly counterpartySeatIds?: readonly string[] | undefined;
+  readonly gmManagedCountries?: readonly string[] | undefined;
+}
+
 export class AgentToolkit {
   private readonly registry = new Map<string, RegisteredTool>();
   private readonly maxResultChars: number;
+  private readonly scopedHints?: ScopedToolkitHints | undefined;
   private readonly traces: AgentToolTraceEntry[] = [];
   private readonly errorLog: AgentToolErrorEntry[] = [];
 
@@ -75,8 +83,10 @@ export class AgentToolkit {
     readonly workspace?: SeatWorkspace | undefined;
     readonly webResearch?: WebResearchTool | undefined;
     readonly maxResultChars?: number | undefined;
+    readonly scopedHints?: ScopedToolkitHints | undefined;
   }) {
-    this.maxResultChars = Math.max(1000, options.maxResultChars ?? 16_000);
+    this.maxResultChars = Math.max(1000, options.maxResultChars ?? 12_000);
+    this.scopedHints = options.scopedHints;
     const { branch, seatId, roundId, simDate, dryRun, callMcp, workspace, webResearch } = options;
     const mode = options.mode ?? "decision";
     const includeRestrictedQueries = !(mode === "activity" && options.restrictToActivityPublic);
@@ -498,6 +508,37 @@ export class AgentToolkit {
     return this.traces;
   }
 
+  private scopeErrorHint(tool: string, args: unknown): string | undefined {
+    const obj = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : undefined;
+    if (tool === "world_query_scoped") {
+      const view = typeof obj?.view === "string" ? obj.view : undefined;
+      const allowed = this.scopedHints?.allowedViews;
+      if (view && allowed && !allowed.includes(view)) {
+        return `视图 "${view}" 不在本席获准视图列表 [${allowed.join(", ")}] 内。`;
+      }
+      const entityIds = view ? this.scopedHints?.viewEntityIds?.[view] : undefined;
+      if (view === "map" && obj?.id !== undefined) {
+        return "map 视图不支持传入 id 参数，请省略 id 直接调用。";
+      }
+      const idPreview = entityIds && entityIds.length > 0
+        ? ` 当前视图已知合法 ID 示例: [${entityIds.slice(0, 25).join(", ")}]${entityIds.length > 25 ? ` (共${entityIds.length}项)` : ""}`
+        : "";
+      return `请检查 view 是否在 [${allowed?.join(", ") ?? "accounts,forces,logistics,mandates,intel,sna,map"}] 内，或省略 id 直接查询全部条目。${idPreview}`;
+    }
+    if (tool === "diplomacy_make_offer") {
+      const peers = this.scopedHints?.counterpartySeatIds;
+      const gmCountries = this.scopedHints?.gmManagedCountries;
+      const peerNote = peers && peers.length > 0
+        ? `本轮可发盘的活跃决策席位仅限: [${peers.join(", ")}]。`
+        : "仅可向本轮处于开放受理状态的活跃决策席位发送正式提议。";
+      const gmNote = gmCountries && gmCountries.length > 0
+        ? `以下国家由 GM 代管、无独立外交席位: [${gmCountries.join(", ")}]，对其外交通告请在决策单条款中直接提交 GM。`
+        : "";
+      return `${peerNote}${gmNote}`;
+    }
+    return undefined;
+  }
+
   async execute(name: string, rawArgs: string, signal?: AbortSignal): Promise<AgentToolExecution> {
     const start = Date.now();
     const tool = this.registry.get(name);
@@ -546,9 +587,17 @@ export class AgentToolkit {
           : err instanceof Error
             ? err.message.slice(0, 300)
             : "工具执行失败";
+      const hint = err instanceof RuntimeMcpError && err.code === "ERR_SCOPE"
+        ? this.scopeErrorHint(name, validated.data)
+        : undefined;
       this.errorLog.push({ tool: name, error });
       this.traces.push({ tool: name, ok: false, duration_ms: Date.now() - start });
-      return { ok: false, tool: name, output: JSON.stringify({ ok: false, error }), error };
+      return {
+        ok: false,
+        tool: name,
+        output: JSON.stringify({ ok: false, error, ...(hint ? { hint } : {}) }),
+        error,
+      };
     }
   }
 }

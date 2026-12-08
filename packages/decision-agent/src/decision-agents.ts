@@ -50,6 +50,12 @@ export interface OocFeedbackOptions {
   readonly apiKey?: string | undefined;
 }
 
+export interface DiplomacyCounterparty {
+  readonly seat_id: string;
+  readonly country?: string | undefined;
+  readonly role?: string | undefined;
+}
+
 export interface DecisionAgentOptions {
   readonly runtime: string;
   readonly branch: string;
@@ -66,6 +72,8 @@ export interface DecisionAgentOptions {
   readonly workspaceLimits?: WorkspaceLimits | undefined;
   readonly webResearch?: WebResearchTool | undefined;
   readonly oocFeedback?: OocFeedbackOptions | undefined;
+  readonly gmManagedCountries?: readonly string[] | undefined;
+  readonly diplomacyCounterparties?: readonly DiplomacyCounterparty[] | undefined;
 }
 
 export interface PoliticalOutcomeSummary {
@@ -159,8 +167,13 @@ mode_hint 可省略或用 strict。item_id 在本单内唯一。弃权用 {"subm
 
 const toolEnabledSystemPrompt = `${systemPrompt}
 
-你可以先按需调用工具核查本国宏观/财政/市场/人口/产能数据、查阅或更新沙盒工作区备注（working-notes/ 与 drafts/）、发起/回复正式外交提议，或检索1936年历史经济背景（严禁查询未来年份剧透）。
-注意：不要在未看清现状前盲目下达指令；但也要控制工具调用次数，完成研判并记好必要工作备注后，最终请停止调用工具并直接返回一个合法的 JSON 决策单对象（不要额外包裹说明文字）。`;
+你可以先按需调用工具核查本国宏观/财政/市场/人口/产能数据、查阅或更新沙盒工作区备注（working-notes/ 与 drafts/）、发起/回复正式外交提议。
+执行与查询规范：
+1. 若历史 1936 年宏观、贸易或外交背景有助决策，可主动调用 web_search 检索公开资料（严禁查询未来年份剧透）。
+2. 每条 item 尽量只表达一个独立可执行动作（如两笔独立转账或两条通道关税请拆成两个 item_id），避免把未支持的长期考察与已授权操作混写在同一条目中导致整条被挂起。
+3. 政策利率（policy_rate）为月度小数（如 0.005 约合年化 6%，硬上限 0.25）；下达指令时请优先引用 context.scope_guide 或查询结果中的准确 mandate_id、actor_id、市场区与通道 ID。
+4. 仅向 context.scope_guide.diplomacy_counterparties 列出的活跃席位调用 diplomacy_make_offer；GM 代管国家无独立发盘席位。
+5. 控制工具调用步数并保留紧凑研判笔记后，最终停止调用工具并直接返回一个合法 JSON 决策单对象（勿额外输出解释文本）。`;
 
 interface SeatContext {
   campaign_id: string;
@@ -389,12 +402,38 @@ export async function runDecisionAgents(
         ...(seat.country ? { country: seat.country } : {}),
         ...(seat.office ? { office: seat.office } : {}),
       });
+      const allowedViews = [
+        ...Object.keys(briefing.views),
+        ...(briefing.intel.length > 0 ? ["intel"] : []),
+        ...(briefing.map ? ["map"] : []),
+      ];
+      const viewEntityIds = Object.fromEntries(
+        Object.entries(briefing.views).map(([viewName, rows]) => [
+          viewName,
+          (rows ?? [])
+            .map(entry => (entry && typeof entry === "object" && "id" in entry ? String((entry as { id: unknown }).id) : ""))
+            .filter(Boolean)
+            .slice(0, 80),
+        ]),
+      );
+      const diplomacyCounterparties = (options.diplomacyCounterparties ?? seats.map(other => ({
+        seat_id: other.id,
+        ...(other.country ? { country: other.country } : {}),
+        ...(other.role ? { role: other.role } : {}),
+      }))).filter(other => other.seat_id !== seat.id);
+      const scopeGuide = {
+        allowed_views: allowedViews,
+        view_entity_ids: viewEntityIds,
+        diplomacy_counterparties: diplomacyCounterparties,
+        ...(options.gmManagedCountries?.length ? { gm_managed_countries: options.gmManagedCountries } : {}),
+      };
       const contextObj: Record<string, unknown> = {
         prior,
         information,
         standing,
         briefing: { ...briefing, deadline: round.deadline },
         offers,
+        scope_guide: scopeGuide,
         ...(workspaceSummary ? { workspace: workspaceSummary } : {}),
       };
       const context = JSON.stringify(contextObj);
@@ -413,7 +452,7 @@ export async function runDecisionAgents(
             baseUrl: oocBaseUrl,
             apiKey: oocApiKey,
             model: oocModel,
-            timeoutMs: Math.min(options.timeoutMs, 60_000),
+            timeoutMs: Math.min(options.timeoutMs, 180_000),
             signal,
             store: oocStore,
             context: {
@@ -543,6 +582,12 @@ export async function runDecisionAgents(
         callMcp: call,
         workspace: seatWorkspace,
         webResearch: options.webResearch,
+        scopedHints: {
+          allowedViews,
+          viewEntityIds,
+          counterpartySeatIds: diplomacyCounterparties.map(p => p.seat_id),
+          gmManagedCountries: options.gmManagedCountries,
+        },
       });
       const promptHash = version([toolEnabledSystemPrompt, "decision-context-v3-tools"]);
       const conversation: ChatMessage[] = [

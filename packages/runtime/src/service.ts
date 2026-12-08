@@ -1572,10 +1572,18 @@ export class CampaignRuntime {
           const holder = world.actors[bond.holder_id];
           return !holder || !fxReserve(holder);
         })) } : state;
+      const unitsMeta = {
+        currency: current.markets.find(m => m.currency)?.currency ?? (typeof fiscal.at(-1)?.currency === "string" ? String(fiscal.at(-1)!.currency) : null),
+        policy_rate_period: "monthly_decimal" as const,
+        policy_rate_example: "0.005 ≈ 年化 6%，硬上限 0.25",
+        wage_basis: "本国货币/工时（或按人口月度统计口径）",
+        good_units: this.#measurements()?.good_units ?? {},
+      };
       return { audience: role, country_id: country, current, series, goods: economyGoods(world, ids, this.#measurements()),
         ...(access.money ? { monetary: access.money } : {}), ...(safeState ? { state_economy: safeState } : {}),
         fiscal_reports: fiscal, ...(marketReports.length ? { market_reports: marketReports } : {}),
         banks: economyBanks(world, access, country), units, accounts: economyAccounts(world, access, country),
+        units_meta: unitsMeta,
         external: { ...(role === "host" && world.monetary?.order_book ? { fx_book: world.monetary.order_book } : {}),
           settlements: role === "spectator" ? settlements.map(row => ({ ...row,
             payments: row.payments.map(({ recipient_id: _recipient, ...payment }) => payment) })) : settlements,
@@ -2295,10 +2303,28 @@ export class CampaignRuntime {
 
   #activityRoundSummary(row: Row): ActivityRoundSummary {
     const roundId = String(row.activity_round_id);
-    const submittedSeats = this.#store.rows(
-      "SELECT seat FROM activity_submissions WHERE activity_round_id=? ORDER BY seat",
+    const subRows = this.#store.rows(
+      "SELECT seat, submission_json FROM activity_submissions WHERE activity_round_id=? ORDER BY seat",
       roundId,
-    ).map(item => String(item.seat));
+    );
+    const submittedSeats = subRows.map(item => String(item.seat));
+    let activeSeats = 0;
+    let quietSeats = 0;
+    let publicStatements = 0;
+    let directMessages = 0;
+    let gmInitiatives = 0;
+    for (const subRow of subRows) {
+      const sub = json<ActivitySubmission>(subRow, "submission_json");
+      if (sub.activity_status === "quiet") quietSeats += 1;
+      else activeSeats += 1;
+      for (const item of sub.items) {
+        if (item.visibility === "public") publicStatements += 1;
+        else if (item.visibility === "direct") directMessages += 1;
+        if (item.visibility === "gm_only" || item.kind === "policy_initiative" || item.kind === "local_petition") {
+          gmInitiatives += 1;
+        }
+      }
+    }
     return {
       activity_round_id: roundId,
       branch: String(row.branch),
@@ -2309,6 +2335,13 @@ export class CampaignRuntime {
       state: row.state === "closed" ? "closed" : "open",
       seats: json<Id[]>(row, "seats_json"),
       submitted_seats: submittedSeats,
+      stats: {
+        active_seats: activeSeats,
+        quiet_seats: quietSeats,
+        public_statements: publicStatements,
+        direct_messages: directMessages,
+        gm_initiatives: gmInitiatives,
+      },
     };
   }
 
@@ -2542,19 +2575,23 @@ export class CampaignRuntime {
 
       let relayedMessages = 0;
       const relayToInboxes = options.relay_to_inboxes ?? true;
-      if (relayToInboxes && (publicStatements.length > 0 || directMessages.length > 0)) {
+      if (relayToInboxes && (publicStatements.length > 0 || directMessages.length > 0 || gmInitiatives.length > 0)) {
         const allBindings = this.#store.rows("SELECT seat FROM seat_operator_bindings WHERE branch=? ORDER BY seat", branch);
         for (const rowBinding of allBindings) {
           const b = this.#communication.binding(branch, String(rowBinding.seat));
           if (!b || !this.#liveBinding(b)) continue;
           const target = bindingAudience(b);
-          const seatCountry = this.#seatCountryAndKind(node, target.seat).country;
+          const seatMeta = this.#seatCountryAndKind(node, target.seat);
+          const seatCountry = seatMeta.country;
           const seatDirect = directMessages.filter(e => e.item.target_seat_id === target.seat);
           const relevantPublic = publicStatements.filter(e =>
             e.seat_id !== target.seat &&
             (e.country === seatCountry || e.item.kind === "public_statement" || e.item.kind === "diplomatic_note"),
           );
-          if (seatDirect.length === 0 && relevantPublic.length === 0) continue;
+          const domesticInitiatives = seatMeta.seat_kind !== "political_actor"
+            ? gmInitiatives.filter(e => e.seat_id !== target.seat && seatCountry !== null && e.country === seatCountry)
+            : [];
+          if (seatDirect.length === 0 && relevantPublic.length === 0 && domesticInitiatives.length === 0) continue;
 
           const digestPayload: ActivityDigestPayload = {
             activity_round_id: activityRoundId,
@@ -2562,6 +2599,7 @@ export class CampaignRuntime {
             sim_date: String(row.sim_date),
             public_statements: relevantPublic,
             direct_messages: seatDirect,
+            ...(domesticInitiatives.length > 0 ? { domestic_initiatives: domesticInitiatives } : {}),
           };
           this.#ensurePreActivityInvitationsDelivered(branch, target.seat, target.participant);
           const draft = this.#communication.add({

@@ -8,9 +8,11 @@ import { after, test } from "node:test";
 import { newWorld } from "@worldsim/core";
 import { actor, node, zone } from "../../core/test/fixtures.mjs";
 import { CampaignRuntime, createRuntimeServer } from "@worldsim/runtime";
-import { OocFeedbackStore } from "../dist/ooc-feedback.js";
+import { RuntimeMcpError } from "@worldsim/runtime/seat-client";
+import { OocFeedbackStore, collectOocFeedback } from "../dist/ooc-feedback.js";
 import { WebResearchTool } from "../dist/search/index.js";
 import { runDecisionAgents } from "../dist/decision-agents.js";
+import { AgentToolkit } from "../dist/tools.js";
 
 const tempDirs = [];
 
@@ -444,4 +446,67 @@ test("dual-hatted political+economic seat executes both tracks, routes models pe
     { model: "model-econ-fast", hasTools: false },
   ]);
   assert.equal(runtime.politicalRequests(host, "main", "bill").length, 1);
+});
+
+test("AgentToolkit provides ERR_SCOPE hints and collectOocFeedback distinguishes post_decision vs post_turn prompts", async t => {
+  const dir = makeTempDir("toolkit-ooc-hints-");
+  const toolkit = new AgentToolkit({
+    branch: "main",
+    seatId: "government:FR/FR/premier",
+    roundId: "r1",
+    dryRun: false,
+    callMcp: async (tool) => {
+      throw new RuntimeMcpError(tool, "ERR_SCOPE");
+    },
+    scopedHints: {
+      allowedViews: ["accounts", "mandates"],
+      viewEntityIds: { accounts: ["FR-NORTH/treasury"] },
+      counterpartySeatIds: ["government:DE/DE/head"],
+      gmManagedCountries: ["BE", "NL"],
+    },
+  });
+
+  const viewErr = await toolkit.execute("world_query_scoped", JSON.stringify({ view: "accounts", id: "bad-id" }));
+  assert.equal(viewErr.ok, false);
+  const viewPayload = JSON.parse(viewErr.output);
+  assert.match(viewPayload.hint, /FR-NORTH\/treasury/);
+
+  const offerErr = await toolkit.execute("diplomacy_make_offer", JSON.stringify({
+    request_id: "req-1",
+    recipient: "government:RO/RO/premier",
+    proposal: "trade pact",
+  }));
+  assert.equal(offerErr.ok, false);
+  const offerPayload = JSON.parse(offerErr.output);
+  assert.match(offerPayload.hint, /government:DE\/DE\/head/);
+  assert.match(offerPayload.hint, /BE, NL/);
+
+  const prompts = [];
+  const oocRelay = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    prompts.push(body.messages[0].content);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ overall_assessment: "ok", items: [] }) } }],
+    }));
+  });
+  t.after(() => new Promise(resolveClose => oocRelay.close(resolveClose)));
+  const oocBase = await listen(oocRelay);
+  const store = new OocFeedbackStore(join(dir, "ooc.jsonl"));
+
+  await collectOocFeedback({
+    baseUrl: oocBase, apiKey: "k", model: "m", store,
+    context: { campaign_id: "c1", seat_id: "s1", round_id: "r1", stage: "post_decision" },
+  });
+  await collectOocFeedback({
+    baseUrl: oocBase, apiKey: "k", model: "m", store,
+    context: { campaign_id: "c1", seat_id: "s1", round_id: "r1", stage: "post_turn" },
+  });
+
+  assert.match(prompts[0], /post_decision/);
+  assert.match(prompts[0], /GM 尚未裁决/);
+  assert.match(prompts[1], /post_turn/);
+  assert.match(prompts[1], /回合已结算/);
 });

@@ -27,6 +27,7 @@ const { values } = parseArgs({
     profiles: { type: "string" },
     "gm-mode": { type: "string", default: "hybrid" },
     "gm-model": { type: "string" },
+    "economy-version": { type: "string", default: "dynamic-market-v2" },
     "enable-search": { type: "boolean", default: false },
     "ooc-feedback": { type: "boolean", default: true },
     concurrency: { type: "string", default: "4" },
@@ -48,7 +49,7 @@ const { values } = parseArgs({
 if (values.help) {
   process.stdout.write(
     "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--quarters 2] [--countries DE,GB,FR,US] " +
-    "[--profiles <分席模型覆写 JSON>] [--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] [--enable-search] " +
+    "[--profiles <分席模型覆写 JSON>] [--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] [--economy-version dynamic-market-v2|fixed-v1] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
     "[--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
     "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] " +
@@ -66,8 +67,12 @@ const maxPoliticalPerCountry = Number(values["max-political-per-country"]);
 const includePoliticalSeats = values["include-political-seats"];
 const timeoutMs = Number(values["timeout-ms"]);
 const gmMode = values["gm-mode"];
+const economyVersion = values["economy-version"];
 if (!Number.isInteger(quarters) || quarters < 1 || quarters > 24) throw new Error("--quarters 须为 1..24 整数");
 if (!["hybrid", "llm", "deterministic"].includes(gmMode)) throw new Error("--gm-mode 须为 hybrid|llm|deterministic");
+if (!["dynamic-market-v2", "fixed-v1"].includes(economyVersion)) {
+  throw new Error("--economy-version 须为 dynamic-market-v2|fixed-v1");
+}
 if (!["none", "major", "all"].includes(includePoliticalSeats)) {
   throw new Error("--include-political-seats 须为 none|major|all");
 }
@@ -234,7 +239,7 @@ function startMockLlmServer() {
           content: JSON.stringify({
             submission_status: "submitted",
             items: [
-              { item_id: "rate-policy", raw_order: `将 ${country} 央行基准利率调整至 policy_rate=0.035 以稳定信贷与物价` },
+              { item_id: "rate-policy", raw_order: `将 ${country} 央行月政策利率调整至 policy_rate=0.005 以稳定信贷与物价` },
               { item_id: "fx-coop", raw_order: `倡议与主要贸易伙伴建立 ${country} 外汇平准互换机制` },
             ],
             rationale: "优先执行央行基准利率工具，同时提出跨国货币协调设想供 GM 评估能力边界。",
@@ -672,12 +677,12 @@ async function main() {
           activity_round: {
             activity_round_id: actRound.activity_round_id,
             participants: actRound.seats.length,
-            active_seats: actRound.submitted_seats.length,
-            quiet_seats: 0,
+            active_seats: actRound.stats?.active_seats ?? actRound.submitted_seats.length,
+            quiet_seats: actRound.stats?.quiet_seats ?? 0,
             failed_seats: Math.max(0, actRound.seats.length - actRound.submitted_seats.length),
-            public_statements: 0,
-            direct_messages: 0,
-            gm_initiatives: 0,
+            public_statements: actRound.stats?.public_statements ?? 0,
+            direct_messages: actRound.stats?.direct_messages ?? 0,
+            gm_initiatives: actRound.stats?.gm_initiatives ?? 0,
             relayed_messages: actRound.seats.length,
           },
         } : {}),
@@ -685,7 +690,7 @@ async function main() {
         failed_seats: subs.filter(s => s.decision?.submission_status === "offline_default").length,
         translated_commands: bundle?.commands?.length ?? 0,
         unmapped_orders: unmappedStore.readAll({ roundId: chronicle?.archive?.round_id ?? bundle?.round_id }).length,
-        fiscal: {},
+        fiscal: prevQ === completedTurns ? summarizeFiscalMetrics(await gm.call("query_world_slice", { branch: "main" }).then(r => r.snapshot), selectedCountries) : {},
         ...(gmCountries ? { gm_non_seat_updates: gmCountries } : {}),
       });
     }
@@ -704,12 +709,12 @@ async function main() {
           activitySummary = {
             activity_round_id: existingClosed.activity_round_id,
             participants: existingClosed.seats.length,
-            active_seats: existingClosed.submitted_seats.length,
-            quiet_seats: 0,
+            active_seats: existingClosed.stats?.active_seats ?? existingClosed.submitted_seats.length,
+            quiet_seats: existingClosed.stats?.quiet_seats ?? 0,
             failed_seats: Math.max(0, existingClosed.seats.length - existingClosed.submitted_seats.length),
-            public_statements: 0,
-            direct_messages: 0,
-            gm_initiatives: 0,
+            public_statements: existingClosed.stats?.public_statements ?? 0,
+            direct_messages: existingClosed.stats?.direct_messages ?? 0,
+            gm_initiatives: existingClosed.stats?.gm_initiatives ?? 0,
             relayed_messages: existingClosed.seats.length,
           };
           process.stderr.write(
@@ -742,6 +747,18 @@ async function main() {
             activity_round_id: actRound.activity_round_id,
             relay_to_inboxes: true,
           });
+          if (closed.gm_initiatives.length > 0) {
+            await appendFile(
+              join(directory, "activity-initiatives.jsonl"),
+              JSON.stringify({
+                quarter: q,
+                activity_round_id: actRound.activity_round_id,
+                sim_date: closed.round.sim_date,
+                initiatives: closed.gm_initiatives,
+              }) + "\n",
+              { encoding: "utf8", mode: 0o600 },
+            );
+          }
           activitySummary = {
             activity_round_id: actRound.activity_round_id,
             participants: allActivitySeats.length,
@@ -807,6 +824,7 @@ async function main() {
 
       const plan = { round_id: planRoundId };
       let decisionResults = [];
+      const diplomacyCounterparties = agentSeats.map(s => ({ seat_id: s.id, country: s.country, role: s.role }));
       if (!roundFrozen && dispatchSeats.length > 0 && Date.now() < roundDeadline) {
         decisionResults = await runDecisionAgents({
           runtime: baseUrl,
@@ -820,6 +838,8 @@ async function main() {
           workspaceBaseDir,
           enableTools: true,
           maxToolSteps,
+          gmManagedCountries,
+          diplomacyCounterparties,
           ...(webResearch ? { webResearch } : {}),
           ...(values["ooc-feedback"] ? { oocFeedback: { enabled: true, filePath: oocFeedbackPath } } : {}),
         }, dispatchSeats);
@@ -842,6 +862,8 @@ async function main() {
             workspaceBaseDir,
             enableTools: true,
             maxToolSteps: Math.min(maxToolSteps, 4),
+            gmManagedCountries,
+            diplomacyCounterparties,
             ...(webResearch ? { webResearch } : {}),
             ...(values["ooc-feedback"] ? { oocFeedback: { enabled: true, filePath: oocFeedbackPath } } : {}),
           }, failedSeats);
@@ -866,6 +888,8 @@ async function main() {
         seatOperators,
         mode: gmMode,
         bundleId: `pilot-q${q}`,
+        rulesVersion: economyVersion,
+        concurrency,
         simDate: headNode.sim_date,
         llm: (gmMode === "hybrid" || gmMode === "llm") ? { baseUrl: llmBaseUrl, apiKey: llmApiKey, model: gmModel, timeoutMs } : undefined,
         unmappedStore,

@@ -100,7 +100,8 @@ export const ACTIVITY_SYSTEM_PROMPT = `你是 WorldSimulator 每回合「常规�
    {"activity_status":"active","items":[{"item_id":"act-1","kind":"policy_initiative","title":"简短标题","detail":"具体主张或诉求说明","visibility":"direct","target_seat_id":"可选目标席位ID"}],"summary":"本轮常规活动小结"}
 字段说明：
 - kind 可选：public_statement（公开表态）、policy_initiative（政策动议申请）、coalition_outreach（党派/联盟磋商）、local_petition（地方财政或基建诉求）、diplomatic_note（外交吹风照会）、internal_prep（内部研判）。
-- visibility 可选：public（公开声明，本回合结束后向相关方广播）、direct（定向送达 target_seat_id，此时必须填写 target_seat_id）、gm_only（仅提交 GM 作为开案/剧本动议参考）。
+- visibility 可选：public（公开声明，本回合结束后向相关方广播）、direct（定向送达 target_seat_id，此时必须填写 target_seat_id）、gm_only（提交 GM，本国政策与地方动议也会同步抄送本国行政首脑作为正式轮参考）。
+若已启用 web_search，且需要核查 1936 年当期（不晚于 sim_date）真实历史宏观或外交背景以支撑动议，可适度检索后写明依据。
 不要额外输出 Markdown 解释文字，最终只需返回单个 JSON 对象。`;
 
 function version(value: unknown): string {

@@ -183,6 +183,9 @@ test("Runtime activity round gives actor:* public domestic overview without fx_r
   assert.equal(closed.public_statements.length, 1);
   assert.equal(closed.direct_messages.length, 1);
   assert.equal(closed.gm_initiatives.length, 1);
+  assert.equal(closed.round.stats?.active_seats, 1);
+  assert.equal(closed.round.stats?.quiet_seats, 1);
+  assert.equal(closed.round.stats?.gm_initiatives, 1);
   assert.ok(closed.relayed_messages >= 1);
 
   const execInbox = runtime.seatMessages(execToken);
@@ -190,6 +193,9 @@ test("Runtime activity round gives actor:* public domestic overview without fx_r
   assert.ok(digestMsg, "relayed activity_digest must arrive in exec-FR inbox");
   assert.equal(digestMsg.payload.activity_digest.direct_messages[0].item.title, "向总理提请稳价与就业法案");
   assert.equal(digestMsg.payload.activity_digest.public_statements[0].item.title, "要求扩大公共工程岗位");
+  assert.equal(digestMsg.payload.activity_digest.domestic_initiatives?.[0]?.item.item_id, "i2");
+  const econView = runtime.countryEconomyView(host, "main", "FR");
+  assert.equal(econView.units_meta?.policy_rate_period, "monthly_decimal");
 
   const altFeed = runtime.seatActivityFeed(altExecToken, "alt");
   assert.deepEqual(altFeed, { public_statements: [], direct_messages: [] }, "forked branch must not leak sibling branch activity");
@@ -326,6 +332,9 @@ test("runActivityRound drives tool-calling workspace updates, fast quiet path, a
   const closed = runtime.closeActivityRound(host, "main", { activity_round_id: opened.activity_round_id, relay_to_inboxes: true });
   assert.equal(closed.direct_messages.length, 1);
   assert.equal(closed.direct_messages[0].item.target_seat_id, "actor:FR/SFIO");
+  assert.equal(closed.round.stats?.active_seats, 1);
+  assert.equal(closed.round.stats?.quiet_seats, 1);
+  assert.equal(closed.round.stats?.direct_messages, 1);
   assert.ok(existsSync(wsBase));
 });
 

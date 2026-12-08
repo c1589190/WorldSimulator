@@ -157,6 +157,7 @@ const llmGmReplySchema = z.strictObject({
     authority_basis: z.string().min(1).max(300).optional(),
     evidence: z.string().min(1).max(500).optional(),
     command: deterministicJsonCmdSchema.optional(),
+    commands: z.array(deterministicJsonCmdSchema).min(1).max(6).optional(),
     unmapped_reason: z.string().min(1).max(300).optional(),
     suggested_capability: z.string().min(1).max(160).optional(),
   })),
@@ -165,13 +166,32 @@ const llmGmReplySchema = z.strictObject({
 const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令转译官。
 你的职责是将决策席提交的自然语言决策条款（raw_order）严格转译为该席位授权范围内可执行的结构化 WorldCommand，不得越权，也不得捏造不存在的授权或实体。
 
-规则：
-1. 你会收到本席在简报中获准的委托清单（mandates，含 id、action、target_ref、agent_id、principal_id）与待转译条款（items）。
-2. 若某条款能明确对应受托范围（尤其是 SetPolicyRate / SetTariff / InjectBankCapital / ExchangeCurrency / TransferMoney / SetMarketDecree 等），设 mapped=true，outcome="approved"，并给出 command（op_type、mandate_id、target_id、payload）。
-3. 若条款请求的事项不在系统当前命令支持范围内、缺乏必要实体目标或参数模糊，设 mapped=false，outcome="deferred"，填写清晰的 unmapped_reason 与 suggested_capability。
-4. 若条款明确超出该席授权（没有对应有效 mandate），设 mapped=false，outcome="rejected_unauthorized"，说明缺失哪类授权。
+各可执行命令的精确格式与约束：
+1. SetPolicyRate（央行月政策利率；硬上限 0.25，典型范围 0.001–0.015，如 0.005≈年化6%；若原文给出年利率 X%，须折算为 X/100/12）：
+   - target_id: <国家代码，如 "DE">（对应 action="set_policy_rate" 的 mandate.target_ref）
+   - payload: { "policy_rate": 0.005, "min_reserve_ratio": 0.1 }（min_reserve_ratio 可选，须在 [0, 1)）
+2. TransferMoney（财政拨款/单笔转账）：
+   - target_id: <付款国库 actor_id，即 transfer_money 授权中的 target_ref，如 "ES-CENTRAL/treasury">
+   - payload: { "recipient": "<收款方 actor_id，如 ES-CENTRAL/workers>", "qty": <正数金额> }
+3. SetTariff（调整入境贸易通道单位关税）：
+   - target_id: <入境运输通道 ID，如 "FR-SOUTH->ES-NORTH">（对应 action="set_tariff" 的 mandate.target_ref）
+   - payload: { "unit_tariff": <非负实数> }
+4. InjectBankCapital（向本国同币商业银行信用池注资）：
+   - target_id: <受助信用池 actor_id，如 "ES-CENTRAL/bank">
+   - payload: { "qty": <正数金额> }
+5. ExchangeCurrency（外汇兑换）：
+   - target_id: <国库 actor_id，即 exchange_currency 授权中的 target_ref>
+   - payload: { "from_currency": "<卖出币种代码>", "to_currency": "<买入币种代码>", "qty": <正数金额> }
+6. SetMarketDecree（市场调节法令，限价/税率）：
+   - target_id: <市场区 ID，如 "ES-CENTRAL">
+   - payload: Partial<MarketDecree>，常用字段 {"price_caps":{"grain":10},"tax_code":{"corporate_profit_tax":0.2}}
 
-只返回 JSON：
+规则：
+- 你会收到本席在简报中获准的委托清单（mandates，含 id、action、target_ref、agent_id、principal_id）与待转译条款（items）。
+- 若单条条款包含多项独立且均已获权的可执行操作（例如同时向两个地区转账），可返回 "commands": [cmd1, cmd2, ...]（最多 6 条）；单个操作返回 "command" 即可。
+- 若某条款请求超出授权或目标/参数无法确定且引擎不支持（例如公共工程采购、战略储备无授权、双边条约/清算协议、跨部门检查任务），设 mapped=false，outcome="deferred" 或 "rejected_unauthorized"，明确填写 unmapped_reason 与 suggested_capability。
+
+只返回单个 JSON 对象，示例：
 {
   "translations": [
     {
@@ -184,7 +204,7 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
         "op_type": "SetPolicyRate",
         "mandate_id": "...",
         "target_id": "...",
-        "payload": { "policy_rate": 0.04 }
+        "payload": { "policy_rate": 0.005 }
       }
     }
   ]
@@ -193,8 +213,8 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
 function validateCommandPayload(opType: CommandKind, payload: Record<string, unknown>): boolean {
   switch (opType) {
     case "SetPolicyRate":
-      return typeof payload.policy_rate === "number" && Number.isFinite(payload.policy_rate) && payload.policy_rate >= 0 && payload.policy_rate <= 1 &&
-        (payload.min_reserve_ratio === undefined || (typeof payload.min_reserve_ratio === "number" && Number.isFinite(payload.min_reserve_ratio) && payload.min_reserve_ratio >= 0 && payload.min_reserve_ratio <= 1));
+      return typeof payload.policy_rate === "number" && Number.isFinite(payload.policy_rate) && payload.policy_rate >= 0 && payload.policy_rate <= 0.25 &&
+        (payload.min_reserve_ratio === undefined || (typeof payload.min_reserve_ratio === "number" && Number.isFinite(payload.min_reserve_ratio) && payload.min_reserve_ratio >= 0 && payload.min_reserve_ratio < 1));
     case "SetTariff":
       return typeof payload.unit_tariff === "number" && Number.isFinite(payload.unit_tariff) && payload.unit_tariff >= 0;
     case "InjectBankCapital":
@@ -213,6 +233,86 @@ function validateCommandPayload(opType: CommandKind, payload: Record<string, unk
   }
 }
 
+function asTrimmedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function asPositiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function asNonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function normalizeCommandPayload(
+  opType: CommandKind,
+  rawPayload: Record<string, unknown>,
+  rawTargetId: string | undefined,
+  mandate: Mandate,
+): Record<string, unknown> {
+  switch (opType) {
+    case "TransferMoney": {
+      const recipient = asTrimmedString(rawPayload.recipient)
+        ?? asTrimmedString(rawPayload.to)
+        ?? asTrimmedString(rawPayload.recipient_id)
+        ?? asTrimmedString(rawPayload.target_actor_id)
+        ?? asTrimmedString(rawPayload.payee)
+        ?? (rawTargetId && rawTargetId !== mandate.target_ref && rawTargetId !== mandate.agent_id ? rawTargetId : undefined);
+      const qty = asPositiveNumber(rawPayload.qty) ?? asPositiveNumber(rawPayload.amount) ?? asPositiveNumber(rawPayload.value);
+      return {
+        ...rawPayload,
+        ...(recipient !== undefined ? { recipient } : {}),
+        ...(qty !== undefined ? { qty } : {}),
+      };
+    }
+    case "InjectBankCapital": {
+      const qty = asPositiveNumber(rawPayload.qty) ?? asPositiveNumber(rawPayload.amount) ?? asPositiveNumber(rawPayload.value);
+      return qty !== undefined ? { ...rawPayload, qty } : rawPayload;
+    }
+    case "ExchangeCurrency": {
+      const fromCurrency = asTrimmedString(rawPayload.from_currency) ?? asTrimmedString(rawPayload.from);
+      const toCurrency = asTrimmedString(rawPayload.to_currency) ?? asTrimmedString(rawPayload.to);
+      const qty = asPositiveNumber(rawPayload.qty) ?? asPositiveNumber(rawPayload.amount);
+      return {
+        ...rawPayload,
+        ...(fromCurrency !== undefined ? { from_currency: fromCurrency } : {}),
+        ...(toCurrency !== undefined ? { to_currency: toCurrency } : {}),
+        ...(qty !== undefined ? { qty } : {}),
+      };
+    }
+    case "SetTariff": {
+      const tariff = asNonNegativeNumber(rawPayload.unit_tariff) ?? asNonNegativeNumber(rawPayload.tariff) ?? asNonNegativeNumber(rawPayload.rate);
+      return tariff !== undefined ? { ...rawPayload, unit_tariff: tariff } : rawPayload;
+    }
+    case "SetPolicyRate": {
+      const rate = asNonNegativeNumber(rawPayload.policy_rate) ?? asNonNegativeNumber(rawPayload.rate);
+      return rate !== undefined ? { ...rawPayload, policy_rate: rate } : rawPayload;
+    }
+    default:
+      return rawPayload;
+  }
+}
+
+function describeCommandValidationFailure(opType: CommandKind, payload: Record<string, unknown>): string {
+  switch (opType) {
+    case "TransferMoney":
+      return `TransferMoney 缺少合法 recipient 或正数 qty（实际收到键: ${Object.keys(payload).join(",") || "空"}）`;
+    case "SetPolicyRate":
+      return `SetPolicyRate 要求月利率 policy_rate 在 [0, 0.25] 之间且 min_reserve_ratio < 1（当前 policy_rate=${String(payload.policy_rate)}）`;
+    case "SetTariff":
+      return `SetTariff 要求非负 unit_tariff（当前 ${String(payload.unit_tariff)}）`;
+    case "InjectBankCapital":
+      return `InjectBankCapital 要求正数 qty（当前 ${String(payload.qty)}）`;
+    case "ExchangeCurrency":
+      return "ExchangeCurrency 要求有效的 from_currency、to_currency 与正数 qty";
+    case "SetMarketDecree":
+      return "SetMarketDecree payload 不能为空";
+    default:
+      return `${opType} payload 参数校验未通过`;
+  }
+}
+
 function resolveAuthorizedMandate(
   seatMandates: readonly Mandate[],
   opType: CommandKind,
@@ -221,6 +321,13 @@ function resolveAuthorizedMandate(
 ): Mandate | undefined {
   const requiredAction = OP_TO_MANDATE_ACTION[opType];
   if (!requiredAction) return undefined;
+  if (opType === "TransferMoney" || opType === "ExchangeCurrency") {
+    return seatMandates.find(m =>
+      m.active &&
+      m.action === requiredAction &&
+      (mandateId === undefined || m.id === mandateId),
+    );
+  }
   return seatMandates.find(m =>
     m.active &&
     m.action === requiredAction &&
@@ -232,6 +339,7 @@ function resolveAuthorizedMandate(
 function tryDeterministicTranslation(
   item: DecisionSubmission["items"][number],
   seatMandates: readonly Mandate[],
+  mode: "hybrid" | "llm" | "deterministic",
 ): { readonly commandSpec: z.output<typeof deterministicJsonCmdSchema>; readonly mandate: Mandate; readonly basis: string } | undefined {
   const raw = item.raw_order.trim();
 
@@ -243,12 +351,15 @@ function tryDeterministicTranslation(
       if (parsed.success) {
         const opType = parsed.data.op_type as CommandKind;
         const mandate = resolveAuthorizedMandate(seatMandates, opType, parsed.data.mandate_id, parsed.data.target_id);
-        if (mandate && validateCommandPayload(opType, parsed.data.payload)) {
-          return {
-            commandSpec: parsed.data,
-            mandate,
-            basis: `结构化命令直接匹配委托 ${mandate.id} (${mandate.action})`,
-          };
+        if (mandate) {
+          const normalized = normalizeCommandPayload(opType, parsed.data.payload, parsed.data.target_id, mandate);
+          if (validateCommandPayload(opType, normalized)) {
+            return {
+              commandSpec: { ...parsed.data, payload: normalized },
+              mandate,
+              basis: `结构化命令直接匹配委托 ${mandate.id} (${mandate.action})`,
+            };
+          }
         }
       }
     } catch {
@@ -256,23 +367,35 @@ function tryDeterministicTranslation(
     }
   }
 
-  // 2. Policy rate directive: e.g. "policy_rate=0.04" or "政策利率调整为 4.5%"
+  // 2. Policy rate directive: "policy_rate=0.005" or "月利率 0.5%" / "年利率 6%"
   const rateKvMatch = raw.match(/policy_rate\s*[=:]\s*(\d+(?:\.\d+)?)/iu);
-  const ratePctMatch = raw.match(/(?:央行|基准|政策|贴现)?利率[^0-9]{0,12}(\d+(?:\.\d+)?)\s*%/u);
-  if (rateKvMatch?.[1] || ratePctMatch?.[1]) {
-    const rate = rateKvMatch?.[1] ? Number(rateKvMatch[1]) : Number(ratePctMatch![1]) / 100;
+  const ratePctMatch = raw.match(/(?:央行|基准|政策|贴现|月|年)?利率[^0-9]{0,12}(\d+(?:\.\d+)?)\s*%/u);
+  let parsedRate: number | undefined;
+  let ratePeriodNote = "月政策利率";
+  if (rateKvMatch?.[1]) {
+    parsedRate = Number(rateKvMatch[1]);
+  } else if (ratePctMatch?.[1]) {
+    const pct = Number(ratePctMatch[1]);
+    if (/(?:年利率|年化|annual|apr)/iu.test(raw)) {
+      parsedRate = pct / 100 / 12;
+      ratePeriodNote = `由年化利率 ${pct}% 折算为月政策利率`;
+    } else if (/(?:月利率|月息|monthly)/iu.test(raw) || pct <= 2.5 || mode === "deterministic") {
+      parsedRate = pct / 100;
+    }
+  }
+  if (parsedRate !== undefined) {
     const mandate = resolveAuthorizedMandate(seatMandates, "SetPolicyRate");
-    if (mandate && Number.isFinite(rate) && rate >= 0 && rate <= 1) {
+    if (mandate && Number.isFinite(parsedRate) && parsedRate >= 0 && parsedRate <= 0.25) {
       return {
         commandSpec: {
           op_type: "SetPolicyRate",
           mandate_id: mandate.id,
           target_id: mandate.target_ref,
           apply_phase: "pre_stage1",
-          payload: { policy_rate: Number(rate.toFixed(6)) },
+          payload: { policy_rate: Number(parsedRate.toFixed(6)) },
         },
         mandate,
-        basis: `委托 ${mandate.id} 授权调整目标 ${mandate.target_ref} 货币政策利率`,
+        basis: `委托 ${mandate.id} 授权调整目标 ${mandate.target_ref} ${ratePeriodNote}`,
       };
     }
   }
@@ -309,6 +432,7 @@ export interface AdjudicateFrozenRoundParams {
   readonly bundleId: string;
   readonly simDate?: string | undefined;
   readonly rulesVersion?: string | undefined;
+  readonly concurrency?: number | undefined;
   readonly llm?: {
     readonly baseUrl: string;
     readonly apiKey: string;
@@ -327,9 +451,10 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
   readonly usage: readonly ModelUsage[];
 }> {
   const { world, input, seatOperators, mode, bundleId } = params;
-  const rulesVersion = params.rulesVersion ?? "pilot-gm/1.0";
+  const rulesVersion = params.rulesVersion ?? input.economy_rules_version ?? "pilot-gm/1.0";
   const roundId = input.anchor.round_id ?? `${bundleId}-round`;
   const simDate = params.simDate ?? input.briefings[0]?.sim_date ?? `tick-${input.anchor.turn}`;
+  const llmConcurrency = Math.max(1, params.concurrency ?? 4);
 
   const rulings: AdjudicationRuling[] = [];
   const commands: WorldCommand[] = [];
@@ -354,6 +479,23 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     params.unmappedStore?.append(rec);
   };
 
+  interface PreResolvedItem {
+    readonly item: DecisionSubmission["items"][number];
+    readonly condRes?: AdjudicationRuling["condition_resolution"] | undefined;
+    readonly status: "deferred_condition" | "deterministic" | "needs_llm" | "unmapped_deterministic";
+    readonly deterministic?: NonNullable<ReturnType<typeof tryDeterministicTranslation>> | undefined;
+  }
+
+  interface PreparedSeatPlan {
+    readonly seatId: string;
+    readonly operatorId: string;
+    readonly briefing: BriefingPacket | undefined;
+    readonly seatMandates: readonly Mandate[];
+    readonly items: readonly PreResolvedItem[];
+    readonly pendingForLlm: readonly DecisionSubmission["items"][number][];
+  }
+
+  const preparedSeats: PreparedSeatPlan[] = [];
   for (const frozen of input.submissions) {
     const decision = frozen.decision;
     const seatId = decision.seat_id;
@@ -361,13 +503,75 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     const briefing = input.briefings.find(b => b.seat_id === seatId);
     const seatMandates = collectSeatMandates(world, briefing);
 
+    const resolvedItems: PreResolvedItem[] = [];
     const pendingForLlm: DecisionSubmission["items"][number][] = [];
 
     for (const item of decision.items) {
-      const rulingId = `${seatId}/${item.item_id}`;
       let condRes: AdjudicationRuling["condition_resolution"] | undefined;
       if (item.conditional) {
         if (!briefing) {
+          resolvedItems.push({ item, status: "deferred_condition" });
+          continue;
+        }
+        condRes = resolveCondition(item.conditional, seatId, briefing, input.offers, []);
+        if (condRes.chosen_branch !== "triggered") {
+          resolvedItems.push({ item, condRes, status: "deferred_condition" });
+          continue;
+        }
+      }
+
+      if (mode !== "llm") {
+        const matched = tryDeterministicTranslation(item, seatMandates, mode);
+        if (matched) {
+          resolvedItems.push({ item, condRes, status: "deterministic", deterministic: matched });
+          continue;
+        }
+      }
+
+      if ((mode === "hybrid" || mode === "llm") && params.llm) {
+        resolvedItems.push({ item, condRes, status: "needs_llm" });
+        pendingForLlm.push(item);
+        continue;
+      }
+
+      resolvedItems.push({ item, condRes, status: "unmapped_deterministic" });
+    }
+
+    preparedSeats.push({ seatId, operatorId, briefing, seatMandates, items: resolvedItems, pendingForLlm });
+  }
+
+  // Run GM LLM translations concurrently across seats with pending items, preserving submission order downstream.
+  const llmSeats = preparedSeats.filter(s => s.pendingForLlm.length > 0 && params.llm);
+  const llmOutcomes = new Map<string, Awaited<ReturnType<typeof translateWithGmLlm>>>();
+  if (llmSeats.length > 0 && params.llm) {
+    let nextIdx = 0;
+    const workers = Math.max(1, Math.min(llmConcurrency, llmSeats.length));
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (nextIdx < llmSeats.length) {
+        const seatPlan = llmSeats[nextIdx++]!;
+        const outcome = await translateWithGmLlm({
+          llm: params.llm!,
+          seatId: seatPlan.seatId,
+          mandates: seatPlan.seatMandates,
+          items: seatPlan.pendingForLlm,
+          simDate,
+        });
+        llmOutcomes.set(seatPlan.seatId, outcome);
+      }
+    }));
+  }
+
+  for (const seatPlan of preparedSeats) {
+    const { seatId, operatorId, briefing, seatMandates } = seatPlan;
+    const llmOutcome = llmOutcomes.get(seatId);
+    if (llmOutcome?.usage) usage.push(llmOutcome.usage);
+
+    for (const entry of seatPlan.items) {
+      const { item, condRes } = entry;
+      const rulingId = `${seatId}/${item.item_id}`;
+
+      if (entry.status === "deferred_condition") {
+        if (!condRes) {
           rulings.push({
             ruling_id: rulingId,
             source_type: "seat_item",
@@ -378,10 +582,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             evidence: item.raw_order.slice(0, 120),
             command_ids: [],
           });
-          continue;
-        }
-        condRes = resolveCondition(item.conditional, seatId, briefing, input.offers, []);
-        if (condRes.chosen_branch !== "triggered") {
+        } else {
           rulings.push({
             ruling_id: rulingId,
             source_type: "seat_item",
@@ -393,93 +594,99 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             command_ids: [],
             condition_resolution: condRes,
           });
-          continue;
         }
-      }
-
-      if (mode !== "llm") {
-        const matched = tryDeterministicTranslation(item, seatMandates);
-        if (matched) {
-          cmdSeq += 1;
-          const cmdId = `cmd/${input.anchor.turn}/${cmdSeq}`;
-          const applyPhase = item.conditional?.eval_point === "post_stage4"
-            ? "post_stage6"
-            : (matched.commandSpec.apply_phase ?? "pre_stage1");
-          const cmd = buildWorldCommand({
-            cmdId,
-            rulingId,
-            seatId,
-            operatorId,
-            effectiveTick: input.anchor.turn,
-            quantityPolicy: item.mode_hint ?? "best_effort",
-            applyPhase,
-            economicSubstep: matched.commandSpec.economic_substep,
-            mandate: matched.mandate,
-            opType: matched.commandSpec.op_type as CommandKind,
-            payload: matched.commandSpec.payload,
-          });
-          commands.push(cmd);
-          translatedCount += 1;
-          rulings.push({
-            ruling_id: rulingId,
-            source_type: "seat_item",
-            source_ref: item.item_id,
-            source_seat_id: seatId,
-            outcome: "approved",
-            authority_basis: matched.basis,
-            evidence: item.raw_order.slice(0, 200),
-            command_ids: [cmdId],
-            ...(condRes ? { condition_resolution: condRes } : {}),
-          });
-          continue;
-        }
-      }
-
-      if ((mode === "hybrid" || mode === "llm") && params.llm) {
-        pendingForLlm.push(item);
         continue;
       }
 
-      const reason = "确定性规则未能将自然语言决策条款映射为已授权引擎命令";
-      recordUnmapped(seatId, item, reason, "gm_llm_or_cmd_json");
-      rulings.push({
-        ruling_id: rulingId,
-        source_type: "seat_item",
-        source_ref: item.item_id,
-        source_seat_id: seatId,
-        outcome: "deferred",
-        authority_basis: reason,
-        evidence: item.raw_order.slice(0, 200),
-        command_ids: [],
-        ...(condRes ? { condition_resolution: condRes } : {}),
-      });
-    }
+      if (entry.status === "deterministic" && entry.deterministic) {
+        const matched = entry.deterministic;
+        cmdSeq += 1;
+        const cmdId = `cmd/${input.anchor.turn}/${cmdSeq}`;
+        const applyPhase = item.conditional?.eval_point === "post_stage4"
+          ? "post_stage6"
+          : (matched.commandSpec.apply_phase ?? "pre_stage1");
+        commands.push(buildWorldCommand({
+          cmdId,
+          rulingId,
+          seatId,
+          operatorId,
+          effectiveTick: input.anchor.turn,
+          quantityPolicy: item.mode_hint ?? "best_effort",
+          applyPhase,
+          economicSubstep: matched.commandSpec.economic_substep,
+          mandate: matched.mandate,
+          opType: matched.commandSpec.op_type as CommandKind,
+          payload: matched.commandSpec.payload,
+        }));
+        translatedCount += 1;
+        rulings.push({
+          ruling_id: rulingId,
+          source_type: "seat_item",
+          source_ref: item.item_id,
+          source_seat_id: seatId,
+          outcome: "approved",
+          authority_basis: matched.basis,
+          evidence: item.raw_order.slice(0, 200),
+          command_ids: [cmdId],
+          ...(condRes ? { condition_resolution: condRes } : {}),
+        });
+        continue;
+      }
 
-    if (pendingForLlm.length > 0 && params.llm) {
-      const llmOutcome = await translateWithGmLlm({
-        llm: params.llm,
-        seatId,
-        mandates: seatMandates,
-        items: pendingForLlm,
-        simDate,
-      });
-      if (llmOutcome.usage) usage.push(llmOutcome.usage);
+      if (entry.status === "unmapped_deterministic") {
+        const reason = "确定性规则未能将自然语言决策条款映射为已授权引擎命令";
+        recordUnmapped(seatId, item, reason, "gm_llm_or_cmd_json");
+        rulings.push({
+          ruling_id: rulingId,
+          source_type: "seat_item",
+          source_ref: item.item_id,
+          source_seat_id: seatId,
+          outcome: "deferred",
+          authority_basis: reason,
+          evidence: item.raw_order.slice(0, 200),
+          command_ids: [],
+          ...(condRes ? { condition_resolution: condRes } : {}),
+        });
+        continue;
+      }
 
-      for (const item of pendingForLlm) {
-        const rulingId = `${seatId}/${item.item_id}`;
-        const condRes = item.conditional && briefing
-          ? resolveCondition(item.conditional, seatId, briefing, input.offers, [])
-          : undefined;
-        const t = llmOutcome.byItemId.get(item.item_id);
-        if (t?.mapped && t.command) {
-          const opType = t.command.op_type as CommandKind;
-          const mandate = resolveAuthorizedMandate(seatMandates, opType, t.command.mandate_id, t.command.target_id);
-          if (mandate && validateCommandPayload(opType, t.command.payload)) {
+      const t = llmOutcome?.byItemId.get(item.item_id);
+      const specList = t?.commands ?? (t?.command ? [t.command] : []);
+      if (t?.mapped && specList.length > 0) {
+        const builtSpecs: {
+          readonly opType: CommandKind;
+          readonly mandate: Mandate;
+          readonly payload: Record<string, unknown>;
+          readonly spec: z.output<typeof deterministicJsonCmdSchema>;
+        }[] = [];
+        let rejectReason: string | undefined;
+        let rejectCap: string | undefined;
+
+        for (const spec of specList) {
+          const opType = spec.op_type as CommandKind;
+          const mandate = resolveAuthorizedMandate(seatMandates, opType, spec.mandate_id, spec.target_id);
+          if (!mandate) {
+            rejectReason = `GM 建议命令 ${opType} 缺少有效授权委托 (mandate_id=${spec.mandate_id ?? "未指定"}, target_id=${spec.target_id ?? "未指定"})`;
+            rejectCap = opType;
+            break;
+          }
+          const normalized = normalizeCommandPayload(opType, spec.payload, spec.target_id, mandate);
+          if (!validateCommandPayload(opType, normalized)) {
+            rejectReason = describeCommandValidationFailure(opType, normalized);
+            rejectCap = opType;
+            break;
+          }
+          builtSpecs.push({ opType, mandate, payload: normalized, spec });
+        }
+
+        if (!rejectReason && builtSpecs.length === specList.length) {
+          const itemCmdIds: string[] = [];
+          for (const built of builtSpecs) {
             cmdSeq += 1;
             const cmdId = `cmd/${input.anchor.turn}/${cmdSeq}`;
             const applyPhase = item.conditional?.eval_point === "post_stage4"
               ? "post_stage6"
-              : (t.command.apply_phase ?? "pre_stage1");
+              : (built.spec.apply_phase ?? "pre_stage1");
             commands.push(buildWorldCommand({
               cmdId,
               rulingId,
@@ -488,55 +695,56 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
               effectiveTick: input.anchor.turn,
               quantityPolicy: item.mode_hint ?? "best_effort",
               applyPhase,
-              economicSubstep: t.command.economic_substep,
-              mandate,
-              opType,
-              payload: t.command.payload,
+              economicSubstep: built.spec.economic_substep,
+              mandate: built.mandate,
+              opType: built.opType,
+              payload: built.payload,
             }));
+            itemCmdIds.push(cmdId);
             translatedCount += 1;
-            rulings.push({
-              ruling_id: rulingId,
-              source_type: "seat_item",
-              source_ref: item.item_id,
-              source_seat_id: seatId,
-              outcome: t.outcome === "approved_capped" ? "approved" : (t.outcome ?? "approved"),
-              authority_basis: t.authority_basis ?? `GM 转译匹配委托 ${mandate.id}`,
-              evidence: t.evidence ?? item.raw_order.slice(0, 200),
-              command_ids: [cmdId],
-              ...(condRes ? { condition_resolution: condRes } : {}),
-            });
-            continue;
           }
-          const rejectReason = `GM 建议命令 ${opType} 缺少有效授权委托或参数不合法`;
-          recordUnmapped(seatId, item, rejectReason, opType);
           rulings.push({
             ruling_id: rulingId,
             source_type: "seat_item",
             source_ref: item.item_id,
             source_seat_id: seatId,
-            outcome: "rejected_unauthorized",
-            authority_basis: rejectReason,
-            evidence: item.raw_order.slice(0, 200),
-            command_ids: [],
+            outcome: t.outcome === "approved_capped" ? "approved" : (t.outcome ?? "approved"),
+            authority_basis: t.authority_basis ?? `GM 转译匹配委托 ${builtSpecs.map(b => b.mandate.id).join(", ")}`,
+            evidence: t.evidence ?? item.raw_order.slice(0, 200),
+            command_ids: itemCmdIds,
             ...(condRes ? { condition_resolution: condRes } : {}),
           });
           continue;
         }
 
-        const reason = t?.unmapped_reason ?? "GM 转译判定当前条款尚无直接对应的引擎命令";
-        recordUnmapped(seatId, item, reason, t?.suggested_capability);
+        recordUnmapped(seatId, item, rejectReason!, rejectCap);
         rulings.push({
           ruling_id: rulingId,
           source_type: "seat_item",
           source_ref: item.item_id,
           source_seat_id: seatId,
-          outcome: t?.outcome === "rejected_unauthorized" ? "rejected_unauthorized" : "deferred",
-          authority_basis: t?.authority_basis ?? reason,
-          evidence: t?.evidence ?? item.raw_order.slice(0, 200),
+          outcome: "rejected_unauthorized",
+          authority_basis: rejectReason!,
+          evidence: item.raw_order.slice(0, 200),
           command_ids: [],
           ...(condRes ? { condition_resolution: condRes } : {}),
         });
+        continue;
       }
+
+      const reason = t?.unmapped_reason ?? "GM 转译判定当前条款尚无直接对应的引擎命令";
+      recordUnmapped(seatId, item, reason, t?.suggested_capability);
+      rulings.push({
+        ruling_id: rulingId,
+        source_type: "seat_item",
+        source_ref: item.item_id,
+        source_seat_id: seatId,
+        outcome: t?.outcome === "rejected_unauthorized" ? "rejected_unauthorized" : "deferred",
+        authority_basis: t?.authority_basis ?? reason,
+        evidence: t?.evidence ?? item.raw_order.slice(0, 200),
+        command_ids: [],
+        ...(condRes ? { condition_resolution: condRes } : {}),
+      });
     }
   }
 

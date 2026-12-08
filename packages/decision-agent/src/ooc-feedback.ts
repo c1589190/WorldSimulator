@@ -333,13 +333,17 @@ export async function collectOocFeedback(
   const timeout = AbortSignal.timeout(params.timeoutMs ?? 60_000);
   const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
 
+  const stageNote = params.context.stage === "post_decision"
+    ? "\n\n【当前阶段说明：post_decision（提交刚完成、GM 尚未裁决）】此时 GM 还未转译和模拟结算，没有逐条裁定或结算后状态增量属于正常时序，请勿将“缺少逐条裁定回执/结算后 delta”反馈为故障；请重点反馈信息查询权限、数字量纲、工具报错、提示清晰度与指令表达受阻。"
+    : "\n\n【当前阶段说明：post_turn（回合已结算）】本轮已执行 GM 转译、模拟与提交，请结合传入的 gm_rulings、unmapped_orders 与 receipt_summary，重点反馈指令被延后/拒收原因、引擎机制缺口或结算数值异常。";
+
   const response = await requestModel(
     endpointUrl,
     params.apiKey,
     {
       model: params.model,
       messages: [
-        { role: "system", content: OOC_FEEDBACK_SYSTEM_PROMPT },
+        { role: "system", content: OOC_FEEDBACK_SYSTEM_PROMPT + stageNote },
         { role: "user", content: JSON.stringify(params.context) },
       ],
       response_format: { type: "json_object" },
