@@ -125,9 +125,40 @@ export function priceFloor(world: CanonicalWorldSnapshot, zone: Id): number {
   return 0.05 / (rate ?? 1);
 }
 
-export function linkFees(world: CanonicalWorldSnapshot, link: Readonly<TransportLink>, payer?: Readonly<Actor>): number {
+export function effectiveUnitTariff(
+  world: CanonicalWorldSnapshot,
+  link: Readonly<TransportLink>,
+  goodId?: Id,
+  unitPrice?: number,
+  priceCurrency?: Id,
+): number {
+  const unitPart = goodId && link.good_unit_tariffs?.[goodId] !== undefined
+    ? link.good_unit_tariffs[goodId]!
+    : link.unit_tariff;
+  const rate = goodId && link.good_ad_valorem_tariffs?.[goodId] !== undefined
+    ? link.good_ad_valorem_tariffs[goodId]!
+    : (link.ad_valorem_tariff ?? 0);
+  if (!(rate > 0) || !(unitPrice && unitPrice > 0)) return unitPart;
+  const customs = link.customs_org_id ? world.actors[link.customs_org_id] : undefined;
+  const customsCurrency = customs?.currency ?? world.market_zones[link.to_zone_id]?.currency;
+  const convertedPrice = world.monetary && priceCurrency && customsCurrency && priceCurrency !== customsCurrency
+    ? exchange(world, unitPrice, priceCurrency, customsCurrency)
+    : unitPrice;
+  if (convertedPrice === undefined || !Number.isFinite(convertedPrice)) return unitPart;
+  return unitPart + convertedPrice * rate;
+}
+
+export function linkFees(
+  world: CanonicalWorldSnapshot,
+  link: Readonly<TransportLink>,
+  payer?: Readonly<Actor>,
+  goodId?: Id,
+  unitPrice?: number,
+  priceCurrency?: Id,
+): number {
   const freight = payer?.id === link.carrier_org_id ? 0 : link.unit_freight_cost;
-  const tariff = payer?.id === link.customs_org_id ? 0 : link.unit_tariff;
+  const rawTariff = effectiveUnitTariff(world, link, goodId, unitPrice, priceCurrency);
+  const tariff = payer?.id === link.customs_org_id ? 0 : rawTariff;
   if (!world.monetary) return freight + tariff;
   const target = payer?.currency ?? world.monetary.reference_currency;
   const cost = (qty: number, account: Id | null) => qty === 0 ? 0 :

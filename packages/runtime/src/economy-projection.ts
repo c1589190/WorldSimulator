@@ -90,6 +90,10 @@ export function marketSummary(world: World, zone: World["market_zones"][Id], acc
     province_count: Object.values(provinces ?? {}).filter(item => item.market_zone_id === zone.id).length,
     ...(quotes == null ? {} : { exchange_rate: quotes }), ...(prices ? { prices } : {}),
     ...(zone.decree ? { decree: zone.decree } : {}),
+    ...(zone.public_satisfaction !== undefined ? { public_satisfaction: zone.public_satisfaction } : {}),
+    ...(zone.l2_satisfaction !== undefined ? { l2_satisfaction: zone.l2_satisfaction } : {}),
+    ...(zone.unemployment_rate !== undefined ? { unemployment_rate: zone.unemployment_rate } : {}),
+    ...(zone.unrest !== undefined ? { unrest: zone.unrest } : {}),
     reference_prices: rate == null ? {} : Object.fromEntries(Object.entries(prices ?? {}).map(([id, price]) => [id, price * rate])) };
 }
 
@@ -148,6 +152,9 @@ export function economyPoint(node: TimelineNode, access: Access, country: Id, ma
       loan_rate: weightedRate("loans", "base_interest_rate"), deposit_rate: weightedRate("deposits", "deposit_interest_rate"),
       unemployment_rate: numeric(fiscal?.unemployment_rate),
       avg_l1_satisfaction: numeric(fiscal?.avg_l1_satisfaction),
+      ...(numeric(fiscal?.avg_l2_satisfaction) !== null ? { avg_l2_satisfaction: numeric(fiscal?.avg_l2_satisfaction) } : {}),
+      ...(numeric(fiscal?.avg_public_satisfaction) !== null ? { avg_public_satisfaction: numeric(fiscal?.avg_public_satisfaction) } : {}),
+      ...(numeric(fiscal?.avg_unrest) !== null ? { avg_unrest: numeric(fiscal?.avg_unrest) } : {}),
       fiscal_shortfall: fiscalValue("fiscal_shortfall"),
       suspended_banks: numeric(fiscal?.suspended_banks),
       lolr_issued: fiscalValue("lolr_issued"),

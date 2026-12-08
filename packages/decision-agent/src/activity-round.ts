@@ -10,14 +10,14 @@ import type {
 import { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "@worldsim/runtime/seat-client";
 import {
   AgentError,
+  buildPromptCacheKey,
+  callModel,
   identifier,
   modelEndpoint,
-  modelFailure,
-  modelUsage,
-  requestModel,
   resolveSeatCredentials,
   stripJsonFence,
-  type ChatCompletionReply,
+  type LlmApiFormat,
+  type LlmMessage,
 } from "./llm-client.js";
 import type { DecisionAgentSeat } from "./decision-agents.js";
 import { DecisionMemory, type ModelUsage } from "./memory.js";
@@ -35,6 +35,9 @@ export interface ActivityRoundOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model: string;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly store?: boolean | undefined;
   readonly timeoutMs: number;
   readonly concurrency: number;
   readonly dryRun?: boolean | undefined;
@@ -61,10 +64,7 @@ export type ActivityAgentResult = { readonly model_usage?: readonly ModelUsage[]
   }
 );
 
-type ChatMessage =
-  | { readonly role: "system" | "user"; readonly content: string }
-  | { readonly role: "assistant"; readonly content: string | null; readonly tool_calls?: readonly unknown[] | undefined }
-  | { readonly role: "tool"; readonly tool_call_id: string; readonly content: string };
+type ChatMessage = LlmMessage;
 
 const activityItemSchema = z.strictObject({
   item_id: z.string().regex(identifier),
@@ -228,7 +228,10 @@ export async function runActivityRound(
         seatWorkspace.snapshotBranchState(briefing.base_node_hash);
       }
 
-      signal = AbortSignal.any([timeout, AbortSignal.timeout(Math.max(0, Date.parse(briefing.deadline) - Date.now()))]);
+      signal = AbortSignal.any([
+        timeout,
+        AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Date.parse(briefing.deadline) - Date.now()))),
+      ]);
       const workspaceSummary = seatWorkspace ? summarizeWorkspace(seatWorkspace) : undefined;
       const profile = JSON.stringify({
         role: seat.role,
@@ -267,27 +270,34 @@ export async function runActivityRound(
       ];
       const toolDefs = toolkit?.definitions() ?? [];
       const promptHash = version([ACTIVITY_SYSTEM_PROMPT, "activity-context-v1"]);
+      const cacheKey = creds.promptCacheKey ?? buildPromptCacheKey(["ws-act", key, creds.model]);
       let toolCallCount = 0;
       let formatRetried = false;
 
       for (let step = 0; step <= seatMaxSteps + 1; step++) {
         const allowToolsNow = useTools && toolDefs.length > 0 && step < seatMaxSteps && !formatRetried;
-        const payload = allowToolsNow
-          ? { model: creds.model, messages: conversation, tools: toolDefs, tool_choice: "auto" as const }
-          : { model: creds.model, messages: conversation };
-
-        const answer = await requestModel(creds.endpointUrl, creds.apiKey, payload, signal);
-        if (!answer.ok) throw await modelFailure(answer, creds.apiKey);
-        const response = await answer.json() as ChatCompletionReply | null;
-        const measured = modelUsage(response?.usage);
+        const response = await callModel({
+          baseUrl: creds.baseUrl,
+          apiKey: creds.apiKey,
+          signal,
+          request: {
+            model: creds.model,
+            messages: conversation,
+            tools: useTools && toolDefs.length > 0 ? toolDefs : undefined,
+            toolChoice: allowToolsNow ? "auto" : "none",
+            apiFormat: creds.apiFormat,
+            stream: creds.stream,
+            store: creds.store,
+            promptCacheKey: cacheKey,
+          },
+        });
+        const measured = response.usage;
         usage.push(measured);
-        const reported = response?.model;
-        const requestId = answer.headers.get("x-request-id") ?? answer.headers.get("x-oneapi-request-id") ?? response?.id;
-        const requestIdentifier = typeof requestId === "string" && identifier.test(requestId) ? requestId : undefined;
+        const reported = response.model;
+        const requestIdentifier = response.request_id;
         memory.recordUsage(key, briefing.activity_round_id, seat.id, creds.model, requestIdentifier, measured);
 
-        const assistantMsg = response?.choices?.[0]?.message;
-        const rawToolCalls = assistantMsg?.tool_calls;
+        const rawToolCalls = response.tool_calls;
         const parsedCalls = allowToolsNow && Array.isArray(rawToolCalls) && rawToolCalls.length > 0
           ? toolCallReplySchema.safeParse(rawToolCalls)
           : undefined;
@@ -295,8 +305,8 @@ export async function runActivityRound(
         if (parsedCalls?.success && parsedCalls.data.length > 0 && toolkit) {
           conversation.push({
             role: "assistant",
-            content: typeof assistantMsg?.content === "string" ? assistantMsg.content : null,
-            tool_calls: parsedCalls.data,
+            content: typeof response.content === "string" ? response.content : null,
+            tool_calls: parsedCalls.data.map(tc => ({ id: tc.id, type: "function" as const, function: tc.function })),
           });
           for (const tc of parsedCalls.data) {
             const exec = await toolkit.execute(tc.function.name, tc.function.arguments, signal);
@@ -312,7 +322,7 @@ export async function runActivityRound(
           continue;
         }
 
-        const parsed = parseActivityReply(assistantMsg?.content);
+        const parsed = parseActivityReply(response.content);
         if (parsed) {
           const model_source: DecisionModelSource = {
             requested_model: creds.model,
@@ -369,8 +379,8 @@ export async function runActivityRound(
 
         if (!formatRetried) {
           formatRetried = true;
-          if (typeof assistantMsg?.content === "string" && assistantMsg.content.trim()) {
-            conversation.push({ role: "assistant", content: assistantMsg.content });
+          if (typeof response.content === "string" && response.content.trim()) {
+            conversation.push({ role: "assistant", content: response.content });
           }
           conversation.push({
             role: "user",

@@ -36,9 +36,9 @@ async function run() {
     if (Boolean(secret) !== Boolean(values["credential-out"])) throw new Error("凭证输出路径无效");
     const client = new RuntimeMcpClient(runtimeMcpUrl(values.runtime), token, "worldsim-gm");
     try {
-      const signal = AbortSignal.timeout(60_000);
-      await client.connect(signal);
-      const { tools } = await client.list(signal);
+      const connectSignal = AbortSignal.timeout(60_000);
+      await client.connect(connectSignal);
+      const { tools } = await client.list(connectSignal);
       if (!tools.some(entry => entry.name === "get_frozen_submissions")) throw new RuntimeMcpError("tools/list", "ERR_SCOPE");
       if (values.list) {
         process.stdout.write(JSON.stringify(tools, null, 2) + "\n");
@@ -46,8 +46,13 @@ async function run() {
       }
       const credentialPath = values["credential-out"];
       const output = credentialPath ? await open(credentialPath, "wx", 0o600) : undefined;
+      const callTimeoutMs = typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms) && args.timeout_ms >= 0
+        ? Math.max(60_000, args.timeout_ms + 30_000)
+        : 60_000;
       try {
-        const result = await client.call<Record<string, unknown>>(tool!, args, signal);
+        const result = await client.call<Record<string, unknown>>(
+          tool!, args, AbortSignal.timeout(callTimeoutMs), callTimeoutMs,
+        );
         if (secret && output) {
           const credential = result[secret];
           if (typeof credential !== "string") throw new RuntimeMcpError(tool!, "ERR_MCP_RESPONSE");

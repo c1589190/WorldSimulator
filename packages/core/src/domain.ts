@@ -35,6 +35,10 @@ export interface MarketZone {
   funded_shortfall?: Amounts;
   decree?: MarketDecree;
   price_currency?: Id;
+  public_satisfaction?: number;
+  l2_satisfaction?: number;
+  unemployment_rate?: number;
+  unrest?: number;
 }
 
 export interface TransitBatch {
@@ -63,6 +67,9 @@ export interface TransportLink {
   phys_capacity: number;
   unit_freight_cost: number;
   unit_tariff: number;
+  ad_valorem_tariff?: number;
+  good_ad_valorem_tariffs?: Amounts;
+  good_unit_tariffs?: Amounts;
   transit_delay: number;
   in_transit: TransitBatch[];
   last_flow: Amounts;
@@ -177,6 +184,15 @@ export interface Pop extends ActorAccount {
   savings_propensity: number;
   preferred_credit_pool_id: Id | null;
   l1_satisfaction: number;
+  l2_satisfaction?: number;
+  public_satisfaction?: number;
+  satisfaction_drivers?: {
+    readonly l1: number;
+    readonly l2: number;
+    readonly employment: number;
+    readonly purchasing_power: number;
+    readonly financial_stability: number;
+  };
   labor_efficiency_mod: number;
   unrest: number;
   derived_class: string;

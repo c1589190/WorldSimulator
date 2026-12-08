@@ -44,7 +44,8 @@ function openTrade(world, fiscal) {
     const carrier = from + "/carrier";
     world.transport_links[id] = {
       id, from_zone_id: from, to_zone_id: to, carrier_org_id: carrier,
-      customs_org_id: tariff ? fiscal[destination.country_id].treasury : null, phys_capacity: capacity,
+      customs_org_id: origin.country_id !== destination.country_id ? fiscal[destination.country_id].treasury : null,
+      phys_capacity: capacity,
       unit_freight_cost: cost / origin.exchange_rate, unit_tariff: tariff / destination.exchange_rate,
       transit_delay: delay, in_transit: [], last_flow: {},
     };

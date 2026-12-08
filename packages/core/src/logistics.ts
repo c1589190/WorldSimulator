@@ -5,7 +5,7 @@ import type { Journal } from "./ledger.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { canBuy, compareIntents, debitSale, offerLimit, type BuyIntent, type SellOffer } from "./market.js";
 import { marketUnitCurrency } from "./market-decree.js";
-import { exchange, linkFees, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
+import { effectiveUnitTariff, exchange, linkFees, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
 import { payableQuantity, settlementBudget, settlePayments, shippingPayments, shippingReserveDemand, type CurrencyPayment, type Payment } from "./settlement.js";
 import { compareIds, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
 import { addAmount, amount, copyWorld, economicTick, finiteQuantity, lookup, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
@@ -188,6 +188,7 @@ export function cheapestRoutes(
     if (link.transit_delay > maxTransitDelay || (remaining.get(link.id) ?? 0) <= minimumLoad || !allowed) continue;
     finiteQuantity(link.unit_freight_cost, "单位运费");
     finiteQuantity(link.unit_tariff, "单位关税");
+    if (link.ad_valorem_tariff !== undefined) finiteQuantity(link.ad_valorem_tariff, "从价关税率");
     if (world.monetary && !Number.isFinite(linkFees(world, link, payer))) continue;
     if (world.monetary && payer) {
       const reserves = shippingReserveDemand(world, payer, link);
@@ -427,7 +428,7 @@ export class SeasonLogistics {
     const path = route.links.map(id => requireEntry(world.transport_links, id, "通道"));
     for (const link of path) {
       requireEntry(world.actors, link.carrier_org_id, "承运人");
-      if (link.unit_tariff) requireEntry(world.actors, link.customs_org_id ?? "", "关税接收方");
+      if (effectiveUnitTariff(world, link, good.id, originPrice) > 0) requireEntry(world.actors, link.customs_org_id ?? "", "关税接收方");
     }
     const last = path.at(-1)!;
     const batch: TransitBatch = {
@@ -438,7 +439,10 @@ export class SeasonLogistics {
       ...(bid.request.destination_bucket && { destination_bucket: bid.request.destination_bucket }),
       status: last.transit_delay > 0 ? "in_transit" : "arrived",
     };
-    let cost = qty * (originPrice + route.cost);
+    const extraNonMonTariff = world.monetary
+      ? 0
+      : path.reduce((sum, link) => sum + (effectiveUnitTariff(world, link, good.id, originPrice) - link.unit_tariff), 0);
+    let cost = qty * (originPrice + route.cost + extraNonMonTariff);
     let received = qty * originPrice;
     if (candidate.payment) {
       const settled = settlePayments(world, buyer, candidate.payment, qty, this.#journal, batch.batch_id);
@@ -457,8 +461,9 @@ export class SeasonLogistics {
       if (!candidate.payment) {
         this.#fee(buyer, requireEntry(world.actors, link.carrier_org_id, "承运人"),
           qty * link.unit_freight_cost, "freight", batch.batch_id);
-        if (link.unit_tariff) this.#fee(buyer, requireEntry(world.actors, link.customs_org_id!, "海关"),
-          qty * link.unit_tariff, "tariff", batch.batch_id);
+        const linkTariff = effectiveUnitTariff(world, link, good.id, originPrice);
+        if (linkTariff > 0) this.#fee(buyer, requireEntry(world.actors, link.customs_org_id!, "海关"),
+          qty * linkTariff, "tariff", batch.batch_id);
       }
       this.#consumeCapacity(link, good, qty);
     }
@@ -584,7 +589,19 @@ export class SeasonLogistics {
       this.#blocked.set(block, "missing_quote");
       return undefined;
     }
-    const price = originPrice + route.cost;
+    const pathLinks = route.links.map(id => world.transport_links[id]!);
+    const tariffDelta = pathLinks.reduce((sum, link) => {
+      const withGood = world.monetary
+        ? linkFees(world, link, bid.buyer, good.id, quote, invoiceCurrency)
+        : (bid.buyer.id === link.carrier_org_id ? 0 : link.unit_freight_cost) +
+          (bid.buyer.id === link.customs_org_id ? 0 : effectiveUnitTariff(world, link, good.id, originPrice));
+      const base = world.monetary
+        ? linkFees(world, link, bid.buyer)
+        : (bid.buyer.id === link.carrier_org_id ? 0 : link.unit_freight_cost) +
+          (bid.buyer.id === link.customs_org_id ? 0 : link.unit_tariff);
+      return sum + (withGood - base);
+    }, 0);
+    const price = originPrice + route.cost + tariffDelta;
     const authorizedPriority = route.links.map(id => passages?.get(id) ?? winningPassage(world, world.transport_links[id]!)!);
     const foodPriority = this.#policy === "mandated_food_priority" && good.tier === "L1" &&
       authorizedPriority.some(pass => (pass.params.food_priority ?? 0) > 0);
@@ -611,7 +628,7 @@ export class SeasonLogistics {
     if (world.monetary && !(local && origin.decree)) {
       payment = [{ recipient: offer.seller, category: bid.request.purpose.startsWith("procurement/") ? "procurement" : "market_trade",
         currency: invoiceCurrency, perUnit: quote },
-        ...shippingPayments(world, bid.buyer, route.links.map(id => world.transport_links[id]!))];
+        ...shippingPayments(world, bid.buyer, pathLinks, good.id, quote, invoiceCurrency)];
       if (!quoteOnly) {
         const payable = payableQuantity(world, bid.buyer, payment, qty, bid.budget, this.#journal);
         qty = payable.qty;

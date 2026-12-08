@@ -166,6 +166,15 @@ export function validateOpening(world: WorldState): void {
     requireEntry(world.market_zones, link.from_zone_id, "起运市场区");
     requireEntry(world.market_zones, link.to_zone_id, "到达市场区");
     requireEntry(world.actors, link.carrier_org_id, "承运方");
+    if (link.ad_valorem_tariff !== undefined) {
+      finiteQuantity(link.ad_valorem_tariff, `${link.id}从价关税率`);
+      if (link.ad_valorem_tariff > 2) throw new RangeError(`${link.id}从价关税率须不大于 2`);
+    }
+    for (const [good, rate] of Object.entries(link.good_ad_valorem_tariffs ?? {})) {
+      finiteQuantity(rate, `${link.id}/从价关税/${good}`);
+      if (rate > 2) throw new RangeError(`${link.id}从价关税率须不大于 2/${good}`);
+    }
+    counts(link.good_unit_tariffs ?? {}, `${link.id}/分商品单位关税`);
   }
   for (const [countryId, regime] of Object.entries(world.state_economy ?? {})) {
     if (regime.country_id !== countryId) throw new Error(`国家经济制度键不一致 ${countryId}`);

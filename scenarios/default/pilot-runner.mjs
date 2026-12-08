@@ -10,6 +10,8 @@ import {
   UnmappedOrdersStore,
   WebResearchTool,
   adjudicateFrozenRound,
+  buildPromptCacheKey,
+  callModel,
   collectOocFeedback,
   createFileAgentContextProvider,
   runActivityRound,
@@ -39,6 +41,9 @@ const { values } = parseArgs({
     "max-political-per-country": { type: "string", default: "2" },
     "political-model": { type: "string" },
     "activity-max-tool-steps": { type: "string", default: "3" },
+    "api-format": { type: "string" },
+    "gm-api-format": { type: "string" },
+    "stream": { type: "string" },
     "mock-llm": { type: "boolean", default: false },
     serve: { type: "boolean", default: false },
     port: { type: "string", default: "0" },
@@ -68,6 +73,19 @@ const includePoliticalSeats = values["include-political-seats"];
 const timeoutMs = Number(values["timeout-ms"]);
 const gmMode = values["gm-mode"];
 const economyVersion = values["economy-version"];
+const validApiFormats = new Set(["chat_completions", "responses", "auto"]);
+const apiFormat = values["api-format"]
+  ?? (values["mock-llm"] ? "chat_completions" : (process.env.WORLDSIM_LLM_API_FORMAT ?? "auto"));
+const gmApiFormat = values["gm-api-format"] ?? apiFormat;
+const streamRaw = values.stream ?? process.env.WORLDSIM_LLM_STREAM;
+const streamOverride = streamRaw === "true" || streamRaw === "1"
+  ? true
+  : streamRaw === "false" || streamRaw === "0"
+    ? false
+    : undefined;
+if (!validApiFormats.has(apiFormat) || !validApiFormats.has(gmApiFormat)) {
+  throw new Error("--api-format / --gm-api-format 须为 chat_completions|responses|auto");
+}
 if (!Number.isInteger(quarters) || quarters < 1 || quarters > 24) throw new Error("--quarters 须为 1..24 整数");
 if (!["hybrid", "llm", "deterministic"].includes(gmMode)) throw new Error("--gm-mode 须为 hybrid|llm|deterministic");
 if (!["dynamic-market-v2", "fixed-v1"].includes(economyVersion)) {
@@ -275,6 +293,10 @@ function summarizeFiscalMetrics(world, selectedCountries) {
         currency: latest.currency,
         unemployment_rate: Number(latest.unemployment_rate.toFixed(4)),
         avg_l1_satisfaction: Number(latest.avg_l1_satisfaction.toFixed(4)),
+        ...(latest.avg_l2_satisfaction !== undefined ? { avg_l2_satisfaction: Number(latest.avg_l2_satisfaction.toFixed(4)) } : {}),
+        ...(latest.avg_public_satisfaction !== undefined ? { avg_public_satisfaction: Number(latest.avg_public_satisfaction.toFixed(4)) } : {}),
+        ...(latest.avg_unrest !== undefined ? { avg_unrest: Number(latest.avg_unrest.toFixed(4)) } : {}),
+        ...(latest.zone_satisfaction ? { zone_satisfaction: latest.zone_satisfaction } : {}),
         fiscal_balance: Number(latest.fiscal_balance.toFixed(2)),
         sovereign_debt: Number(latest.sovereign_debt_outstanding.toFixed(2)),
       };
@@ -283,11 +305,15 @@ function summarizeFiscalMetrics(world, selectedCountries) {
   return summary;
 }
 
-function gmCompletionEndpoint(baseUrl) {
-  const url = new URL(baseUrl);
-  const basePath = url.pathname.replace(/\/+$/u, "");
-  url.pathname = `${basePath.endsWith("/v1") ? basePath : `${basePath}/v1`}/chat/completions`;
-  return url.href;
+function normalizeSeatOverride(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const { base_url, api_key_env, api_format, ...rest } = raw;
+  return {
+    ...rest,
+    ...(base_url ? { baseUrl: base_url } : {}),
+    ...(api_key_env ? { apiKeyEnv: api_key_env } : {}),
+    ...(api_format ? { apiFormat: api_format } : {}),
+  };
 }
 
 function stripJsonFence(raw) {
@@ -357,6 +383,10 @@ function collectNonSeatCountrySnapshots(postWorld, prevWorld, countryCodes, simD
         unemployment_rate: Number(latest.unemployment_rate.toFixed(4)),
         unemployment_delta_pp: unempDeltaPp,
         avg_l1_satisfaction: Number(latest.avg_l1_satisfaction.toFixed(4)),
+        ...(latest.avg_l2_satisfaction !== undefined ? { avg_l2_satisfaction: Number(latest.avg_l2_satisfaction.toFixed(4)) } : {}),
+        ...(latest.avg_public_satisfaction !== undefined ? { avg_public_satisfaction: Number(latest.avg_public_satisfaction.toFixed(4)) } : {}),
+        ...(latest.avg_unrest !== undefined ? { avg_unrest: Number(latest.avg_unrest.toFixed(4)) } : {}),
+        ...(latest.zone_satisfaction ? { zone_satisfaction: latest.zone_satisfaction } : {}),
         fiscal_balance: balance,
         sovereign_debt: debt,
       } : null,
@@ -379,6 +409,8 @@ async function buildGmNonSeatNodeUpdate({
   llmBaseUrl,
   llmApiKey,
   gmModel,
+  gmApiFormat,
+  streamOverride,
   timeoutMs,
 }) {
   const snapshots = collectNonSeatCountrySnapshots(postWorld, prevWorld, countryCodes, simDate);
@@ -387,14 +419,11 @@ async function buildGmNonSeatNodeUpdate({
 
   if ((gmMode === "hybrid" || gmMode === "llm") && !mockLlm && snapshots.length > 0) {
     try {
-      const response = await fetch(gmCompletionEndpoint(llmBaseUrl), {
-        method: "POST",
-        redirect: "error",
-        headers: {
-          Authorization: `Bearer ${llmApiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      const reply = await callModel({
+        baseUrl: llmBaseUrl,
+        apiKey: llmApiKey,
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 180_000)),
+        request: {
           model: gmModel,
           messages: [
             {
@@ -419,19 +448,18 @@ async function buildGmNonSeatNodeUpdate({
               }),
             },
           ],
-          response_format: { type: "json_object" },
-        }),
-        signal: AbortSignal.timeout(Math.min(timeoutMs, 180_000)),
+          jsonObject: true,
+          apiFormat: gmApiFormat,
+          stream: streamOverride,
+          promptCacheKey: buildPromptCacheKey(["ws-gm-nonseat", gmModel]),
+        },
       });
-      if (response.ok) {
-        const data = await response.json();
-        const raw = data?.choices?.[0]?.message?.content;
-        if (typeof raw === "string") {
-          const parsed = JSON.parse(stripJsonFence(raw));
-          if (parsed?.updates && typeof parsed.updates === "object") {
-            llmUpdates = parsed.updates;
-            source = `llm:${gmModel}`;
-          }
+      const raw = reply.content;
+      if (typeof raw === "string") {
+        const parsed = JSON.parse(stripJsonFence(raw));
+        if (parsed?.updates && typeof parsed.updates === "object") {
+          llmUpdates = parsed.updates;
+          source = `llm:${gmModel}`;
         }
       }
     } catch {
@@ -573,7 +601,7 @@ async function main() {
     seatTokens[seat.seat_id] = token;
     seatOperators[seat.seat_id] = operatorId;
     const baseProf = profiles[seat.seat_id] ?? { role: `${code} 行政首脑`, objective: "维护本国财政金融与供给稳定" };
-    const over = profileOverrides[seat.seat_id] ?? {};
+    const over = normalizeSeatOverride(profileOverrides[seat.seat_id]);
     agentSeats.push({
       id: seat.seat_id,
       token,
@@ -608,7 +636,7 @@ async function main() {
         if (!token) continue;
         seatTokens[seat.seat_id] = token;
         const baseProf = profiles[seat.seat_id] ?? { role: `${code} · ${actorKey}`, objective: "代表本政治主体参与本回合协商与动议" };
-        const over = profileOverrides[seat.seat_id] ?? {};
+        const over = normalizeSeatOverride(profileOverrides[seat.seat_id]);
         politicalAgentSeats.push({
           id: seat.seat_id,
           token,
@@ -734,6 +762,8 @@ async function main() {
             baseUrl: llmBaseUrl,
             apiKey: llmApiKey,
             model: llmModel,
+            apiFormat,
+            ...(streamOverride !== undefined ? { stream: streamOverride } : {}),
             timeoutMs,
             concurrency,
             memoryPath: join(directory, "agent-memory.sqlite"),
@@ -832,6 +862,8 @@ async function main() {
           baseUrl: llmBaseUrl,
           apiKey: llmApiKey,
           model: llmModel,
+          apiFormat,
+          ...(streamOverride !== undefined ? { stream: streamOverride } : {}),
           timeoutMs,
           concurrency,
           memoryPath: join(directory, "agent-memory.sqlite"),
@@ -856,6 +888,8 @@ async function main() {
             baseUrl: llmBaseUrl,
             apiKey: llmApiKey,
             model: llmModel,
+            apiFormat,
+            ...(streamOverride !== undefined ? { stream: streamOverride } : {}),
             timeoutMs,
             concurrency,
             memoryPath: join(directory, "agent-memory.sqlite"),
@@ -891,7 +925,16 @@ async function main() {
         rulesVersion: economyVersion,
         concurrency,
         simDate: headNode.sim_date,
-        llm: (gmMode === "hybrid" || gmMode === "llm") ? { baseUrl: llmBaseUrl, apiKey: llmApiKey, model: gmModel, timeoutMs } : undefined,
+        llm: (gmMode === "hybrid" || gmMode === "llm")
+          ? {
+            baseUrl: llmBaseUrl,
+            apiKey: llmApiKey,
+            model: gmModel,
+            apiFormat: gmApiFormat,
+            ...(streamOverride !== undefined ? { stream: streamOverride } : {}),
+            timeoutMs,
+          }
+          : undefined,
         unmappedStore,
       });
 
@@ -946,6 +989,8 @@ async function main() {
           llmBaseUrl,
           llmApiKey,
           gmModel,
+          gmApiFormat,
+          streamOverride,
           timeoutMs,
         });
         await gm.call("render_reports", { node_hash: committed.node_hash, text_markdown: gmNodeUpdate.markdown });
@@ -989,6 +1034,9 @@ async function main() {
               baseUrl: s.baseUrl ?? llmBaseUrl,
               apiKey: s.apiKey ?? (s.apiKeyEnv ? process.env[s.apiKeyEnv]?.trim() : undefined) ?? llmApiKey,
               model: s.model ?? llmModel,
+              apiFormat: s.apiFormat ?? apiFormat,
+              ...(s.stream !== undefined ? { stream: s.stream } : streamOverride !== undefined ? { stream: streamOverride } : {}),
+              ...(s.store !== undefined ? { llmStore: s.store } : {}),
               timeoutMs: Math.min(timeoutMs, 180_000),
               store: oocStore,
               context: {
@@ -998,6 +1046,8 @@ async function main() {
                 role: s.role,
                 round_id: plan.round_id,
                 sim_date: committed.sim_date,
+                order_sim_date: headNode.sim_date,
+                settled_sim_date: committed.sim_date,
                 stage: "post_turn",
                 gm_rulings: seatRulings,
                 unmapped_orders: seatUnmapped,

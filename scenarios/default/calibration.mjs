@@ -151,21 +151,21 @@ export const currencyNames = {
 
 export const historicalGoods = ["coal", "iron", "steel", "grain", "crude"];
 export const goods = {
-  grain: { name: "小麦", unit: "千吨", base: 22, tier: "L1", labor: 1500 },
-  coal: { name: "煤炭", unit: "千吨", base: 4, tier: "L2", labor: 18 },
-  iron: { name: "生铁", unit: "千吨", base: 16, tier: "industrial", inputs: { coal: 1.4 }, labor: 50 },
-  steel: { name: "粗钢", unit: "千吨", base: 38, tier: "industrial", inputs: { coal: 0.8, iron: 0.55 }, labor: 110 },
-  crude: { name: "原油", unit: "千吨", base: 8, tier: "industrial", labor: 14 },
-  fuel: { name: "成品油折算品", unit: "千吨", base: 17, tier: "L2", inputs: { crude: 1.12 }, labor: 60 },
-  manufactures: { name: "民用制成品篮子", unit: "千吨等效", base: 66, tier: "L2", inputs: { steel: 0.28, coal: 1.6 }, labor: 850 },
-  services: { name: "民用服务篮子", unit: "千人季度服务", base: 35, tier: "L2", inputs: { coal: 0.40 }, labor: 550 },
+  grain: { name: "小麦", unit: "千吨", base: 20, tier: "L1", labor: 1500 },
+  coal: { name: "煤炭", unit: "千吨", base: 4.0, tier: "L2", labor: 45 },
+  iron: { name: "生铁", unit: "千吨", base: 14, tier: "industrial", inputs: { coal: 1.4 }, labor: 75 },
+  steel: { name: "粗钢", unit: "千吨", base: 30, tier: "industrial", inputs: { coal: 0.8, iron: 0.55 }, labor: 145 },
+  crude: { name: "原油", unit: "千吨", base: 7.5, tier: "industrial", labor: 70 },
+  fuel: { name: "成品油折算品", unit: "千吨", base: 16, tier: "L2", inputs: { crude: 1.12 }, labor: 80 },
+  manufactures: { name: "民用制成品篮子", unit: "千吨等效", base: 58, tier: "L2", inputs: { steel: 0.20, coal: 1.1 }, labor: 520 },
+  services: { name: "民用服务篮子", unit: "千人季度服务", base: 30, tier: "L2", inputs: { coal: 0.40 }, labor: 400 },
 };
 
 export const strata = {
-  farmers: { name: "自营农业住户", residence: "rural", cash: 85, grain: 0.025, coal: 0.060, manufactures: 0.042, fuel: 0.012, services: 0.210 },
-  workers: { name: "工矿工资住户", residence: "urban", cash: 75, grain: 0.025, coal: 0.085, manufactures: 0.058, fuel: 0.018, services: 0.270 },
-  service: { name: "商贸与服务工资住户", residence: "urban", cash: 95, grain: 0.025, coal: 0.080, manufactures: 0.072, fuel: 0.024, services: 0.320 },
-  owners: { name: "经营与资产持有住户", residence: "mixed", cash: 450, grain: 0.026, coal: 0.120, manufactures: 0.145, fuel: 0.048, services: 0.560 },
+  farmers: { name: "自营农业住户", residence: "rural", cash: 64, grain: 0.025, coal: 0.060, manufactures: 0.042, fuel: 0.012, services: 0.210 },
+  workers: { name: "工矿工资住户", residence: "urban", cash: 58, grain: 0.025, coal: 0.085, manufactures: 0.058, fuel: 0.018, services: 0.270 },
+  service: { name: "商贸与服务工资住户", residence: "urban", cash: 72, grain: 0.025, coal: 0.080, manufactures: 0.072, fuel: 0.024, services: 0.320 },
+  owners: { name: "经营与资产持有住户", residence: "mixed", cash: 340, grain: 0.026, coal: 0.120, manufactures: 0.145, fuel: 0.048, services: 0.560 },
 };
 
 // Institutional political-economy regime calibration for WorldState.state_economy (1936-01-01).

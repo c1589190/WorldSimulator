@@ -14,14 +14,26 @@ import { decisionIntentSchema } from "@worldsim/runtime/decision-intent";
 import { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "@worldsim/runtime/seat-client";
 import {
   AgentError,
+  buildPromptCacheKey,
+  callModel,
+  endpointForFormat,
   identifier,
   modelEndpoint,
   modelFailure,
   modelUsage,
   requestModel,
+  resolveApiFormat,
   resolveSeatCredentials,
+  resolveStream,
+  responsesEndpoint,
   stripJsonFence,
   type ChatCompletionReply,
+  type LlmApiFormat,
+  type LlmCallRequest,
+  type LlmCallResult,
+  type LlmMessage,
+  type LlmToolDefinition,
+  type ResolvedLlmApiFormat,
 } from "./llm-client.js";
 import { DecisionMemory, type DecisionMemoryNote, type ModelUsage, type PoliticalPlan } from "./memory.js";
 import { collectOocFeedback, OocFeedbackStore } from "./ooc-feedback.js";
@@ -38,6 +50,9 @@ export interface DecisionAgentSeat {
   readonly baseUrl?: string | undefined;
   readonly apiKey?: string | undefined;
   readonly apiKeyEnv?: string | undefined;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly store?: boolean | undefined;
   readonly country?: string | undefined;
   readonly office?: string | undefined;
 }
@@ -48,6 +63,9 @@ export interface OocFeedbackOptions {
   readonly model?: string | undefined;
   readonly baseUrl?: string | undefined;
   readonly apiKey?: string | undefined;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly store?: boolean | undefined;
 }
 
 export interface DiplomacyCounterparty {
@@ -62,6 +80,9 @@ export interface DecisionAgentOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model: string;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly store?: boolean | undefined;
   readonly timeoutMs: number;
   readonly concurrency: number;
   readonly dryRun?: boolean | undefined;
@@ -109,11 +130,7 @@ export type DecisionAgentResult = { readonly model_usage?: readonly ModelUsage[]
 );
 
 type Intent = Pick<DecisionSubmission, "submission_status" | "items" | "rationale">;
-
-type ChatMessage =
-  | { readonly role: "system" | "user"; readonly content: string }
-  | { readonly role: "assistant"; readonly content: string | null; readonly tool_calls?: readonly unknown[] | undefined }
-  | { readonly role: "tool"; readonly tool_call_id: string; readonly content: string };
+type ChatMessage = LlmMessage;
 
 const notes = z.array(z.string().max(600)).max(12).optional();
 const reactionSchema = decisionIntentSchema.extend({
@@ -314,17 +331,28 @@ export async function runDecisionAgents(
             if (!plan) {
               const targetSeats = docket.seats.filter(s => grant.target.kind === "caucus" ? s.caucus === grant.target.id :
                 grant.target.kind === "seat" && s.seat === grant.target.id);
-              const answer = await requestModel(creds.endpointUrl, creds.apiKey, { model: creds.model, messages: [
-                { role: "system", content: politicalPrompt },
-                { role: "user", content: JSON.stringify({ role: seat.role, objective: seat.objective,
-                  prior: memory.politicalStrategy(scope), docket: { ...docket, grants: [grant], seats: targetSeats }, note: message.payload.note }) },
-              ], response_format: { type: "json_object" } }, signal);
-              if (!answer.ok) throw await modelFailure(answer, creds.apiKey);
-              const reply = await answer.json() as ChatCompletionReply;
-              const statistics = modelUsage(reply.usage);
+              const reply = await callModel({
+                baseUrl: creds.baseUrl,
+                apiKey: creds.apiKey,
+                signal,
+                request: {
+                  model: creds.model,
+                  messages: [
+                    { role: "system", content: politicalPrompt },
+                    { role: "user", content: JSON.stringify({ role: seat.role, objective: seat.objective,
+                      prior: memory.politicalStrategy(scope), docket: { ...docket, grants: [grant], seats: targetSeats }, note: message.payload.note }) },
+                  ],
+                  jsonObject: true,
+                  apiFormat: creds.apiFormat,
+                  stream: creds.stream,
+                  store: creds.store,
+                  promptCacheKey: creds.promptCacheKey ?? buildPromptCacheKey(["ws-pol", key, creds.model]),
+                },
+              });
+              const statistics = reply.usage;
               usage.push(statistics);
-              memory.recordUsage(key, planKey, seat.id, creds.model, typeof reply.id === "string" ? reply.id : undefined, statistics);
-              const raw = reply.choices?.[0]?.message?.content;
+              memory.recordUsage(key, planKey, seat.id, creds.model, reply.request_id ?? reply.id, statistics);
+              const raw = reply.content;
               const parsed = typeof raw === "string" ? politicalReply.safeParse(JSON.parse(stripJsonFence(raw))) : undefined;
               if (!parsed?.success || parsed.data.actions.some(action =>
                 action.grant !== grant.id || !grant.permissions.includes(action.input.kind))) {
@@ -389,7 +417,10 @@ export async function runDecisionAgents(
         seatWorkspace.snapshotBranchState(briefing.base_node_hash);
       }
 
-      signal = AbortSignal.any([timeout, AbortSignal.timeout(Math.max(0, Date.parse(round.deadline) - Date.now()))]);
+      signal = AbortSignal.any([
+        timeout,
+        AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Date.parse(round.deadline) - Date.now()))),
+      ]);
       const offers = await call<FormalOffer[]>("seat_list_offers");
       const prior = memory.prior(key);
       const standing = memory.standing(key);
@@ -421,10 +452,35 @@ export async function runDecisionAgents(
         ...(other.country ? { country: other.country } : {}),
         ...(other.role ? { role: other.role } : {}),
       }))).filter(other => other.seat_id !== seat.id);
+      const tariffMandates = (briefing.views.mandates ?? [])
+        .flatMap(entry => {
+          const val = entry?.value && typeof entry.value === "object"
+            ? (entry.value as Record<string, unknown>)
+            : (entry as unknown as Record<string, unknown>);
+          if (val?.action !== "set_tariff") return [];
+          const targetRef = typeof val.target === "string"
+            ? val.target
+            : (typeof val.target_ref === "string" ? val.target_ref : "");
+          const [fromZone, toZone] = targetRef.split("->");
+          const dstCountry = toZone ? toZone.split("-")[0] : (seat.country ?? "");
+          return [{
+            mandate_id: typeof val.id === "string" ? val.id : entry.id,
+            target_ref: targetRef,
+            direction: fromZone && toZone
+              ? `${dstCountry} import tariff on goods entering from ${fromZone} to ${toZone} (supports ad_valorem_rate e.g. 0.05 = 5%, optional goods map, or unit_tariff)`
+              : `Import tariff on corridor ${targetRef} (supports ad_valorem_rate e.g. 0.05 = 5%, optional goods map, or unit_tariff)`,
+          }];
+        });
       const scopeGuide = {
         allowed_views: allowedViews,
         view_entity_ids: viewEntityIds,
         diplomacy_counterparties: diplomacyCounterparties,
+        ...(tariffMandates.length > 0 ? { tariff_mandates: tariffMandates } : {}),
+        units_meta: {
+          policy_rate_basis: "monthly_decimal (0.005 ≈ 6% APR, max 0.25)",
+          satisfaction_scale: "0..1",
+          fx_direction: "USD_per_local",
+        },
         ...(options.gmManagedCountries?.length ? { gm_managed_countries: options.gmManagedCountries } : {}),
       };
       const contextObj: Record<string, unknown> = {
@@ -448,10 +504,17 @@ export async function runDecisionAgents(
           const oocModel = options.oocFeedback.model ?? creds.model;
           const oocBaseUrl = options.oocFeedback.baseUrl ?? creds.baseUrl;
           const oocApiKey = options.oocFeedback.apiKey ?? creds.apiKey;
+          const oocApiFormat = options.oocFeedback.apiFormat ?? seat.apiFormat ?? options.apiFormat;
+          const oocStream = options.oocFeedback.stream ?? seat.stream ?? options.stream;
+          const oocLlmStore = options.oocFeedback.store ?? seat.store ?? options.store;
           const oocRes = await collectOocFeedback({
             baseUrl: oocBaseUrl,
             apiKey: oocApiKey,
             model: oocModel,
+            apiFormat: oocApiFormat,
+            stream: oocStream,
+            llmStore: oocLlmStore,
+            promptCacheKey: buildPromptCacheKey(["ws-ooc", "post_decision", oocModel]),
             timeoutMs: Math.min(options.timeoutMs, 180_000),
             signal,
             store: oocStore,
@@ -549,24 +612,30 @@ export async function runDecisionAgents(
       if (!toolsEnabled) {
         const promptHash = version([systemPrompt, "decision-context-v2"]);
         for (const retry of [false, true]) {
-          const answer = await requestModel(creds.endpointUrl, creds.apiKey, {
-            model: creds.model,
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: profile },
-              { role: "user", content: context },
-              ...(retry ? [{ role: "user", content: "上一响应未通过格式校验。请检查条目数量、字段和编号，返回一个完整 JSON 对象。" }] : []),
-            ],
-          }, signal);
-          if (!answer.ok) throw await modelFailure(answer, creds.apiKey);
-          const response = await answer.json() as ChatCompletionReply | null;
-          const measured = modelUsage(response?.usage);
+          const response = await callModel({
+            baseUrl: creds.baseUrl,
+            apiKey: creds.apiKey,
+            signal,
+            request: {
+              model: creds.model,
+              messages: [
+                { role: "system", content: systemPrompt },
+                { role: "user", content: profile },
+                { role: "user", content: context },
+                ...(retry ? [{ role: "user" as const, content: "上一响应未通过格式校验。请检查条目数量、字段和编号，返回一个完整 JSON 对象。" }] : []),
+              ],
+              apiFormat: creds.apiFormat,
+              stream: creds.stream,
+              store: creds.store,
+              promptCacheKey: creds.promptCacheKey ?? buildPromptCacheKey(["ws-dec", key, creds.model]),
+            },
+          });
+          const measured = response.usage;
           usage.push(measured);
-          const reported = response?.model;
-          const requestId = answer.headers.get("x-request-id") ?? answer.headers.get("x-oneapi-request-id") ?? response?.id;
-          const requestIdentifier = typeof requestId === "string" && identifier.test(requestId) ? requestId : undefined;
+          const reported = response.model;
+          const requestIdentifier = response.request_id;
           memory.recordUsage(key, activeRound, seat.id, creds.model, requestIdentifier, measured);
-          const intent = parseIntent(response?.choices?.[0]?.message?.content);
+          const intent = parseIntent(response.content);
           if (!intent || (intent.case_id && !Object.hasOwn(briefing.government?.government.cases ?? {}, intent.case_id))) continue;
           return await finalizeIntent(intent, promptHash, reported, requestIdentifier);
         }
@@ -599,24 +668,32 @@ export async function runDecisionAgents(
       let toolCallCount = 0;
       let formatRetried = false;
 
+      const cacheKey = creds.promptCacheKey ?? buildPromptCacheKey(["ws-dec", key, creds.model]);
+
       for (let step = 0; step <= maxToolSteps + 1; step++) {
         const allowToolsNow = step < maxToolSteps && !formatRetried;
-        const payload = allowToolsNow
-          ? { model: creds.model, messages: conversation, tools: toolDefs, tool_choice: "auto" as const }
-          : { model: creds.model, messages: conversation };
-
-        const answer = await requestModel(creds.endpointUrl, creds.apiKey, payload, signal);
-        if (!answer.ok) throw await modelFailure(answer, creds.apiKey);
-        const response = await answer.json() as ChatCompletionReply | null;
-        const measured = modelUsage(response?.usage);
+        const response = await callModel({
+          baseUrl: creds.baseUrl,
+          apiKey: creds.apiKey,
+          signal,
+          request: {
+            model: creds.model,
+            messages: conversation,
+            tools: toolDefs,
+            toolChoice: allowToolsNow ? "auto" : "none",
+            apiFormat: creds.apiFormat,
+            stream: creds.stream,
+            store: creds.store,
+            promptCacheKey: cacheKey,
+          },
+        });
+        const measured = response.usage;
         usage.push(measured);
-        const reported = response?.model;
-        const requestId = answer.headers.get("x-request-id") ?? answer.headers.get("x-oneapi-request-id") ?? response?.id;
-        const requestIdentifier = typeof requestId === "string" && identifier.test(requestId) ? requestId : undefined;
+        const reported = response.model;
+        const requestIdentifier = response.request_id;
         memory.recordUsage(key, activeRound, seat.id, creds.model, requestIdentifier, measured);
 
-        const assistantMsg = response?.choices?.[0]?.message;
-        const rawToolCalls = assistantMsg?.tool_calls;
+        const rawToolCalls = response.tool_calls;
         const parsedCalls = allowToolsNow && Array.isArray(rawToolCalls) && rawToolCalls.length > 0
           ? toolCallReplySchema.safeParse(rawToolCalls)
           : undefined;
@@ -624,8 +701,8 @@ export async function runDecisionAgents(
         if (parsedCalls?.success && parsedCalls.data.length > 0) {
           conversation.push({
             role: "assistant",
-            content: typeof assistantMsg?.content === "string" ? assistantMsg.content : null,
-            tool_calls: parsedCalls.data,
+            content: typeof response.content === "string" ? response.content : null,
+            tool_calls: parsedCalls.data.map(tc => ({ id: tc.id, type: "function" as const, function: tc.function })),
           });
           for (const tc of parsedCalls.data) {
             const exec = await toolkit.execute(tc.function.name, tc.function.arguments, signal);
@@ -645,15 +722,15 @@ export async function runDecisionAgents(
           continue;
         }
 
-        const intent = parseIntent(assistantMsg?.content);
+        const intent = parseIntent(response.content);
         if (intent && (!intent.case_id || Object.hasOwn(briefing.government?.government.cases ?? {}, intent.case_id))) {
           return await finalizeIntent(intent, promptHash, reported, requestIdentifier, toolCallCount, toolkit.errors());
         }
 
         if (!formatRetried) {
           formatRetried = true;
-          if (typeof assistantMsg?.content === "string" && assistantMsg.content.trim()) {
-            conversation.push({ role: "assistant", content: assistantMsg.content });
+          if (typeof response.content === "string" && response.content.trim()) {
+            conversation.push({ role: "assistant", content: response.content });
           }
           conversation.push({
             role: "user",
@@ -702,3 +779,26 @@ export * from "./ooc-feedback.js";
 export * from "./context-viewer.js";
 export * from "./gm-translator.js";
 export * from "./activity-round.js";
+export {
+  AgentError,
+  buildPromptCacheKey,
+  callModel,
+  endpointForFormat,
+  modelEndpoint,
+  modelFailure,
+  modelUsage,
+  requestModel,
+  resolveApiFormat,
+  resolveSeatCredentials,
+  resolveStream,
+  responsesEndpoint,
+  stripJsonFence,
+  type ChatCompletionReply,
+  type ChatToolCall,
+  type LlmApiFormat,
+  type LlmCallRequest,
+  type LlmCallResult,
+  type LlmMessage,
+  type LlmToolDefinition,
+  type ResolvedLlmApiFormat,
+} from "./llm-client.js";

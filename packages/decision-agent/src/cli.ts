@@ -23,6 +23,8 @@ const { values } = parseArgs({
     "search-quota": { type: "string", default: "5" },
     "ooc-feedback": { type: "boolean", default: false },
     "ooc-feedback-file": { type: "string" },
+    "api-format": { type: "string" },
+    "stream": { type: "string" },
     "help": { type: "boolean", short: "h" },
   },
 });
@@ -33,6 +35,9 @@ const profileEntrySchema = z.strictObject({
   model: z.string().min(1).max(160).optional(),
   base_url: z.string().min(1).max(500).optional(),
   api_key_env: z.string().regex(/^[A-Z0-9_]{1,80}$/u).optional(),
+  api_format: z.enum(["chat_completions", "responses", "auto"]).optional(),
+  stream: z.boolean().optional(),
+  store: z.boolean().optional(),
   country: z.string().min(1).max(40).optional(),
   office: z.string().min(1).max(160).optional(),
 });
@@ -90,11 +95,21 @@ async function run() {
           ...(p.model ? { model: p.model } : {}),
           ...(p.base_url ? { baseUrl: p.base_url } : {}),
           ...(p.api_key_env ? { apiKeyEnv: p.api_key_env } : {}),
+          ...(p.api_format ? { apiFormat: p.api_format } : {}),
+          ...(p.stream !== undefined ? { stream: p.stream } : {}),
+          ...(p.store !== undefined ? { store: p.store } : {}),
           ...(p.country ? { country: p.country } : {}),
           ...(p.office ? { office: p.office } : {}),
         } : {}),
       };
     });
+
+    const apiFormatRaw = values["api-format"] ?? process.env.WORLDSIM_LLM_API_FORMAT;
+    const apiFormat = apiFormatRaw === "chat_completions" || apiFormatRaw === "responses" || apiFormatRaw === "auto"
+      ? apiFormatRaw
+      : undefined;
+    const streamRaw = values.stream ?? process.env.WORLDSIM_LLM_STREAM;
+    const stream = streamRaw === "true" || streamRaw === "1" ? true : streamRaw === "false" || streamRaw === "0" ? false : undefined;
 
     const results = await runDecisionAgents({
       runtime: values.runtime,
@@ -103,6 +118,8 @@ async function run() {
       apiKey,
       memoryPath: values.memory,
       model: process.env.WORLDSIM_LLM_MODEL ?? "gpt-6.1-terra",
+      ...(apiFormat ? { apiFormat } : {}),
+      ...(stream !== undefined ? { stream } : {}),
       timeoutMs: Number(values["timeout-ms"]),
       concurrency: Number(values.concurrency),
       dryRun: values["dry-run"],

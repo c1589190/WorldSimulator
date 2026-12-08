@@ -27,7 +27,11 @@ export function populationRows(world: CanonicalWorldSnapshot, select: (id: Id, c
       youth: pop.youth, working_age: workingAge, elderly_disabled: pop.elderly_disabled, military: total(pop.alloc_military),
       employed: income ? total(pop.alloc_active_labor) : null, cash: pop.cash,
       income: income ?? null, economic_class: income ? pop.derived_class : null, stratum: income ? pop.derived_stratum : null,
-      subsistence: income ? pop.l1_satisfaction : null, cash_endurance: income ? pop.cash_endurance_ticks : null,
+      subsistence: income ? pop.l1_satisfaction : null,
+      ...(income && pop.l2_satisfaction !== undefined ? { l2_satisfaction: pop.l2_satisfaction } : {}),
+      ...(income && pop.public_satisfaction !== undefined ? { public_satisfaction: pop.public_satisfaction } : {}),
+      ...(income ? { unrest: pop.unrest } : {}),
+      cash_endurance: income ? pop.cash_endurance_ticks : null,
       ...(pop.cohort_source ? { source: pop.cohort_source } : {}), work: work.get(pop.id) ?? [],
     }];
   }).sort((a, b) => a.market_zone_id.localeCompare(b.market_zone_id) || a.id.localeCompare(b.id));

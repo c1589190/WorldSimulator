@@ -285,7 +285,11 @@ function runUnifiedMarkets(
       const convertedMin = rawMin > 0 && world.monetary && zone.decree && actor.currency && actor.currency !== zoneCurr
         ? (exchange(world, rawMin, actor.currency, zoneCurr) ?? rawMin)
         : rawMin;
-      const minimum = Math.max(cost ? cost.value / cost.volume : 0, convertedMin);
+      const unitCost = cost && cost.volume > QUANTITY_EPSILON ? cost.value / cost.volume : 0;
+      const imputedPopFloor = actor.actor_type === "pop" && Boolean(world.state_economy?.[actor.country_id]) && unitCost <= QUANTITY_EPSILON
+        ? liveParityPrice(world, zone.id, good) * 0.55
+        : 0;
+      const minimum = Math.max(unitCost, convertedMin, imputedPopFloor);
       offers.push({ ...offer, good_id: good.id, ...(minimum > 0 && { minimum_price: minimum }) });
     }
   }

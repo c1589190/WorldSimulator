@@ -1,7 +1,7 @@
 import { newClaim } from "./claims.js";
 import { isEffective } from "./authority.js";
 import { applyProvinceMarkets, changeController } from "./control.js";
-import { SKILL_ORDER, type Id, type SkillTier } from "./domain.js";
+import { SKILL_ORDER, type Amounts, type Id, type SkillTier } from "./domain.js";
 import { spendableMoney, spendableMoneyInCurrency, transferMoney } from "./finance.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
@@ -43,8 +43,24 @@ type Payloads = {
   RecordCasualties: { readonly killed: number; readonly disabled: number; readonly pension_per_disabled: number };
   Demobilize: { readonly qty: number };
   RecordPoliticalFriction: { readonly effect: Id; readonly ends_before_tick: number };
-  SetTariff: { readonly unit_tariff: number };
+  SetTariff: { readonly unit_tariff?: number; readonly ad_valorem_rate?: number; readonly goods?: Amounts };
   SetPolicyRate: { readonly policy_rate: number; readonly min_reserve_ratio?: number };
+  SetTaxRates: {
+    readonly corporate_profit_tax?: number;
+    readonly wealth_tax_rate?: number;
+    readonly inventory_tax_rate?: number;
+    readonly sales_tax_by_good?: Amounts;
+    readonly sales_tax_by_tier?: Amounts;
+  };
+  UpdateBudgetLine: {
+    readonly kind: "military_upkeep" | "public_service" | "social_transfer" | "procurement" | "public_works";
+    readonly monthly_cap: number;
+    readonly max_l1_satisfaction?: number;
+    readonly per_capita_amount?: number;
+    readonly good_id?: Id;
+    readonly qty?: number;
+    readonly max_price?: number;
+  };
   InjectBankCapital: { readonly qty: number };
   SetMarketDecree: Partial<MarketDecree>;
   ExchangeCurrency: { readonly from_currency: Id; readonly to_currency: Id; readonly qty: number };
@@ -111,7 +127,8 @@ const actions = {
   Recruit: "conscript", CancelProject: "cancel_project", BeginExpansion: "begin_expansion",
   ConvertReclaimedFund: "convert_reclaimed_fund", SplitPop: "split_pop", SetParticipation: "set_participation",
   SetLaborBinding: "set_labor_binding", RecordCasualties: "record_casualties", Demobilize: "demobilize", RecordPoliticalFriction: "record_political_friction",
-  SetTariff: "set_tariff", SetPolicyRate: "set_policy_rate", InjectBankCapital: "inject_bank_capital",
+  SetTariff: "set_tariff", SetPolicyRate: "set_policy_rate", SetTaxRates: "set_tax_rates",
+  UpdateBudgetLine: "update_budget_line", InjectBankCapital: "inject_bank_capital",
   SetMarketDecree: "set_market_decree", ExchangeCurrency: "exchange_currency",
 } satisfies Record<CommandKind, string>;
 
@@ -160,8 +177,10 @@ const requiredFields = {
   RecordCasualties: { killed: "number", disabled: "number", pension_per_disabled: "number" },
   Demobilize: { qty: "number" },
   RecordPoliticalFriction: { effect: "string", ends_before_tick: "number" },
-  SetTariff: { unit_tariff: "number" },
+  SetTariff: {},
   SetPolicyRate: { policy_rate: "number" },
+  SetTaxRates: {},
+  UpdateBudgetLine: { kind: "string", monthly_cap: "number" },
   InjectBankCapital: { qty: "number" },
   SetMarketDecree: {},
   ExchangeCurrency: { from_currency: "string", to_currency: "string", qty: "number" },
@@ -188,7 +207,16 @@ function validatePayload(command: WorldCommand): void {
     ? { from_reserve: "boolean", to_reserve: "boolean" }
     : command.op_type === "SetPolicyRate"
       ? { min_reserve_ratio: "number" }
-      : {};
+      : command.op_type === "SetTariff"
+        ? { unit_tariff: "number", ad_valorem_rate: "number", goods: "amounts" }
+        : command.op_type === "SetTaxRates"
+          ? {
+            corporate_profit_tax: "number", wealth_tax_rate: "number", inventory_tax_rate: "number",
+            sales_tax_by_good: "amounts", sales_tax_by_tier: "amounts",
+          }
+          : command.op_type === "UpdateBudgetLine"
+            ? { max_l1_satisfaction: "number", per_capita_amount: "number", good_id: "string", qty: "number", max_price: "number" }
+            : {};
   const values = data as Readonly<Record<Id, unknown>>;
   for (const key of Object.keys(values)) {
     if (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key)) reject(command, "invalid_input", `未知命令参数 ${key}`);
@@ -525,9 +553,114 @@ export function executeCommand(
       const link = requireEntry(world.transport_links, target, "贸易通道");
       const dstZone = requireEntry(world.market_zones, link.to_zone_id, "入境市场区");
       if (dstZone.country_id !== actor.country_id) reject(command, "unauthorized", "只能调整入境本国通道的关税");
-      details.before = link.unit_tariff;
-      link.unit_tariff = command.payload.unit_tariff;
-      details.after = link.unit_tariff;
+      const { unit_tariff, ad_valorem_rate, goods } = command.payload;
+      const goodEntries = Object.entries(goods ?? {});
+      if (unit_tariff === undefined && ad_valorem_rate === undefined && goodEntries.length === 0) {
+        reject(command, "invalid_input", "SetTariff 须至少提供 unit_tariff、ad_valorem_rate 或 goods 之一");
+      }
+      if (ad_valorem_rate !== undefined && ad_valorem_rate > 2) reject(command, "invalid_input", "从价关税率不得超过 2 (200%)");
+      for (const [goodId, rate] of goodEntries) {
+        if (!lookup(world.commodities, goodId)) reject(command, "invalid_input", `未知关税商品 ${goodId}`);
+        if (rate > 2) reject(command, "invalid_input", `商品从价关税率不得超过 2/${goodId}`);
+      }
+      details.before_unit = link.unit_tariff;
+      if (link.ad_valorem_tariff !== undefined) details.before_ad_valorem = link.ad_valorem_tariff;
+      if (unit_tariff !== undefined) link.unit_tariff = unit_tariff;
+      else if (ad_valorem_rate !== undefined || goodEntries.length > 0) link.unit_tariff = 0;
+      if (ad_valorem_rate !== undefined) link.ad_valorem_tariff = ad_valorem_rate;
+      if (goodEntries.length > 0) link.good_ad_valorem_tariffs = { ...(link.good_ad_valorem_tariffs ?? {}), ...goods };
+      if ((link.unit_tariff > 0 || (link.ad_valorem_tariff ?? 0) > 0 || Object.values(link.good_ad_valorem_tariffs ?? {}).some(r => r > 0)) && !link.customs_org_id) {
+        link.customs_org_id = actor.id;
+      }
+      details.after_unit = link.unit_tariff;
+      if (link.ad_valorem_tariff !== undefined) details.after_ad_valorem = link.ad_valorem_tariff;
+      if (link.good_ad_valorem_tariffs) details.good_ad_valorem_tariffs = canonicalizeJson(link.good_ad_valorem_tariffs);
+      break;
+    }
+    case "SetTaxRates": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "税率调整须在期界执行");
+      const actor = requireEntry(world.actors, command.authority_claim.actor_id, "财政税政主体");
+      const regime = world.state_economy?.[target];
+      if (!regime || target !== actor.country_id) reject(command, "unauthorized", "只能调整本国税率");
+      const p = command.payload;
+      if (
+        p.corporate_profit_tax === undefined &&
+        p.wealth_tax_rate === undefined &&
+        p.inventory_tax_rate === undefined &&
+        !p.sales_tax_by_good &&
+        !p.sales_tax_by_tier
+      ) {
+        reject(command, "invalid_input", "SetTaxRates 至少须指定一项税率调整");
+      }
+      if (p.corporate_profit_tax !== undefined) {
+        if (p.corporate_profit_tax > 0.8) reject(command, "invalid_input", "企业所得税率须在 0..0.8 之间");
+        regime.tax_code.corporate_profit_tax = p.corporate_profit_tax;
+      }
+      if (p.wealth_tax_rate !== undefined) {
+        if (p.wealth_tax_rate > 0.25) reject(command, "invalid_input", "月财富税率须在 0..0.25 之间");
+        regime.tax_code.wealth_tax_rate = p.wealth_tax_rate;
+      }
+      if (p.inventory_tax_rate !== undefined) {
+        if (p.inventory_tax_rate > 0.25) reject(command, "invalid_input", "月存货税率须在 0..0.25 之间");
+        regime.tax_code.inventory_tax_rate = p.inventory_tax_rate;
+      }
+      if (p.sales_tax_by_good) {
+        for (const [goodId, rate] of Object.entries(p.sales_tax_by_good)) {
+          if (!lookup(world.commodities, goodId)) reject(command, "invalid_input", `未知流转税商品 ${goodId}`);
+          if (rate > 0.8) reject(command, "invalid_input", `商品流转税率须在 0..0.8/${goodId}`);
+        }
+        regime.tax_code.sales_tax_by_good = { ...(regime.tax_code.sales_tax_by_good ?? {}), ...p.sales_tax_by_good };
+      }
+      if (p.sales_tax_by_tier) {
+        for (const rate of Object.values(p.sales_tax_by_tier)) {
+          if (rate > 0.8) reject(command, "invalid_input", "层级流转税率须在 0..0.8 之间");
+        }
+        regime.tax_code.sales_tax_by_tier = { ...(regime.tax_code.sales_tax_by_tier ?? {}), ...p.sales_tax_by_tier };
+      }
+      details.corporate_profit_tax = regime.tax_code.corporate_profit_tax;
+      if (regime.tax_code.wealth_tax_rate !== undefined) details.wealth_tax_rate = regime.tax_code.wealth_tax_rate;
+      if (regime.tax_code.inventory_tax_rate !== undefined) details.inventory_tax_rate = regime.tax_code.inventory_tax_rate;
+      break;
+    }
+    case "UpdateBudgetLine": {
+      if (command.apply_phase === "stage4_logistics") reject(command, "invalid_input", "预算调整须在期界执行");
+      const actor = requireEntry(world.actors, command.authority_claim.actor_id, "财政预算主体");
+      const regime = world.state_economy?.[target];
+      if (!regime || target !== actor.country_id || !regime.budget) reject(command, "unauthorized", "只能调整本国常设预算");
+      const p = command.payload;
+      const capLimit = Math.max(regime.budget.debt_ceiling * 2, spendableMoney(actor, world) * 10);
+      if (p.monthly_cap > capLimit) reject(command, "invalid_input", "预算月度上限超出合法融资与财政规模边界");
+      const existing = regime.budget.lines.find(line =>
+        line.kind === p.kind && (!p.good_id || !("good_id" in line) || line.good_id === p.good_id));
+      if (existing) {
+        details.before_cap = existing.monthly_cap;
+        existing.monthly_cap = p.monthly_cap;
+        if (existing.kind === "social_transfer") {
+          if (p.max_l1_satisfaction !== undefined) existing.max_l1_satisfaction = Math.min(1, p.max_l1_satisfaction);
+          if (p.per_capita_amount !== undefined) existing.per_capita_amount = p.per_capita_amount;
+        } else if (existing.kind === "procurement" || existing.kind === "public_works") {
+          if (p.qty !== undefined) existing.qty = p.qty;
+          if (p.max_price !== undefined) existing.max_price = p.max_price;
+        }
+      } else if (p.kind === "social_transfer") {
+        regime.budget.lines.push({
+          kind: "social_transfer", priority: 4, monthly_cap: p.monthly_cap,
+          max_l1_satisfaction: Math.min(1, p.max_l1_satisfaction ?? 0.92),
+          per_capita_amount: p.per_capita_amount ?? 0.5,
+        });
+      } else if (p.kind === "public_works") {
+        const defaultZone = orderedValues(world.market_zones).find(z => z.country_id === target);
+        const contractor = (defaultZone ? world.actors[defaultZone.id + "/manufactures-operator"]?.id : undefined) ?? actor.id;
+        regime.budget.lines.push({
+          kind: "public_works", priority: 3, monthly_cap: p.monthly_cap,
+          contractor_id: contractor,
+          ...(p.good_id && lookup(world.commodities, p.good_id) ? { good_id: p.good_id, qty: p.qty ?? 1, max_price: p.max_price ?? 100 } : {}),
+        });
+      } else {
+        reject(command, "invalid_input", `当前预算未配置 ${p.kind} 科目`);
+      }
+      details.kind = p.kind;
+      details.after_cap = p.monthly_cap;
       break;
     }
     case "SetPolicyRate": {

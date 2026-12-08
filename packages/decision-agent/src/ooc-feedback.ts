@@ -4,12 +4,10 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import {
   AgentError,
-  modelEndpoint,
-  modelFailure,
-  modelUsage,
-  requestModel,
+  buildPromptCacheKey,
+  callModel,
   stripJsonFence,
-  type ChatCompletionReply,
+  type LlmApiFormat,
 } from "./llm-client.js";
 import type { ModelUsage } from "./memory.js";
 
@@ -319,6 +317,10 @@ export interface CollectOocFeedbackParams {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly model: string;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly llmStore?: boolean | undefined;
+  readonly promptCacheKey?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
@@ -329,7 +331,6 @@ export interface CollectOocFeedbackParams {
 export async function collectOocFeedback(
   params: CollectOocFeedbackParams,
 ): Promise<{ readonly record: OocFeedbackRecord; readonly usage: ModelUsage }> {
-  const endpointUrl = modelEndpoint(params.baseUrl);
   const timeout = AbortSignal.timeout(params.timeoutMs ?? 60_000);
   const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
 
@@ -337,26 +338,26 @@ export async function collectOocFeedback(
     ? "\n\n【当前阶段说明：post_decision（提交刚完成、GM 尚未裁决）】此时 GM 还未转译和模拟结算，没有逐条裁定或结算后状态增量属于正常时序，请勿将“缺少逐条裁定回执/结算后 delta”反馈为故障；请重点反馈信息查询权限、数字量纲、工具报错、提示清晰度与指令表达受阻。"
     : "\n\n【当前阶段说明：post_turn（回合已结算）】本轮已执行 GM 转译、模拟与提交，请结合传入的 gm_rulings、unmapped_orders 与 receipt_summary，重点反馈指令被延后/拒收原因、引擎机制缺口或结算数值异常。";
 
-  const response = await requestModel(
-    endpointUrl,
-    params.apiKey,
-    {
+  const reply = await callModel({
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey,
+    signal,
+    fetchImpl: params.fetchImpl,
+    request: {
       model: params.model,
       messages: [
         { role: "system", content: OOC_FEEDBACK_SYSTEM_PROMPT + stageNote },
         { role: "user", content: JSON.stringify(params.context) },
       ],
-      response_format: { type: "json_object" },
+      jsonObject: true,
+      apiFormat: params.apiFormat,
+      stream: params.stream,
+      store: params.llmStore,
+      promptCacheKey: params.promptCacheKey ?? buildPromptCacheKey(["ws-ooc", params.context.stage, params.model]),
     },
-    signal,
-    params.fetchImpl,
-  );
-  if (!response.ok) {
-    throw await modelFailure(response, params.apiKey);
-  }
-  const reply = await response.json() as ChatCompletionReply | null;
-  const usage = modelUsage(reply?.usage);
-  const rawContent = reply?.choices?.[0]?.message?.content;
+  });
+  const usage = reply.usage;
+  const rawContent = reply.content;
   if (typeof rawContent !== "string") {
     throw new AgentError("OOC 反馈模型响应缺少文本内容");
   }

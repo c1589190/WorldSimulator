@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { ModelUsage } from "./memory.js";
@@ -6,6 +7,9 @@ export const identifier = /^[^\s\u0000-\u001f\u007f]{1,160}$/u;
 
 export class AgentError extends Error {}
 
+export type LlmApiFormat = "chat_completions" | "responses" | "auto";
+export type ResolvedLlmApiFormat = "chat_completions" | "responses";
+
 export interface ChatToolCall {
   readonly id: string;
   readonly type: "function";
@@ -13,6 +17,42 @@ export interface ChatToolCall {
     readonly name: string;
     readonly arguments: string;
   };
+}
+
+export type LlmMessage =
+  | { readonly role: "system" | "user"; readonly content: string }
+  | { readonly role: "assistant"; readonly content: string | null; readonly tool_calls?: readonly ChatToolCall[] | undefined }
+  | { readonly role: "tool"; readonly tool_call_id: string; readonly content: string };
+
+export interface LlmToolDefinition {
+  readonly type: "function";
+  readonly function: {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Record<string, unknown>;
+  };
+}
+
+export interface LlmCallRequest {
+  readonly model: string;
+  readonly messages: readonly LlmMessage[];
+  readonly tools?: readonly LlmToolDefinition[] | undefined;
+  readonly toolChoice?: "auto" | "none" | undefined;
+  readonly jsonObject?: boolean | undefined;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly store?: boolean | undefined;
+  readonly promptCacheKey?: string | undefined;
+}
+
+export interface LlmCallResult {
+  readonly content: string | null;
+  readonly tool_calls?: readonly ChatToolCall[] | undefined;
+  readonly model?: string | undefined;
+  readonly id?: string | undefined;
+  readonly request_id?: string | undefined;
+  readonly usage: ModelUsage;
+  readonly api_format: ResolvedLlmApiFormat;
 }
 
 export interface ChatCompletionReply {
@@ -30,14 +70,22 @@ export interface ChatCompletionReply {
 const tokenCount = z.number().int().nonnegative();
 const usageFields = z.object({
   prompt_tokens: z.unknown().optional(),
+  input_tokens: z.unknown().optional(),
   prompt_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).nullish(),
+  input_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).nullish(),
 });
 
 export function modelUsage(value: unknown): ModelUsage {
   const response = usageFields.safeParse(value);
   if (!response.success) return { prompt_tokens: null, cached_tokens: null };
-  const promptTokens = tokenCount.safeParse(response.data.prompt_tokens).data ?? null;
-  const cachedTokens = tokenCount.safeParse(response.data.prompt_tokens_details?.cached_tokens).data ?? null;
+  const promptTokens =
+    tokenCount.safeParse(response.data.prompt_tokens).data ??
+    tokenCount.safeParse(response.data.input_tokens).data ??
+    null;
+  const cachedTokens =
+    tokenCount.safeParse(response.data.prompt_tokens_details?.cached_tokens).data ??
+    tokenCount.safeParse(response.data.input_tokens_details?.cached_tokens).data ??
+    null;
   return {
     prompt_tokens: promptTokens,
     cached_tokens: promptTokens !== null && cachedTokens !== null && cachedTokens > promptTokens ? null : cachedTokens,
@@ -75,6 +123,42 @@ export function modelEndpoint(input: string): string {
   return url.href;
 }
 
+export function responsesEndpoint(input: string): string {
+  const url = endpoint(input);
+  const basePath = url.pathname.replace(/\/+$/u, "");
+  const v1Path = basePath.endsWith("/v1") ? basePath : `${basePath}/v1`;
+  url.pathname = `${v1Path}/responses`;
+  return url.href;
+}
+
+export function endpointForFormat(input: string, format: ResolvedLlmApiFormat): string {
+  return format === "responses" ? responsesEndpoint(input) : modelEndpoint(input);
+}
+
+export function resolveApiFormat(model: string, apiFormat?: LlmApiFormat): ResolvedLlmApiFormat {
+  if (apiFormat === "responses") return "responses";
+  if (apiFormat === "chat_completions") return "chat_completions";
+  if (apiFormat === "auto") {
+    return /^(?:gpt-|o[134](?:-|$)|codex)/iu.test(model.trim()) ? "responses" : "chat_completions";
+  }
+  return "chat_completions";
+}
+
+export function resolveStream(format: ResolvedLlmApiFormat, stream?: boolean): boolean {
+  return stream ?? (format === "responses");
+}
+
+export function buildPromptCacheKey(parts: readonly (string | undefined)[]): string {
+  const raw = parts
+    .map(p => (p ?? "").trim())
+    .filter(Boolean)
+    .join(":");
+  const sanitized = raw.replace(/[^A-Za-z0-9:_-]+/gu, "_").replace(/^_+|_+$/gu, "") || "worldsim";
+  if (sanitized.length <= 64) return sanitized;
+  const suffix = createHash("sha256").update(sanitized).digest("hex").slice(0, 12);
+  return `${sanitized.slice(0, 51)}_${suffix}`;
+}
+
 async function send(url: string, token: string, body: unknown, signal: AbortSignal, fetchImpl: typeof fetch): Promise<Response> {
   return fetchImpl(url, {
     method: "POST",
@@ -85,6 +169,8 @@ async function send(url: string, token: string, body: unknown, signal: AbortSign
   });
 }
 
+const transientStatuses = new Set([429, 502, 503, 504]);
+
 export async function requestModel(
   url: string,
   token: string,
@@ -93,9 +179,9 @@ export async function requestModel(
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<Response> {
   let reply = await send(url, token, body, signal, fetchImpl);
-  for (const backoff of [1000, 2000]) {
-    if (reply.status !== 429) return reply;
-    const retryAfter = reply.headers.get("retry-after");
+  for (const backoff of [1000, 2500, 5000]) {
+    if (!transientStatuses.has(reply.status)) return reply;
+    const retryAfter = reply.status === 429 ? reply.headers.get("retry-after") : null;
     const milliseconds = retryAfter === null
       ? NaN
       : /^\d+$/u.test(retryAfter)
@@ -112,6 +198,420 @@ export async function requestModel(
   return reply;
 }
 
+async function* readSseEvents(response: Response): AsyncGenerator<Record<string, unknown>> {
+  const body = response.body;
+  if (!body) return;
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf8");
+  let buffer = "";
+
+  const extractData = (eventBlock: string): string | null => {
+    const lines = eventBlock.split(/\r?\n/u);
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (dataLines.length === 0) return null;
+    return dataLines.join("\n").trim();
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) buffer += decoder.decode(value, { stream: !done });
+      let sepIndex = buffer.search(/\r?\n\r?\n/u);
+      while (sepIndex >= 0) {
+        const rawBlock = buffer.slice(0, sepIndex);
+        const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/u);
+        buffer = buffer.slice(sepIndex + (sepMatch?.[0].length ?? 2));
+        const payload = extractData(rawBlock);
+        if (payload && payload !== "[DONE]") {
+          try {
+            const parsed = JSON.parse(payload) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              yield parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Ignore malformed SSE keepalive/comment frames.
+          }
+        }
+        sepIndex = buffer.search(/\r?\n\r?\n/u);
+      }
+      if (done) {
+        buffer += decoder.decode();
+        const trailing = extractData(buffer);
+        if (trailing && trailing !== "[DONE]") {
+          try {
+            const parsed = JSON.parse(trailing) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              yield parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Ignore trailing incomplete frame.
+          }
+        }
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function buildResponsesBody(request: LlmCallRequest, stream: boolean): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const input: unknown[] = [];
+
+  for (const msg of request.messages) {
+    if (msg.role === "system") {
+      if (msg.content.trim()) systemParts.push(msg.content);
+    } else if (msg.role === "user") {
+      input.push({ role: "user", content: msg.content });
+    } else if (msg.role === "assistant") {
+      if (typeof msg.content === "string" && msg.content.length > 0) {
+        input.push({ role: "assistant", content: msg.content });
+      }
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          input.push({
+            type: "function_call",
+            call_id: tc.id,
+            name: tc.function.name,
+            arguments: tc.function.arguments,
+          });
+        }
+      }
+    } else if (msg.role === "tool") {
+      input.push({
+        type: "function_call_output",
+        call_id: msg.tool_call_id,
+        output: msg.content,
+      });
+    }
+  }
+
+  const body: Record<string, unknown> = {
+    model: request.model,
+    ...(systemParts.length > 0 ? { instructions: systemParts.join("\n\n") } : {}),
+    input,
+    store: request.store ?? false,
+    stream,
+    ...(request.promptCacheKey ? { prompt_cache_key: request.promptCacheKey } : {}),
+  };
+
+  if (request.tools && request.tools.length > 0) {
+    // Keep tools array identical across toolChoice="auto" -> "none" steps to preserve prompt KV cache prefix.
+    body.tools = request.tools.map(t => ({
+      type: "function",
+      name: t.function.name,
+      description: t.function.description,
+      parameters: t.function.parameters,
+    }));
+    body.tool_choice = request.toolChoice ?? "auto";
+  }
+
+  // Only enable Responses JSON text format when no tools are attached so tool-loop final steps do not change prefix schema.
+  if (request.jsonObject && (!request.tools || request.tools.length === 0)) {
+    body.text = { format: { type: "json_object" } };
+  }
+
+  return body;
+}
+
+function buildChatCompletionsBody(request: LlmCallRequest, stream: boolean): Record<string, unknown> {
+  const includeTools = Boolean(request.tools && request.tools.length > 0 && request.toolChoice !== "none");
+  return {
+    model: request.model,
+    messages: request.messages,
+    ...(includeTools ? { tools: request.tools, tool_choice: "auto" } : {}),
+    ...(request.jsonObject ? { response_format: { type: "json_object" } } : {}),
+    ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+  };
+}
+
+function normalizeChatToolCalls(raw: unknown): readonly ChatToolCall[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: ChatToolCall[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as { id?: unknown; type?: unknown; function?: { name?: unknown; arguments?: unknown } };
+    if (typeof obj.id === "string" && typeof obj.function?.name === "string" && typeof obj.function?.arguments === "string") {
+      out.push({
+        id: obj.id,
+        type: "function",
+        function: { name: obj.function.name, arguments: obj.function.arguments },
+      });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function extractResponsesOutput(
+  output: unknown,
+): { readonly content: string | null; readonly tool_calls?: readonly ChatToolCall[] | undefined } {
+  if (!Array.isArray(output)) return { content: null };
+  const textParts: string[] = [];
+  const calls: ChatToolCall[] = [];
+
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.type === "message" && Array.isArray(rec.content)) {
+      for (const part of rec.content) {
+        if (!part || typeof part !== "object") continue;
+        const p = part as Record<string, unknown>;
+        if ((p.type === "output_text" || p.type === "text") && typeof p.text === "string") {
+          textParts.push(p.text);
+        }
+      }
+    } else if (rec.type === "function_call" && typeof rec.name === "string") {
+      const callId = typeof rec.call_id === "string" ? rec.call_id : typeof rec.id === "string" ? rec.id : "";
+      if (callId) {
+        calls.push({
+          id: callId,
+          type: "function",
+          function: {
+            name: rec.name,
+            arguments: typeof rec.arguments === "string" ? rec.arguments : JSON.stringify(rec.arguments ?? {}),
+          },
+        });
+      }
+    }
+  }
+
+  return {
+    content: textParts.length > 0 ? textParts.join("") : null,
+    ...(calls.length > 0 ? { tool_calls: calls } : {}),
+  };
+}
+
+function sanitizedStreamError(apiKey: string, code: unknown, status = 502): AgentError {
+  const category = typeof code === "string" && /^[a-z0-9_-]{1,64}$/iu.test(code) && !code.includes(apiKey)
+    ? ` (${code})`
+    : "";
+  return new AgentError(`中转服务 HTTP ${status}${category}`);
+}
+
+async function parseResponsesSse(
+  response: Response,
+  apiKey: string,
+  headerRequestId?: string,
+): Promise<LlmCallResult> {
+  let id: string | undefined;
+  let model: string | undefined;
+  let usage: ModelUsage = { prompt_tokens: null, cached_tokens: null };
+  const textDeltas: string[] = [];
+  let completedPayload: Record<string, unknown> | undefined;
+
+  const toolSlots = new Map<string, { id: string; name: string; arguments: string }>();
+  const indexToKey = new Map<number, string>();
+
+  for await (const ev of readSseEvents(response)) {
+    const evType = typeof ev.type === "string" ? ev.type : "";
+    if (evType === "error" || evType === "response.failed") {
+      const errObj = (ev.error ?? (ev.response as { error?: unknown } | undefined)?.error) as
+        | { code?: unknown; type?: unknown }
+        | undefined;
+      throw sanitizedStreamError(apiKey, errObj?.code ?? errObj?.type);
+    }
+    if (evType === "response.created" && ev.response && typeof ev.response === "object") {
+      const r = ev.response as Record<string, unknown>;
+      if (typeof r.id === "string") id = r.id;
+      if (typeof r.model === "string") model = r.model;
+    } else if (evType === "response.output_text.delta" && typeof ev.delta === "string") {
+      textDeltas.push(ev.delta);
+    } else if (evType === "response.output_item.added" && ev.item && typeof ev.item === "object") {
+      const item = ev.item as Record<string, unknown>;
+      if (item.type === "function_call") {
+        const key = typeof item.id === "string" ? item.id : `idx-${String(ev.output_index ?? toolSlots.size)}`;
+        const callId = typeof item.call_id === "string" ? item.call_id : key;
+        if (typeof ev.output_index === "number") indexToKey.set(ev.output_index, key);
+        toolSlots.set(key, {
+          id: callId,
+          name: typeof item.name === "string" ? item.name : "",
+          arguments: typeof item.arguments === "string" ? item.arguments : "",
+        });
+      }
+    } else if (evType === "response.function_call_arguments.delta" && typeof ev.delta === "string") {
+      const key =
+        typeof ev.item_id === "string"
+          ? ev.item_id
+          : typeof ev.output_index === "number"
+            ? indexToKey.get(ev.output_index)
+            : undefined;
+      if (key && toolSlots.has(key)) {
+        toolSlots.get(key)!.arguments += ev.delta;
+      }
+    } else if (evType === "response.function_call_arguments.done" && typeof ev.arguments === "string") {
+      const key =
+        typeof ev.item_id === "string"
+          ? ev.item_id
+          : typeof ev.output_index === "number"
+            ? indexToKey.get(ev.output_index)
+            : undefined;
+      if (key && toolSlots.has(key)) {
+        toolSlots.get(key)!.arguments = ev.arguments;
+      }
+    } else if (evType === "response.output_item.done" && ev.item && typeof ev.item === "object") {
+      const item = ev.item as Record<string, unknown>;
+      if (item.type === "function_call") {
+        const key = typeof item.id === "string" ? item.id : `idx-${String(ev.output_index ?? toolSlots.size)}`;
+        const callId = typeof item.call_id === "string" ? item.call_id : key;
+        toolSlots.set(key, {
+          id: callId,
+          name: typeof item.name === "string" ? item.name : toolSlots.get(key)?.name ?? "",
+          arguments: typeof item.arguments === "string" ? item.arguments : toolSlots.get(key)?.arguments ?? "",
+        });
+      }
+    } else if ((evType === "response.completed" || evType === "response.done") && ev.response && typeof ev.response === "object") {
+      completedPayload = ev.response as Record<string, unknown>;
+      if (typeof completedPayload.id === "string") id = completedPayload.id;
+      if (typeof completedPayload.model === "string") model = completedPayload.model;
+      usage = modelUsage(completedPayload.usage);
+    }
+  }
+
+  const fromCompleted = completedPayload ? extractResponsesOutput(completedPayload.output) : { content: null };
+  const streamedCalls: ChatToolCall[] = [];
+  for (const slot of toolSlots.values()) {
+    if (slot.id && slot.name) {
+      streamedCalls.push({
+        id: slot.id,
+        type: "function",
+        function: { name: slot.name, arguments: slot.arguments },
+      });
+    }
+  }
+
+  const content = fromCompleted.content ?? (textDeltas.length > 0 ? textDeltas.join("") : null);
+  const tool_calls = fromCompleted.tool_calls ?? (streamedCalls.length > 0 ? streamedCalls : undefined);
+  const request_id = headerRequestId ?? id;
+
+  return {
+    content,
+    ...(tool_calls ? { tool_calls } : {}),
+    ...(model ? { model } : {}),
+    ...(id ? { id } : {}),
+    ...(request_id && identifier.test(request_id) ? { request_id } : {}),
+    usage,
+    api_format: "responses",
+  };
+}
+
+async function parseChatCompletionsSse(
+  response: Response,
+  headerRequestId?: string,
+): Promise<LlmCallResult> {
+  let id: string | undefined;
+  let model: string | undefined;
+  let usage: ModelUsage = { prompt_tokens: null, cached_tokens: null };
+  const contentParts: string[] = [];
+  const toolSlots = new Map<number, { id: string; name: string; arguments: string }>();
+
+  for await (const ev of readSseEvents(response)) {
+    if (typeof ev.id === "string") id = ev.id;
+    if (typeof ev.model === "string") model = ev.model;
+    if (ev.usage) usage = modelUsage(ev.usage);
+    const choices = Array.isArray(ev.choices) ? ev.choices : [];
+    const delta = (choices[0] as { delta?: Record<string, unknown> } | undefined)?.delta;
+    if (!delta) continue;
+    if (typeof delta.content === "string") contentParts.push(delta.content);
+    if (Array.isArray(delta.tool_calls)) {
+      for (const part of delta.tool_calls) {
+        if (!part || typeof part !== "object") continue;
+        const p = part as { index?: unknown; id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+        const idx = typeof p.index === "number" ? p.index : 0;
+        const existing = toolSlots.get(idx) ?? { id: "", name: "", arguments: "" };
+        if (typeof p.id === "string") existing.id = p.id;
+        if (typeof p.function?.name === "string") existing.name += p.function.name;
+        if (typeof p.function?.arguments === "string") existing.arguments += p.function.arguments;
+        toolSlots.set(idx, existing);
+      }
+    }
+  }
+
+  const toolCalls: ChatToolCall[] = [...toolSlots.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, slot]) => slot)
+    .filter(slot => slot.id && slot.name)
+    .map(slot => ({
+      id: slot.id,
+      type: "function",
+      function: { name: slot.name, arguments: slot.arguments },
+    }));
+
+  const request_id = headerRequestId ?? id;
+  return {
+    content: contentParts.length > 0 ? contentParts.join("") : null,
+    ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+    ...(model ? { model } : {}),
+    ...(id ? { id } : {}),
+    ...(request_id && identifier.test(request_id) ? { request_id } : {}),
+    usage,
+    api_format: "chat_completions",
+  };
+}
+
+export async function callModel(params: {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly request: LlmCallRequest;
+  readonly signal: AbortSignal;
+  readonly fetchImpl?: typeof fetch | undefined;
+}): Promise<LlmCallResult> {
+  const format = resolveApiFormat(params.request.model, params.request.apiFormat);
+  const stream = resolveStream(format, params.request.stream);
+  const url = endpointForFormat(params.baseUrl, format);
+  const body = format === "responses"
+    ? buildResponsesBody(params.request, stream)
+    : buildChatCompletionsBody(params.request, stream);
+
+  const response = await requestModel(url, params.apiKey, body, params.signal, params.fetchImpl);
+  if (!response.ok) throw await modelFailure(response, params.apiKey);
+
+  const headerRequestId = response.headers.get("x-request-id") ?? response.headers.get("x-oneapi-request-id") ?? undefined;
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+
+  if (contentType.includes("text/event-stream")) {
+    return format === "responses"
+      ? await parseResponsesSse(response, params.apiKey, headerRequestId)
+      : await parseChatCompletionsSse(response, headerRequestId);
+  }
+
+  const raw = await response.json() as Record<string, unknown> | null;
+  if (format === "responses") {
+    const id = typeof raw?.id === "string" ? raw.id : undefined;
+    const model = typeof raw?.model === "string" ? raw.model : undefined;
+    const extracted = extractResponsesOutput(raw?.output);
+    const request_id = headerRequestId ?? id;
+    return {
+      content: extracted.content,
+      ...(extracted.tool_calls ? { tool_calls: extracted.tool_calls } : {}),
+      ...(model ? { model } : {}),
+      ...(id ? { id } : {}),
+      ...(request_id && identifier.test(request_id) ? { request_id } : {}),
+      usage: modelUsage(raw?.usage),
+      api_format: "responses",
+    };
+  }
+
+  const chatReply = raw as ChatCompletionReply | null;
+  const id = typeof chatReply?.id === "string" ? chatReply.id : undefined;
+  const model = typeof chatReply?.model === "string" ? chatReply.model : undefined;
+  const msg = chatReply?.choices?.[0]?.message;
+  const tool_calls = normalizeChatToolCalls(msg?.tool_calls);
+  const request_id = headerRequestId ?? id;
+  return {
+    content: typeof msg?.content === "string" ? msg.content : null,
+    ...(tool_calls ? { tool_calls } : {}),
+    ...(model ? { model } : {}),
+    ...(id ? { id } : {}),
+    ...(request_id && identifier.test(request_id) ? { request_id } : {}),
+    usage: modelUsage(chatReply?.usage),
+    api_format: "chat_completions",
+  };
+}
+
 export function stripJsonFence(raw: string): string {
   return raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1").trim();
 }
@@ -122,6 +622,10 @@ export interface SeatCredentialOverride {
   readonly baseUrl?: string | undefined;
   readonly apiKey?: string | undefined;
   readonly apiKeyEnv?: string | undefined;
+  readonly apiFormat?: LlmApiFormat | undefined;
+  readonly stream?: boolean | undefined;
+  readonly store?: boolean | undefined;
+  readonly promptCacheKey?: string | undefined;
 }
 
 export interface ResolvedSeatCredentials {
@@ -129,11 +633,23 @@ export interface ResolvedSeatCredentials {
   readonly baseUrl: string;
   readonly endpointUrl: string;
   readonly apiKey: string;
+  readonly apiFormat: ResolvedLlmApiFormat;
+  readonly stream: boolean;
+  readonly store: boolean;
+  readonly promptCacheKey?: string | undefined;
 }
 
 export function resolveSeatCredentials(
   seat: SeatCredentialOverride,
-  defaults: { readonly model: string; readonly baseUrl: string; readonly apiKey: string },
+  defaults: {
+    readonly model: string;
+    readonly baseUrl: string;
+    readonly apiKey: string;
+    readonly apiFormat?: LlmApiFormat | undefined;
+    readonly stream?: boolean | undefined;
+    readonly store?: boolean | undefined;
+    readonly promptCacheKey?: string | undefined;
+  },
 ): ResolvedSeatCredentials {
   const model = seat.model ?? defaults.model;
   const baseUrl = seat.baseUrl ?? defaults.baseUrl;
@@ -141,10 +657,18 @@ export function resolveSeatCredentials(
   if (!identifier.test(model) || !apiKey?.trim()) {
     throw new Error(`席位 ${seat.id} 的模型或凭据配置无效`);
   }
+  const apiFormat = resolveApiFormat(model, seat.apiFormat ?? defaults.apiFormat);
+  const stream = resolveStream(apiFormat, seat.stream ?? defaults.stream);
+  const store = seat.store ?? defaults.store ?? false;
+  const promptCacheKey = seat.promptCacheKey ?? defaults.promptCacheKey;
   return {
     model,
     baseUrl,
-    endpointUrl: modelEndpoint(baseUrl),
+    endpointUrl: endpointForFormat(baseUrl, apiFormat),
     apiKey: apiKey.trim(),
+    apiFormat,
+    stream,
+    store,
+    ...(promptCacheKey ? { promptCacheKey } : {}),
   };
 }

@@ -85,12 +85,24 @@ function marketPrice(world: WorldState, zone: Id, id: Id): number {
 
 export function reservationWage(world: WorldState, pop: Pop, jobRatio: number, hhiLabor = 0): number {
   const price = (good: Id) => marketPrice(world, pop.market_zone_id, good);
-  const basket = orderedKeys(pop.l1_per_capita).reduce((total, good) =>
+  const l1Basket = orderedKeys(pop.l1_per_capita).reduce((total, good) =>
     total + amount(pop.l1_per_capita, good) * price(good), 0) * population(pop);
   const hours = sumAmounts(pop.working_age_by_tier) * pop.hours_per_worker;
-  if (hours <= 0 || basket <= 0) return 0;
+  if (hours <= 0 || l1Basket <= 0) return 0;
+  const dynamic = world.economy_month !== undefined && Boolean(world.state_economy?.[pop.country_id]);
+  const l2Basket = dynamic
+    ? orderedKeys(pop.l2_per_capita).reduce((total, good) => {
+        const commodity = world.commodities[good];
+        const cappedPrice = commodity
+          ? Math.min(price(good), liveParityPrice(world, pop.market_zone_id, commodity) * 1.5)
+          : price(good);
+        return total + amount(pop.l2_per_capita, good) * cappedPrice;
+      }, 0) * population(pop)
+    : 0;
+  const basket = l1Basket + 0.35 * l2Basket;
+  const effectiveHours = dynamic ? hours * Math.max(0.25, pop.participation_rate) : hours;
   const available = spendableMoney(pop, world);
-  const liquidCoverage = available / basket;
+  const liquidCoverage = available / Math.max(QUANTITY_EPSILON, basket);
   const ownProduction = orderedValues(world.units).filter(unit => unit.operator_id === pop.id).reduce((total, unit) => {
     const recipe = requireEntry(world.recipes, unit.active_recipe_id, "自营工艺");
     const ownedCapacity = usableFunds(world, unit, recipe).filter(fund => fund.owner_id === pop.id)
@@ -98,11 +110,11 @@ export function reservationWage(world: WorldState, pop: Pop, jobRatio: number, h
     return total + ownedCapacity / recipe.fund_per_scale * orderedKeys(pop.l1_per_capita).reduce((value, good) =>
       value + amount(recipe.flow_outputs, good) * price(good), 0);
   }, 0);
-  const selfCoverage = Math.min(1, ownProduction / basket);
+  const selfCoverage = Math.min(1, ownProduction / l1Basket);
   const monopsony = Math.max(0, Math.min(1, hhiLabor));
   const outsideIncome = Math.max(0, Math.min(1, jobRatio)) * (1 - 0.6 * monopsony);
   const bargaining = (0.25 + 0.5 * liquidCoverage / (1 + liquidCoverage) + 0.25 * outsideIncome) * (1 - 0.25 * monopsony);
-  return basket / hours * (selfCoverage + (1 - selfCoverage) * bargaining);
+  return basket / effectiveHours * (selfCoverage + (1 - selfCoverage) * bargaining);
 }
 
 function plannedRequests(world: WorldState, unit: ProductionUnit, binding: LaborBinding): number {
@@ -111,6 +123,17 @@ function plannedRequests(world: WorldState, unit: ProductionUnit, binding: Labor
   }
   const operator = requireEntry(world.actors, unit.operator_id, "经营者");
   const target = Math.max(0, unit.target_stock_periods);
+  if (world.economy_month !== undefined && Boolean(world.state_economy?.[unit.country_id]) && unit.operator_id === binding.pop_id) {
+    const recipe = world.recipes[unit.active_recipe_id];
+    const baseScale = recipe ? installedScale(world, unit, recipe) : unit.last_scale;
+    const overstock = recipe
+      ? orderedKeys(recipe.flow_outputs).reduce((ratio, good) => {
+          const capacityOut = baseScale * amount(recipe.flow_outputs, good);
+          return capacityOut > 0 ? Math.max(ratio, amount(operator.inventory, good) / capacityOut - target) : ratio;
+        }, 0)
+      : 0;
+    return binding.requested_workers * Math.max(0.75, 1 - Math.max(0, overstock) * 0.20);
+  }
   const overstock = orderedKeys(unit.last_outputs).reduce((ratio, good) => {
     const output = amount(unit.last_outputs, good);
     return output > 0 ? Math.max(ratio, amount(operator.inventory, good) / output - target) : ratio;
@@ -166,8 +189,20 @@ function renewalWage(
   const ceiling = requiredHours > 0 ? (value(recipe.flow_outputs) - value(recipe.flow_inputs)) / requiredHours : 0;
   const outside = reservationWage(world, pop, jobRatio, hhiLabor);
   const competition = Math.max(0, 1 - hhiLabor);
-  const bid = jobRatio >= 1 ? Math.max(binding.wage_per_hour,
-    Math.min(ceiling, binding.wage_per_hour + (ceiling - binding.wage_per_hour) * (1 - 1 / jobRatio) * competition)) : outside;
+  let bid: number;
+  if (jobRatio >= 1) {
+    bid = Math.max(binding.wage_per_hour,
+      Math.min(ceiling, binding.wage_per_hour + (ceiling - binding.wage_per_hour) * (1 - 1 / jobRatio) * competition));
+  } else if (world.economy_month !== undefined && Boolean(world.state_economy?.[pop.country_id])) {
+    const slack = Math.max(0, Math.min(1, 1 - jobRatio));
+    const cutSpeed = Math.min(0.22, slack * (0.28 + 0.42 * Math.max(0, Math.min(1, hhiLabor))));
+    const sticky = binding.wage_per_hour > outside
+      ? binding.wage_per_hour - (binding.wage_per_hour - outside) * cutSpeed
+      : outside;
+    bid = Math.min(ceiling, sticky);
+  } else {
+    bid = outside;
+  }
   const minWage = Math.max(
     amount(policy.minimum_wages ?? {}, unit.market_zone_id),
     world.market_zones[unit.market_zone_id]?.decree ? resolveMarketDecree(world, unit.market_zone_id).minimum_wage : 0,

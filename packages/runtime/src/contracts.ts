@@ -136,6 +136,9 @@ export interface PopulationRow {
   readonly economic_class: string | null;
   readonly stratum: string | null;
   readonly subsistence: number | null;
+  readonly l2_satisfaction?: number | null;
+  readonly public_satisfaction?: number | null;
+  readonly unrest?: number | null;
   readonly cash_endurance: number | null;
   readonly source?: string;
   readonly work: readonly PopulationWork[];
@@ -523,6 +526,10 @@ export interface EconomyMarket extends MapMarket {
   readonly province_count: number;
   readonly reference_prices: Readonly<Record<Id, number>>;
   readonly decree?: CanonicalWorldSnapshot["market_zones"][Id]["decree"];
+  readonly public_satisfaction?: number | null;
+  readonly l2_satisfaction?: number | null;
+  readonly unemployment_rate?: number | null;
+  readonly unrest?: number | null;
 }
 
 export interface EconomyIndicators {
@@ -538,6 +545,9 @@ export interface EconomyIndicators {
   readonly price_index: number | null;
   readonly unemployment_rate?: number | null;
   readonly avg_l1_satisfaction?: number | null;
+  readonly avg_l2_satisfaction?: number | null;
+  readonly avg_public_satisfaction?: number | null;
+  readonly avg_unrest?: number | null;
   readonly fiscal_shortfall?: number | null;
   readonly suspended_banks?: number | null;
   readonly lolr_issued?: number | null;
@@ -635,6 +645,8 @@ export interface CountryEconomyView {
     readonly currency: Id | null;
     readonly policy_rate_period: "monthly_decimal";
     readonly policy_rate_example: string;
+    readonly satisfaction_scale?: string;
+    readonly fx_direction?: string;
     readonly wage_basis: string;
     readonly good_units: Readonly<Record<Id, string>>;
   };
@@ -808,6 +820,9 @@ export interface ActivityPublicOverview {
     readonly currency: Id | null;
     readonly unemployment_rate: number;
     readonly avg_l1_satisfaction: number;
+    readonly avg_l2_satisfaction?: number | undefined;
+    readonly avg_public_satisfaction?: number | undefined;
+    readonly avg_unrest?: number | undefined;
     readonly avg_price_index: number;
     readonly tax_total: number;
     readonly spend_total: number;
@@ -884,4 +899,37 @@ export interface ActivityRoundClosedResult {
   readonly direct_messages: readonly ActivityFeedEntry[];
   readonly gm_initiatives: readonly ActivityFeedEntry[];
   readonly relayed_messages: number;
+}
+
+export type WaitTriggerReason =
+  | "all_submitted"
+  | "already_frozen"
+  | "already_closed"
+  | "deadline_reached"
+  | "timeout"
+  | "no_active_round"
+  | "runtime_closed";
+
+export interface RoundWaitResult {
+  readonly reason: WaitTriggerReason;
+  readonly waited_ms: number;
+  readonly branch: Id;
+  readonly round_id: Id | null;
+  readonly turn: number | null;
+  readonly submitted_count: number;
+  readonly total_seats: number;
+  readonly pending_seats: readonly Id[];
+  readonly status: RoundStatus | null;
+}
+
+export interface ActivityRoundWaitResult {
+  readonly reason: WaitTriggerReason;
+  readonly waited_ms: number;
+  readonly branch: Id;
+  readonly activity_round_id: Id | null;
+  readonly turn: number | null;
+  readonly submitted_count: number;
+  readonly total_seats: number;
+  readonly pending_seats: readonly Id[];
+  readonly round: ActivityRoundSummary | null;
 }

@@ -86,6 +86,8 @@ export interface StandingBudget {
   treasury_id: Id;
   /** 法定国债存量上限（本币） */
   debt_ceiling: number;
+  /** 目标国库周转现金缓冲月数（默认 1） */
+  target_cash_buffer_months?: number;
   /** 月度常态支出项，按 priority 从小到大执行 */
   lines: BudgetLine[];
 }
@@ -154,6 +156,16 @@ export interface CountryEconomicRegime {
   next_bond_seq?: number;
 }
 
+export type ZoneSatisfactionSnapshot = {
+  readonly public_satisfaction: number;
+  readonly l1_satisfaction: number;
+  readonly l2_satisfaction: number;
+  readonly unemployment_rate: number;
+  readonly price_index: number;
+  readonly unrest: number;
+  readonly primary_drag: string;
+};
+
 export interface CountryFiscalSnapshot {
   country_id: Id;
   month: number;
@@ -183,8 +195,12 @@ export interface CountryFiscalSnapshot {
   lolr_issued: number;
   suspended_banks: number;
   avg_l1_satisfaction: number;
+  avg_l2_satisfaction?: number;
+  avg_public_satisfaction?: number;
+  avg_unrest?: number;
   unemployment_rate: number;
   avg_price_index: number;
+  zone_satisfaction?: Readonly<Record<Id, ZoneSatisfactionSnapshot>>;
 }
 
 /** Merge persistent country regimes from `world.state_economy` and `zone.decree` with explicit per-turn `options.policies` overrides. */
@@ -694,7 +710,8 @@ export function fundTreasuryDeficits(
     if (!treasury || treasury.actor_type !== "organization") continue;
 
     const planned = plannedMonthlyBudgetOutlay(world, regime);
-    const deficit = Math.max(0, planned - spendableMoney(treasury, world));
+    const bufferMonths = Math.max(1, budget?.target_cash_buffer_months ?? 1);
+    const deficit = Math.max(0, planned * bufferMonths - spendableMoney(treasury, world));
     if (deficit <= QUANTITY_EPSILON) continue;
 
     const curr = actorCurrency(world, treasury);
@@ -1267,8 +1284,17 @@ export function finalizeFiscalSnapshots(
     const pops = orderedValues(world.actors).filter((a): a is Pop => a.actor_type === "pop" && a.country_id === countryId);
     const totalPop = pops.reduce((s, p) => s + population(p), 0);
     t.avg_l1_satisfaction = totalPop > 0 ? pops.reduce((s, p) => s + population(p) * p.l1_satisfaction, 0) / totalPop : 1;
-    const active = pops.reduce((s, p) => s + sumAmounts(p.alloc_active_labor), 0);
-    const laborForce = pops.reduce(
+    t.avg_l2_satisfaction = totalPop > 0
+      ? pops.reduce((s, p) => s + population(p) * (p.l2_satisfaction ?? p.l1_satisfaction), 0) / totalPop
+      : 1;
+    t.avg_public_satisfaction = totalPop > 0
+      ? pops.reduce((s, p) => s + population(p) * (p.public_satisfaction ?? p.l1_satisfaction), 0) / totalPop
+      : 1;
+    t.avg_unrest = totalPop > 0 ? pops.reduce((s, p) => s + population(p) * p.unrest, 0) / totalPop : 0;
+
+    const laborPops = pops.filter(p => p.participation_rate > QUANTITY_EPSILON);
+    const active = laborPops.reduce((s, p) => s + sumAmounts(p.alloc_active_labor), 0);
+    const laborForce = laborPops.reduce(
       (s, p) => s + (sumAmounts(p.alloc_active_labor) + sumAmounts(p.alloc_idle_domestic)) * p.participation_rate,
       0,
     );
@@ -1277,17 +1303,66 @@ export function finalizeFiscalSnapshots(
     const zones = orderedValues(world.market_zones).filter(z => z.country_id === countryId);
     let ratioSum = 0;
     let ratioCount = 0;
+    const zoneSat: Record<Id, ZoneSatisfactionSnapshot> = {};
     for (const z of zones) {
       const opening = z.price_history[0] ?? z.prices;
+      let zRatioSum = 0;
+      let zRatioCount = 0;
       for (const goodId of orderedKeys(z.prices)) {
         const openP = amount(opening, goodId);
         const curP = amount(z.prices, goodId);
         if (openP > QUANTITY_EPSILON && curP > QUANTITY_EPSILON) {
-          ratioSum += curP / openP;
+          const ratio = curP / openP;
+          ratioSum += ratio;
           ratioCount++;
+          zRatioSum += ratio;
+          zRatioCount++;
         }
       }
+      const zPops = pops.filter(p => p.market_zone_id === z.id);
+      const zPopTotal = zPops.reduce((s, p) => s + population(p), 0);
+      const zL1 = zPopTotal > 0 ? zPops.reduce((s, p) => s + population(p) * p.l1_satisfaction, 0) / zPopTotal : 1;
+      const zL2 = zPopTotal > 0
+        ? zPops.reduce((s, p) => s + population(p) * (p.l2_satisfaction ?? p.l1_satisfaction), 0) / zPopTotal
+        : 1;
+      const zPub = zPopTotal > 0
+        ? zPops.reduce((s, p) => s + population(p) * (p.public_satisfaction ?? p.l1_satisfaction), 0) / zPopTotal
+        : 1;
+      const zUnrest = zPopTotal > 0 ? zPops.reduce((s, p) => s + population(p) * p.unrest, 0) / zPopTotal : 0;
+      const zLaborPops = zPops.filter(p => p.participation_rate > QUANTITY_EPSILON);
+      const zActive = zLaborPops.reduce((s, p) => s + sumAmounts(p.alloc_active_labor), 0);
+      const zLf = zLaborPops.reduce(
+        (s, p) => s + (sumAmounts(p.alloc_active_labor) + sumAmounts(p.alloc_idle_domestic)) * p.participation_rate,
+        0,
+      );
+      const zUnemp = zLf > QUANTITY_EPSILON ? Math.max(0, 1 - zActive / zLf) : 0;
+      const zPriceIdx = zRatioCount > 0 ? zRatioSum / zRatioCount : 1;
+
+      const driverPairs: [string, number][] = zPopTotal > 0 ? [
+        ["l1_subsistence", zPops.reduce((s, p) => s + population(p) * (p.satisfaction_drivers?.l1 ?? p.l1_satisfaction), 0) / zPopTotal],
+        ["l2_consumption", zPops.reduce((s, p) => s + population(p) * (p.satisfaction_drivers?.l2 ?? p.l2_satisfaction ?? p.l1_satisfaction), 0) / zPopTotal],
+        ["unemployment", zPops.reduce((s, p) => s + population(p) * (p.satisfaction_drivers?.employment ?? 1), 0) / zPopTotal],
+        ["purchasing_power", zPops.reduce((s, p) => s + population(p) * (p.satisfaction_drivers?.purchasing_power ?? 1), 0) / zPopTotal],
+        ["financial_stability", zPops.reduce((s, p) => s + population(p) * (p.satisfaction_drivers?.financial_stability ?? 1), 0) / zPopTotal],
+      ] : [];
+      driverPairs.sort((a, b) => a[1] - b[1]);
+      const primaryDrag = driverPairs[0] && driverPairs[0][1] < 0.78 ? driverPairs[0][0] : "stable";
+
+      z.public_satisfaction = Number(zPub.toFixed(4));
+      z.l2_satisfaction = Number(zL2.toFixed(4));
+      z.unemployment_rate = Number(zUnemp.toFixed(4));
+      z.unrest = Number(zUnrest.toFixed(4));
+      zoneSat[z.id] = {
+        public_satisfaction: z.public_satisfaction,
+        l1_satisfaction: Number(zL1.toFixed(4)),
+        l2_satisfaction: z.l2_satisfaction,
+        unemployment_rate: z.unemployment_rate,
+        price_index: Number(zPriceIdx.toFixed(4)),
+        unrest: z.unrest,
+        primary_drag: primaryDrag,
+      };
     }
+    t.zone_satisfaction = zoneSat;
     t.avg_price_index = ratioCount > 0 ? ratioSum / ratioCount : 1;
     reports.push({ ...t });
   }

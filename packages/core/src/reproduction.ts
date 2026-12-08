@@ -9,9 +9,32 @@ import { inputRetention, referencePrice } from "./rounds.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import { addAmount, amount, economicTick, orderedKeys, orderedValues, population, QUANTITY_EPSILON, requireEntry, sumAmounts } from "./state.js";
 
-function basketCost(world: WorldState, pop: Pop): number {
-  return population(pop) * orderedKeys(pop.l1_per_capita).reduce((sum, good) =>
-    sum + amount(pop.l1_per_capita, good) * referencePrice(world, pop.market_zone_id, good), 0);
+function basketCost(world: WorldState, pop: Pop, includeL2 = false): number {
+  const baskets = includeL2 ? [pop.l1_per_capita, pop.l2_per_capita] : [pop.l1_per_capita];
+  return population(pop) * baskets.reduce((total, basket) =>
+    total + orderedKeys(basket).reduce((sum, good) =>
+      sum + amount(basket, good) * referencePrice(world, pop.market_zone_id, good), 0), 0);
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+}
+
+function zonePriceRatio(world: WorldState, zoneId: Id): number {
+  const zone = world.market_zones[zoneId];
+  if (!zone) return 1;
+  const opening = zone.price_history[0] ?? zone.prices;
+  let ratioSum = 0;
+  let count = 0;
+  for (const goodId of orderedKeys(zone.prices)) {
+    const openP = amount(opening, goodId);
+    const curP = amount(zone.prices, goodId);
+    if (openP > QUANTITY_EPSILON && curP > QUANTITY_EPSILON) {
+      ratioSum += curP / openP;
+      count++;
+    }
+  }
+  return count > 0 ? ratioSum / count : 1;
 }
 
 export function trainCohorts(world: WorldState, unit: ProductionUnit, recipe: Recipe, seats: number, journal: Journal): void {
@@ -80,15 +103,29 @@ export function graduateCohorts(world: WorldState): void {
 }
 
 export function consumeAndSave(world: WorldState, reports: readonly MarketClearing[], journal: Journal): void {
+  const hiredPopIds = new Set<Id>();
+  for (const unit of orderedValues(world.units)) {
+    for (const binding of unit.labor_bindings) hiredPopIds.add(binding.pop_id);
+  }
+  const suspendedZones = new Set<Id>();
+  for (const actor of orderedValues(world.actors)) {
+    if (actor.actor_type === "credit_pool" && actor.liquidity_suspended) suspendedZones.add(actor.market_zone_id);
+  }
+  const zonePrices = new Map<Id, number>();
+
   for (const pop of orderedValues(world.actors)) {
     if (pop.actor_type !== "pop") continue;
     let minimum = 1;
+    let l2WeightedConsumed = 0;
+    let l2WeightedNeed = 0;
+    let popRationed = false;
     for (const basket of [pop.l1_per_capita, pop.l2_per_capita, pop.l3_per_capita]) {
       for (const good of orderedKeys(basket)) {
         const need = population(pop) * amount(basket, good);
         if (need <= 0) continue;
         const have = amount(pop.inventory, good);
         const first = basket === pop.l1_per_capita;
+        const second = basket === pop.l2_per_capita;
         const protectedInput = first ? Math.min(have, inputRetention(world, pop, good)) : 0;
         const consumed = Math.min(need, have - protectedInput);
         if (consumed > 0) {
@@ -96,6 +133,11 @@ export function consumeAndSave(world: WorldState, reports: readonly MarketCleari
           addAmount(pop.inventory, good, -consumed);
           journal.push({ type: "flow", category: "consumption", good, from_zone: pop.market_zone_id,
             to_zone: null, qty: consumed, reference: pop.id });
+        }
+        if (second) {
+          const refP = Math.max(QUANTITY_EPSILON, referencePrice(world, pop.market_zone_id, good));
+          l2WeightedConsumed += Math.min(need, consumed) * refP;
+          l2WeightedNeed += need * refP;
         }
         if (!first) continue;
         const coverage = consumed / need;
@@ -109,7 +151,10 @@ export function consumeAndSave(world: WorldState, reports: readonly MarketCleari
         if (coverage < 1 - QUANTITY_EPSILON) {
           if (have >= need && protectedInput > 0) cause = "seed_protected";
           else if (affordable < Math.max(desired, need - have) && (market?.supply ?? 0) > 0) cause = "purchasing_power_shortage";
-          else if (purchased < affordable && (market?.supply ?? 0) > 0) cause = "rationed_out";
+          else if (purchased < affordable && (market?.supply ?? 0) > 0) {
+            cause = "rationed_out";
+            popRationed = true;
+          }
           else cause = "physical_zone_shortage";
         }
         world.l1_breakdown_logs.push({
@@ -122,13 +167,85 @@ export function consumeAndSave(world: WorldState, reports: readonly MarketCleari
         });
       }
     }
+    const l2Sat = l2WeightedNeed > QUANTITY_EPSILON ? clamp01(l2WeightedConsumed / l2WeightedNeed) : 1;
     pop.l1_satisfaction = minimum;
-    if (minimum < 0.95) {
-      pop.labor_efficiency_mod = Math.max(0.45, pop.labor_efficiency_mod - 0.35 * (1 - minimum));
-      pop.unrest = Math.min(1, pop.unrest + 0.4 * (1 - minimum));
+    pop.l2_satisfaction = l2Sat;
+
+    // Comprehensive socio-economic satisfaction (pop -> market zone / province -> country).
+    let empScore = 1;
+    if (pop.participation_rate <= QUANTITY_EPSILON || !hiredPopIds.has(pop.id)) {
+      const cashIncome = pop.tick_claim_income + pop.tick_operating_income;
+      empScore = cashIncome > QUANTITY_EPSILON ? 1 : clamp01((pop.cash_endurance_ticks || 6) / 6);
     } else {
-      pop.labor_efficiency_mod = Math.min(1, pop.labor_efficiency_mod + 0.1);
-      pop.unrest = Math.max(0, pop.unrest - 0.05);
+      const active = sumAmounts(pop.alloc_active_labor);
+      const idle = sumAmounts(pop.alloc_idle_domestic);
+      const lf = (active + idle) * pop.participation_rate;
+      const localUnemp = lf > QUANTITY_EPSILON ? Math.max(0, 1 - active / lf) : 0;
+      empScore = clamp01(1 - localUnemp * 1.4);
+    }
+
+    const totalCost = basketCost(world, pop, true);
+    const periodIncome = pop.tick_wage_income + pop.tick_claim_income + pop.tick_operating_income;
+    const incomeRatio = totalCost > QUANTITY_EPSILON ? clamp01(periodIncome / totalCost) : 1;
+    const bufferScore = clamp01((pop.cash_endurance_ticks || (totalCost > QUANTITY_EPSILON ? spendableMoney(pop, world) / totalCost : 6)) / 6);
+    let priceIdx = zonePrices.get(pop.market_zone_id);
+    if (priceIdx === undefined) {
+      priceIdx = zonePriceRatio(world, pop.market_zone_id);
+      zonePrices.set(pop.market_zone_id, priceIdx);
+    }
+    const inflationPenalty = clamp01(Math.max(0, (priceIdx - 1.05) * 0.45));
+    const deflationPenalty = clamp01(Math.max(0, (0.70 - priceIdx) * 0.35));
+    const ppScore = clamp01(0.55 * incomeRatio + 0.45 * bufferScore - inflationPenalty - deflationPenalty);
+
+    const prefPool = pop.preferred_credit_pool_id ? world.actors[pop.preferred_credit_pool_id] : undefined;
+    const bankSuspended = suspendedZones.has(pop.market_zone_id) ||
+      Boolean(prefPool?.actor_type === "credit_pool" && prefPool.liquidity_suspended);
+    const regime = world.state_economy?.[pop.country_id];
+    const recentDefault = Boolean(
+      regime?.sovereign_default_month !== undefined &&
+      world.economy_month !== undefined &&
+      world.economy_month - regime.sovereign_default_month <= 6,
+    );
+    const finScore = clamp01(
+      1 - (bankSuspended ? 0.35 : 0) - (popRationed ? 0.20 : 0) - (recentDefault ? 0.20 : 0),
+    );
+
+    const l1Mult = minimum >= 0.95 ? 1 : Math.pow(Math.max(0, minimum / 0.95), 1.5);
+    const econBlend = 0.30 * l2Sat + 0.30 * empScore + 0.25 * ppScore + 0.15 * finScore;
+    const rawSat = clamp01(l1Mult * (0.15 * minimum + 0.85 * econBlend));
+    const prevSat = pop.public_satisfaction;
+    pop.public_satisfaction = prevSat === undefined ? rawSat : clamp01(0.65 * rawSat + 0.35 * prevSat);
+    pop.satisfaction_drivers = {
+      l1: Number(minimum.toFixed(4)),
+      l2: Number(l2Sat.toFixed(4)),
+      employment: Number(empScore.toFixed(4)),
+      purchasing_power: Number(ppScore.toFixed(4)),
+      financial_stability: Number(finScore.toFixed(4)),
+    };
+
+    if (world.economy_month === undefined) {
+      if (minimum < 0.95) {
+        pop.labor_efficiency_mod = Math.max(0.45, pop.labor_efficiency_mod - 0.35 * (1 - minimum));
+        pop.unrest = Math.min(1, pop.unrest + 0.4 * (1 - minimum));
+      } else {
+        pop.labor_efficiency_mod = Math.min(1, pop.labor_efficiency_mod + 0.1);
+        pop.unrest = Math.max(0, pop.unrest - 0.05);
+      }
+    } else {
+      if (minimum < 0.95) {
+        pop.labor_efficiency_mod = Math.max(0.45, pop.labor_efficiency_mod - 0.35 * (1 - minimum));
+        pop.unrest = Math.min(1, pop.unrest + 0.4 * (1 - minimum));
+      } else if (pop.public_satisfaction < 0.72) {
+        pop.unrest = Math.min(1, pop.unrest + 0.22 * (0.72 - pop.public_satisfaction));
+        if (pop.public_satisfaction < 0.55) {
+          pop.labor_efficiency_mod = Math.max(0.60, pop.labor_efficiency_mod - 0.15 * (0.55 - pop.public_satisfaction));
+        } else {
+          pop.labor_efficiency_mod = Math.min(1, pop.labor_efficiency_mod + 0.05);
+        }
+      } else {
+        pop.labor_efficiency_mod = Math.min(1, pop.labor_efficiency_mod + 0.1);
+        pop.unrest = Math.max(0, pop.unrest - 0.05);
+      }
     }
     if (world.economy_month === undefined && pop.preferred_credit_pool_id && pop.savings_propensity > 0) {
       depositCash(pop, requirePool(world, pop.preferred_credit_pool_id),

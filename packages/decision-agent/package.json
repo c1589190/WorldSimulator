@@ -11,7 +11,8 @@
     "./ooc-feedback": "./dist/ooc-feedback.js",
     "./context-viewer": "./dist/context-viewer.js",
     "./gm-translator": "./dist/gm-translator.js",
-    "./activity-round": "./dist/activity-round.js"
+    "./activity-round": "./dist/activity-round.js",
+    "./llm-client": "./dist/llm-client.js"
   },
   "dependencies": {
     "@worldsim/runtime": "0.1.0",

@@ -28,24 +28,28 @@ const bundle = z.strictObject({
 
 export type Role = "host" | "seat" | "spectator";
 
+export interface OperationContext {
+  readonly signal?: AbortSignal | undefined;
+}
+
 interface Operation {
   readonly roles: readonly Role[];
   readonly description: string;
   readonly readOnly: boolean;
   readonly schema: z.ZodObject;
-  readonly invoke: (runtime: CampaignRuntime, token: string, input: unknown) => unknown;
+  readonly invoke: (runtime: CampaignRuntime, token: string, input: unknown, context?: OperationContext) => unknown;
 }
 
 function operation<S extends z.ZodObject>(
   roles: readonly Role[], description: string, readOnly: boolean, schema: S,
-  handle: (runtime: CampaignRuntime, token: string, input: z.output<S>) => unknown,
+  handle: (runtime: CampaignRuntime, token: string, input: z.output<S>, context?: OperationContext) => unknown,
 ): Operation {
   return {
     roles, description, readOnly, schema,
-    invoke(runtime, token, input) {
+    invoke(runtime, token, input, context) {
       const args = schema.safeParse(input);
       if (!args.success) throw new RuntimeError("ERR_INVALID_INPUT");
-      return handle(runtime, token, args.data);
+      return handle(runtime, token, args.data, context);
     },
   };
 }
@@ -301,11 +305,27 @@ export const operations: Readonly<Record<string, Operation>> = {
   seat_list_activity_feed: operation(seat, "读取本分支祖先节点上公开与发给本席的常规活动历史", true,
     atBranch.extend({ limit: z.number().int().min(1).max(100).optional() }),
     (r, t, a) => r.seatActivityFeed(t, a.branch, a.limit)),
+  gm_wait_for_round: operation(gm, "阻塞等待当前决策轮完成：全员提交、回合冻结、达到截止时间或等待超时即立即返回", true,
+    atBranch.extend({
+      round_id: id.optional(),
+      timeout_ms: z.number().int().min(0).max(3_600_000).optional(),
+      poll_interval_ms: z.number().int().min(25).max(10_000).optional(),
+    }),
+    (r, t, a, ctx) => r.waitForRound(t, a.branch, { ...a, signal: ctx?.signal })),
+  gm_wait_for_activity_round: operation(gm, "阻塞等待当前常规活动轮完成：全员提交、活动轮关闭、达到截止时间或等待超时即立即返回", true,
+    atBranch.extend({
+      activity_round_id: id.optional(),
+      timeout_ms: z.number().int().min(0).max(3_600_000).optional(),
+      poll_interval_ms: z.number().int().min(25).max(10_000).optional(),
+    }),
+    (r, t, a, ctx) => r.waitForActivityRound(t, a.branch, { ...a, signal: ctx?.signal })),
 };
 
-export function invokeOperation(runtime: CampaignRuntime, token: string, name: string, input: unknown): unknown {
+export function invokeOperation(
+  runtime: CampaignRuntime, token: string, name: string, input: unknown, context?: OperationContext,
+): unknown {
   const role = runtime.credentialRole(token);
   const op = Object.hasOwn(operations, name) ? operations[name] : undefined;
   if (!op?.roles.includes(role)) throw new RuntimeError("ERR_SCOPE");
-  return op.invoke(runtime, token, input);
+  return op.invoke(runtime, token, input, context);
 }

@@ -179,6 +179,16 @@ for (const country of countryIds) {
       m12: round(f12.avg_l1_satisfaction, 4),
       min_pop_m12: round(h.minPopL1[11], 4),
     },
+    l2_satisfaction: {
+      m1: round(f1.avg_l2_satisfaction ?? 1, 4),
+      m6: round(f6.avg_l2_satisfaction ?? 1, 4),
+      m12: round(f12.avg_l2_satisfaction ?? 1, 4),
+    },
+    public_satisfaction: {
+      m1: round(f1.avg_public_satisfaction ?? 1, 4),
+      m6: round(f6.avg_public_satisfaction ?? 1, 4),
+      m12: round(f12.avg_public_satisfaction ?? 1, 4),
+    },
     unemployment_rate: {
       m1: round(f1.unemployment_rate, 4),
       m6: round(f6.unemployment_rate, 4),

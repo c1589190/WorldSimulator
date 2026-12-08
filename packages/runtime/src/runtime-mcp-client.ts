@@ -44,8 +44,13 @@ export class RuntimeMcpClient {
 
   async call<T>(tool: string, args: Record<string, unknown> = {}, signal?: AbortSignal, timeout?: number): Promise<T> {
     try {
+      const effectiveTimeout = timeout ?? (
+        typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms) && args.timeout_ms >= 0
+          ? Math.max(60_000, args.timeout_ms + 15_000)
+          : undefined
+      );
       const raw = await this.#client.callTool({ name: tool, arguments: args }, CallToolResultSchema,
-        { ...(signal && { signal }), ...(timeout !== undefined && { timeout }) });
+        { ...(signal && { signal }), ...(effectiveTimeout !== undefined && { timeout: effectiveTimeout }) });
       const parsed = CallToolResultSchema.safeParse(raw);
       if (!parsed.success) throw new RuntimeMcpError(tool, "ERR_MCP_RESPONSE");
       const reply = parsed.data;

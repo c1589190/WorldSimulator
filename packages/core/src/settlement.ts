@@ -1,7 +1,7 @@
 import type { Actor, Id, TransportLink } from "./domain.js";
 import { cashInCurrency, spendableMoney, spendableMoneyInCurrency, transferCashInCurrency } from "./finance.js";
 import type { Journal, MoneyCategory } from "./ledger.js";
-import { currencyScale, exchange, quantizeMoney } from "./monetary.js";
+import { currencyScale, effectiveUnitTariff, exchange, quantizeMoney } from "./monetary.js";
 import type { WorldState } from "./snapshot.js";
 import { economicTick, lookup, QUANTITY_EPSILON, requireEntry } from "./state.js";
 
@@ -87,14 +87,22 @@ export function settlementBudget(world: WorldState, payer: Actor): number {
   return budget;
 }
 
-export function shippingPayments(world: WorldState, payer: Actor, path: readonly TransportLink[]): Payment[] {
+export function shippingPayments(
+  world: WorldState,
+  payer: Actor,
+  path: readonly TransportLink[],
+  goodId?: Id,
+  unitPrice?: number,
+  priceCurrency?: Id,
+): Payment[] {
   return path.flatMap(link => {
     const fee = (id: Id | null, perUnit: number, category: MoneyCategory): Payment[] => {
       if (!perUnit || payer.id === id) return [];
       const recipient = requireEntry(world.actors, id ?? "", "收费账户");
       return [{ recipient, category, currency: recipient.currency!, perUnit }];
     };
-    return [...fee(link.carrier_org_id, link.unit_freight_cost, "freight"), ...fee(link.customs_org_id, link.unit_tariff, "tariff")];
+    const tariff = effectiveUnitTariff(world, link, goodId, unitPrice, priceCurrency);
+    return [...fee(link.carrier_org_id, link.unit_freight_cost, "freight"), ...fee(link.customs_org_id, tariff, "tariff")];
   });
 }
 

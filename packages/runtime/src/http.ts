@@ -182,7 +182,11 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
       }
       if (request.method === "POST" && /^\/api\/[a-z_]+$/u.test(pathname)) {
         const token = bearer(request);
-        const result = await invokeOperation(runtime, token, pathname.slice("/api/".length), await readJson(request));
+        const abort = new AbortController();
+        response.once("close", () => { if (!response.writableEnded) abort.abort(); });
+        const result = await invokeOperation(runtime, token, pathname.slice("/api/".length), await readJson(request),
+          { signal: abort.signal });
+        if (response.destroyed || response.writableEnded) return;
         const code = result && typeof result === "object" && "kind" in result
           ? result.kind === "validation" ? 409 : result.kind === "fault" ? 500 : 200 : 200;
         json(response, code, result);
@@ -199,6 +203,8 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
         { code: projected.code, message: projected.message });
     }
   });
+
+  server.requestTimeout = 0;
 
   server.on("upgrade", (request, socket, head) => {
     if (request.url !== "/events" || !trustedHost(request) || !allowedOrigin(request, allowed)) {
@@ -246,7 +252,9 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
     server,
     close: async () => {
       for (const connection of ws.clients) connection.terminate();
-      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      const closing = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      server.closeAllConnections?.();
+      await closing;
       ws.close();
     },
   };

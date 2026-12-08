@@ -8,7 +8,7 @@ import type {
   FormalOffer, NarrativeReport, RoundAnchor, RoundStatus, ScenarioEvent, SeatArchive, SeatOperatorBinding, SeatReceipt, TimelineNode, TimelineSummary,
   DeliveryDraft, GovernmentDisclosure, PoliticalIdentity, RoundPreparation, SeatMessage, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
   CountryEconomyView, EconomyTimePoint, MarketDetailView, PopulationView,
-  ActivityBriefing, ActivityDigestPayload, ActivityFeedEntry, ActivityItem, ActivityPublicOverview, ActivityRoundClosedResult, ActivityRoundSummary, ActivitySeatStatusResult, ActivitySubmission,
+  ActivityBriefing, ActivityDigestPayload, ActivityFeedEntry, ActivityItem, ActivityPublicOverview, ActivityRoundClosedResult, ActivityRoundSummary, ActivityRoundWaitResult, ActivitySeatStatusResult, ActivitySubmission, RoundWaitResult, WaitTriggerReason,
 } from "./contracts.js";
 import { validateBundle } from "./adjudication.js";
 import { createMapProjection } from "./map-projection.js";
@@ -246,6 +246,8 @@ export class CampaignRuntime {
   readonly #politics: PoliticalWorkspace;
   readonly #economyPoints = new Map<string, Map<string, EconomyTimePoint>>();
   readonly #mapWorkspace: MapWorkspace;
+  readonly #roundWaiters = new Set<() => void>();
+  #closed = false;
 
   constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements,
     mapSubstrate?: MountedMapSubstrate) {
@@ -258,7 +260,21 @@ export class CampaignRuntime {
     this.#mapWorkspace = new MapWorkspace(this.#store, mapSubstrate);
   }
 
-  close(): void { this.#store.close(); }
+  close(): void {
+    this.#closed = true;
+    this.#notifyWaiters();
+    this.#store.close();
+  }
+
+  #notifyWaiters(): void {
+    for (const notify of [...this.#roundWaiters]) {
+      try {
+        notify();
+      } catch {
+        // Waiter listeners must never break state transitions.
+      }
+    }
+  }
 
   #now(): string { return this.#clock().toISOString(); }
 
@@ -1060,7 +1076,7 @@ export class CampaignRuntime {
   }
 
   openIntake(host: string, roundId: Id, cutoff: string): RoundAnchor {
-    return this.#store.transaction(() => {
+    const result = this.#store.transaction(() => {
       this.#host(host);
       const row = this.#store.row("SELECT * FROM round_preparations WHERE round_id=?", roundId);
       if (!row || (row.state !== "locked" && row.state !== "accepting") ||
@@ -1092,6 +1108,8 @@ export class CampaignRuntime {
       this.#store.run("UPDATE round_preparations SET state='accepting' WHERE round_id=?", roundId);
       return anchor({ ...row, turn: plan.turn });
     });
+    this.#notifyWaiters();
+    return result;
   }
 
   #readBriefing(binding: Row): BriefingPacket {
@@ -1576,6 +1594,8 @@ export class CampaignRuntime {
         currency: current.markets.find(m => m.currency)?.currency ?? (typeof fiscal.at(-1)?.currency === "string" ? String(fiscal.at(-1)!.currency) : null),
         policy_rate_period: "monthly_decimal" as const,
         policy_rate_example: "0.005 ≈ 年化 6%，硬上限 0.25",
+        satisfaction_scale: "0..1（1 为充分满足，0 为完全危机）",
+        fx_direction: "USD_per_local（1 单位本币可兑换美元数，如 0.082471 USD/ITL）",
         wage_basis: "本国货币/工时（或按人口月度统计口径）",
         good_units: this.#measurements()?.good_units ?? {},
       };
@@ -1700,7 +1720,7 @@ export class CampaignRuntime {
   }
 
   submit(token: string, decision: DecisionSubmission): string {
-    return this.#withSeat(token, binding => {
+    const contentHash = this.#withSeat(token, binding => {
       validateDecision(decision);
       if (binding.seat !== decision.seat_id || binding.branch !== decision.branch) throw new RuntimeError("ERR_SCOPE");
       if (decision.model_source && binding.operator_type === "human") throw new RuntimeError("ERR_SCOPE");
@@ -1738,10 +1758,12 @@ export class CampaignRuntime {
       this.#store.run("INSERT INTO submission_participants VALUES(?,?,?)", roundId, decision.seat_id, bindingAudience(binding).participant);
       return contentHash;
     });
+    this.#notifyWaiters();
+    return contentHash;
   }
 
   freeze(host: string, branch: Id, closeDeferred = false, closeAbsent = false): readonly FrozenSubmission[] {
-    return this.#store.transaction(() => {
+    const frozen = this.#store.transaction(() => {
       this.#host(host);
       const round = this.#store.currentRound(branch);
       if (!round) throw new RuntimeError("ERR_STALE_ROUND");
@@ -1772,6 +1794,8 @@ export class CampaignRuntime {
       this.#store.run("UPDATE round_preparations SET state='frozen' WHERE round_id=?", roundId);
       return this.#frozen({ ...round, frozen_at: now });
     });
+    this.#notifyWaiters();
+    return frozen;
   }
 
   #frozen(round: Row): FrozenSubmission[] {
@@ -1902,7 +1926,7 @@ export class CampaignRuntime {
   }
 
   commitTurn(host: string, branch: Id, bundleDigest: string): TimelineNode {
-    return this.#store.transaction(() => {
+    const committedNode = this.#store.transaction(() => {
       this.#host(host);
       const committed = this.#store.row("SELECT node_hash FROM timeline_nodes WHERE branch=? AND bundle_digest=?", branch, bundleDigest);
       if (committed) return this.#readAncestor(branch, String(committed.node_hash));
@@ -1959,6 +1983,8 @@ export class CampaignRuntime {
       this.#store.run("UPDATE round_preparations SET state='committed' WHERE round_id=?", roundId);
       return this.#store.lookupNode(nodeHash)!;
     });
+    this.#notifyWaiters();
+    return committedNode;
   }
 
   #readAncestor(branch: Id, nodeHash: string): TimelineNode {
@@ -2261,6 +2287,9 @@ export class CampaignRuntime {
           currency: typeof latestFiscal.currency === "string" ? latestFiscal.currency : null,
           unemployment_rate: Number(latestFiscal.unemployment_rate ?? 0),
           avg_l1_satisfaction: Number(latestFiscal.avg_l1_satisfaction ?? 0),
+          ...(latestFiscal.avg_l2_satisfaction !== undefined ? { avg_l2_satisfaction: Number(latestFiscal.avg_l2_satisfaction) } : {}),
+          ...(latestFiscal.avg_public_satisfaction !== undefined ? { avg_public_satisfaction: Number(latestFiscal.avg_public_satisfaction) } : {}),
+          ...(latestFiscal.avg_unrest !== undefined ? { avg_unrest: Number(latestFiscal.avg_unrest) } : {}),
           avg_price_index: Number(latestFiscal.avg_price_index ?? 0),
           tax_total: Number(latestFiscal.tax_total ?? 0),
           spend_total: Number(latestFiscal.spend_total ?? 0),
@@ -2355,7 +2384,7 @@ export class CampaignRuntime {
       readonly auto_deliver?: boolean | undefined;
     },
   ): ActivityRoundSummary {
-    return this.#store.transaction(() => {
+    const summary = this.#store.transaction(() => {
       this.#host(host);
       const head = this.#mustHead(branch);
       const existingOpen = this.#store.row("SELECT 1 AS present FROM activity_rounds WHERE branch=? AND state='open'", branch);
@@ -2422,6 +2451,8 @@ export class CampaignRuntime {
       const created = this.#store.row("SELECT * FROM activity_rounds WHERE activity_round_id=?", activityRoundId)!;
       return this.#activityRoundSummary(created);
     });
+    this.#notifyWaiters();
+    return summary;
   }
 
   seatActivityStatus(token: string, branch: Id): ActivitySeatStatusResult {
@@ -2457,7 +2488,7 @@ export class CampaignRuntime {
   }
 
   submitActivity(token: string, submission: ActivitySubmission): { readonly content_hash: string } {
-    return this.#withSeat(token, binding => {
+    const result = this.#withSeat(token, binding => {
       const seatId = String(binding.seat);
       const branch = String(binding.branch);
       if (seatId !== submission.seat_id || branch !== submission.branch) throw new RuntimeError("ERR_SCOPE");
@@ -2517,6 +2548,8 @@ export class CampaignRuntime {
       );
       return { content_hash: contentHash };
     });
+    this.#notifyWaiters();
+    return result;
   }
 
   closeActivityRound(
@@ -2524,7 +2557,7 @@ export class CampaignRuntime {
     branch: Id,
     options: { readonly activity_round_id?: Id | undefined; readonly relay_to_inboxes?: boolean | undefined } = {},
   ): ActivityRoundClosedResult {
-    return this.#store.transaction(() => {
+    const result = this.#store.transaction(() => {
       this.#host(host);
       const head = this.#mustHead(branch);
       const row = options.activity_round_id
@@ -2627,6 +2660,198 @@ export class CampaignRuntime {
         gm_initiatives: gmInitiatives,
         relayed_messages: relayedMessages,
       };
+    });
+    this.#notifyWaiters();
+    return result;
+  }
+
+  /** Blocks until a round trigger condition matches, an internal waiter notifies, deadline/timeout expires, or signal aborts. */
+  async #waitWithTrigger<T extends { readonly reason: WaitTriggerReason }>(
+    host: string,
+    branch: Id,
+    options: {
+      readonly timeout_ms?: number | undefined;
+      readonly poll_interval_ms?: number | undefined;
+      readonly signal?: AbortSignal | undefined;
+    },
+    evaluate: (startedAt: number, timeoutMs: number) => { readonly result: T } | { readonly deadlineMs: number | null },
+  ): Promise<T> {
+    const timeoutMs = options.timeout_ms ?? 300_000;
+    const pollIntervalMs = options.poll_interval_ms ?? 1_000;
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 3_600_000) throw new RuntimeError("ERR_INVALID_INPUT");
+    if (!Number.isInteger(pollIntervalMs) || pollIntervalMs < 25 || pollIntervalMs > 10_000) throw new RuntimeError("ERR_INVALID_INPUT");
+    this.#store.transaction(() => {
+      this.#host(host);
+      this.#mustHead(branch);
+    });
+    options.signal?.throwIfAborted();
+
+    const startedAt = Date.now();
+    const initial = evaluate(startedAt, timeoutMs);
+    if ("result" in initial) return initial.result;
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let poller: ReturnType<typeof setInterval> | undefined;
+
+      const cleanup = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        if (poller !== undefined) clearInterval(poller);
+        this.#roundWaiters.delete(check);
+        options.signal?.removeEventListener("abort", onAbort);
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(options.signal?.reason ?? new Error("Aborted"));
+      };
+
+      const scheduleTimer = (deadlineMs: number | null) => {
+        if (timer !== undefined) clearTimeout(timer);
+        const remainingTimeout = Math.max(1, startedAt + timeoutMs - Date.now());
+        const remainingDeadline = deadlineMs !== null && Number.isFinite(deadlineMs)
+          ? Math.max(1, deadlineMs - this.#clock().getTime())
+          : remainingTimeout;
+        const waitMs = Math.max(1, Math.min(remainingTimeout, remainingDeadline, 2_147_483_647));
+        timer = setTimeout(check, waitMs);
+      };
+
+      const check = () => {
+        if (settled) return;
+        try {
+          const step = evaluate(startedAt, timeoutMs);
+          if ("result" in step) {
+            settled = true;
+            cleanup();
+            resolve(step.result);
+            return;
+          }
+          scheduleTimer(step.deadlineMs);
+        } catch (error) {
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      };
+
+      this.#roundWaiters.add(check);
+      poller = setInterval(check, pollIntervalMs);
+      if (options.signal) options.signal.addEventListener("abort", onAbort, { once: true });
+      scheduleTimer(initial.deadlineMs);
+    });
+  }
+
+  waitForRound(
+    host: string,
+    branch: Id,
+    options: {
+      readonly round_id?: Id | undefined;
+      readonly timeout_ms?: number | undefined;
+      readonly poll_interval_ms?: number | undefined;
+      readonly signal?: AbortSignal | undefined;
+    } = {},
+  ): Promise<RoundWaitResult> {
+    if (options.round_id !== undefined) requireId(options.round_id);
+    return this.#waitWithTrigger<RoundWaitResult>(host, branch, options, (startedAt, timeoutMs) => {
+      const waited_ms = Date.now() - startedAt;
+      if (this.#closed) {
+        return {
+          result: {
+            reason: "runtime_closed", waited_ms, branch, round_id: null, turn: null,
+            submitted_count: 0, total_seats: 0, pending_seats: [], status: null,
+          },
+        };
+      }
+      const status = this.roundStatus(host, branch);
+      if (!status.round || (options.round_id !== undefined && status.round.round_id !== options.round_id)) {
+        return {
+          result: {
+            reason: "no_active_round", waited_ms, branch,
+            round_id: status.round?.round_id ?? null, turn: status.round?.turn ?? null,
+            submitted_count: 0, total_seats: 0, pending_seats: [], status,
+          },
+        };
+      }
+      const total = status.round.states.length;
+      const pending = status.round.states.filter(s => s.status === "pending").map(s => s.seat_id);
+      const submitted = total - pending.length;
+      const deadlineMs = Date.parse(status.round.deadline);
+      let reason: WaitTriggerReason | undefined;
+      if (status.round.frozen) reason = "already_frozen";
+      else if (pending.length === 0) reason = "all_submitted";
+      else if (deadlineMs <= this.#clock().getTime()) reason = "deadline_reached";
+      else if (waited_ms >= timeoutMs) reason = "timeout";
+      if (reason) {
+        return {
+          result: {
+            reason, waited_ms, branch,
+            round_id: status.round.round_id ?? null, turn: status.round.turn,
+            submitted_count: submitted, total_seats: total, pending_seats: pending, status,
+          },
+        };
+      }
+      return { deadlineMs };
+    });
+  }
+
+  waitForActivityRound(
+    host: string,
+    branch: Id,
+    options: {
+      readonly activity_round_id?: Id | undefined;
+      readonly timeout_ms?: number | undefined;
+      readonly poll_interval_ms?: number | undefined;
+      readonly signal?: AbortSignal | undefined;
+    } = {},
+  ): Promise<ActivityRoundWaitResult> {
+    if (options.activity_round_id !== undefined) requireId(options.activity_round_id);
+    return this.#waitWithTrigger<ActivityRoundWaitResult>(host, branch, options, (startedAt, timeoutMs) => {
+      const waited_ms = Date.now() - startedAt;
+      if (this.#closed) {
+        return {
+          result: {
+            reason: "runtime_closed", waited_ms, branch, activity_round_id: null, turn: null,
+            submitted_count: 0, total_seats: 0, pending_seats: [], round: null,
+          },
+        };
+      }
+      const round = this.#store.transaction(() => {
+        this.#host(host);
+        this.#mustHead(branch);
+        const row = options.activity_round_id
+          ? this.#store.row("SELECT * FROM activity_rounds WHERE activity_round_id=? AND branch=?", options.activity_round_id, branch)
+          : this.#store.row("SELECT * FROM activity_rounds WHERE branch=? AND state='open' ORDER BY rowid DESC LIMIT 1", branch);
+        return row ? this.#activityRoundSummary(row) : null;
+      });
+      if (!round) {
+        return {
+          result: {
+            reason: "no_active_round", waited_ms, branch, activity_round_id: null, turn: null,
+            submitted_count: 0, total_seats: 0, pending_seats: [], round: null,
+          },
+        };
+      }
+      const submittedSet = new Set(round.submitted_seats);
+      const pending = round.seats.filter(s => !submittedSet.has(s));
+      const submitted = round.seats.length - pending.length;
+      const deadlineMs = Date.parse(round.deadline);
+      let reason: WaitTriggerReason | undefined;
+      if (round.state === "closed") reason = "already_closed";
+      else if (pending.length === 0) reason = "all_submitted";
+      else if (deadlineMs <= this.#clock().getTime()) reason = "deadline_reached";
+      else if (waited_ms >= timeoutMs) reason = "timeout";
+      if (reason) {
+        return {
+          result: {
+            reason, waited_ms, branch, activity_round_id: round.activity_round_id, turn: round.turn,
+            submitted_count: submitted, total_seats: round.seats.length, pending_seats: pending, round,
+          },
+        };
+      }
+      return { deadlineMs };
     });
   }
 

@@ -528,12 +528,15 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
   }
   const outputByOperator = new Map<string, number>();
   const capacityByOperator = new Map<string, number>();
+  const zoneCapacityByGood = new Map<string, number>();
   for (const row of production) {
     const recipe = world.recipes[world.units[row.id]!.active_recipe_id]!;
     for (const [good, coeff] of Object.entries(recipe.flow_outputs)) {
       const key = JSON.stringify([row.operator, good]);
       outputByOperator.set(key, (outputByOperator.get(key) ?? 0) + amount(row.outputs, good));
       capacityByOperator.set(key, (capacityByOperator.get(key) ?? 0) + row.installed_scale * coeff);
+      const zoneKey = JSON.stringify([row.zone, good]);
+      zoneCapacityByGood.set(zoneKey, (zoneCapacityByGood.get(zoneKey) ?? 0) + row.installed_scale * coeff);
     }
   }
   for (const row of production) {
@@ -551,7 +554,12 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
       const share = output > 0 ? amount(row.outputs, good) / output : capacity > 0 ? row.installed_scale * coefficient / capacity : 0;
       revenue += (sold?.paid ?? 0) * share;
       const stock = Math.max(0, amount(operator.inventory, good) - inputRetention(world, operator, good));
-      const demand = sold ? sold.qty * share : row.scale * coefficient * (stock > 0 ? 0.75 : 1.15);
+      const zoneShortfall = Math.max(0, amount(world.market_zones[unit.market_zone_id]?.funded_shortfall ?? {}, good));
+      const zoneCap = zoneCapacityByGood.get(JSON.stringify([unit.market_zone_id, good])) ?? 0;
+      const zoneCapShare = zoneCap > QUANTITY_EPSILON ? (row.installed_scale * coefficient) / zoneCap : 0;
+      const unmetDemand = stock <= QUANTITY_EPSILON ? zoneShortfall * zoneCapShare : 0;
+      const baseDemand = sold ? sold.qty * share : row.scale * coefficient * (stock > 0 ? 0.75 : 1.15);
+      const demand = baseDemand + unmetDemand;
       scales.push(Math.max(0, demand * 1.1 - stock * share * 0.3) / coefficient);
     }
     const installedAssets = unit.bound_fund_ids.reduce((sum, id) => sum + (world.funds[id]?.capacity ?? 0), 0);

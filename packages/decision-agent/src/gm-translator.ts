@@ -14,12 +14,10 @@ import {
   type TurnBundle,
 } from "@worldsim/runtime";
 import {
-  modelEndpoint,
-  modelFailure,
-  modelUsage,
-  requestModel,
+  buildPromptCacheKey,
+  callModel,
   stripJsonFence,
-  type ChatCompletionReply,
+  type LlmApiFormat,
 } from "./llm-client.js";
 import type { ModelUsage } from "./memory.js";
 
@@ -134,6 +132,8 @@ const OP_TO_MANDATE_ACTION: Partial<Readonly<Record<CommandKind, string>>> = {
   Demobilize: "demobilize",
   RecordPoliticalFriction: "record_political_friction",
   SetTariff: "set_tariff",
+  SetTaxRates: "set_tax_rates",
+  UpdateBudgetLine: "update_budget_line",
   SetPolicyRate: "set_policy_rate",
   InjectBankCapital: "inject_bank_capital",
   SetMarketDecree: "set_market_decree",
@@ -173,9 +173,9 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
 2. TransferMoney（财政拨款/单笔转账）：
    - target_id: <付款国库 actor_id，即 transfer_money 授权中的 target_ref，如 "ES-CENTRAL/treasury">
    - payload: { "recipient": "<收款方 actor_id，如 ES-CENTRAL/workers>", "qty": <正数金额> }
-3. SetTariff（调整入境贸易通道单位关税）：
-   - target_id: <入境运输通道 ID，如 "FR-SOUTH->ES-NORTH">（对应 action="set_tariff" 的 mandate.target_ref）
-   - payload: { "unit_tariff": <非负实数> }
+3. SetTariff（调整入境贸易通道关税；支持从价税率、分商品从价税率或从量关税）：
+   - target_id: <入境运输通道 ID，如 "FR-SOUTH->ES-NORTH">（对应 action="set_tariff" 的 mandate.target_ref；A->B 表示由 B 所在国对从 A 进入 B 的进口货物征税）
+   - payload: 若原文为百分比关税（如 5% / 从价 5%），优先使用 { "ad_valorem_rate": 0.05 }（小数 0..2，可附带 "goods": { "steel": 0.1 }）；仅在原文明确给出单位从量金额时使用 { "unit_tariff": <非负实数> }（可与 ad_valorem_rate/goods 并存，未指定 unit_tariff 时会自动清零旧从量关税）
 4. InjectBankCapital（向本国同币商业银行信用池注资）：
    - target_id: <受助信用池 actor_id，如 "ES-CENTRAL/bank">
    - payload: { "qty": <正数金额> }
@@ -185,10 +185,17 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
 6. SetMarketDecree（市场调节法令，限价/税率）：
    - target_id: <市场区 ID，如 "ES-CENTRAL">
    - payload: Partial<MarketDecree>，常用字段 {"price_caps":{"grain":10},"tax_code":{"corporate_profit_tax":0.2}}
+7. SetTaxRates（调整国家宏观税率；对应 action="set_tax_rates" 的授权）：
+   - target_id: <国家代码，如 "ES">
+   - payload: { "corporate_profit_tax"?: <0..0.8>, "wealth_tax_rate"?: <0..0.25>, "inventory_tax_rate"?: <0..0.25>, "sales_tax_by_good"?: { "<good_id>": <0..0.8> }, "sales_tax_by_tier"?: { "L1"|"L2"|"industrial"|"strategic": <0..0.8> } }
+8. UpdateBudgetLine（调整常设财政预算科目上限或参数；对应 action="update_budget_line" 的授权）：
+   - target_id: <国家代码，如 "ES">
+   - payload: { "kind": "public_service"|"military_upkeep"|"public_works"|"social_transfer"|"procurement", "monthly_cap": <非负上限，0 表示停用>, "good_id"?: "<good>", "qty"?: <数量>, "max_price"?: <上限价>, "per_capita_amount"?: <人均金额>, "max_l1_satisfaction"?: <0..1> }
 
 规则：
 - 你会收到本席在简报中获准的委托清单（mandates，含 id、action、target_ref、agent_id、principal_id）与待转译条款（items）。
 - 若单条条款包含多项独立且均已获权的可执行操作（例如同时向两个地区转账），可返回 "commands": [cmd1, cmd2, ...]（最多 6 条）；单个操作返回 "command" 即可。
+- 若某条款明确是“维持现状 / 暂不调整 / 保持当前参数 / 否决提案”等无需改动世界状态的合规决策，设 mapped=true, outcome="approved"，不要输出 command/commands，并在 authority_basis 中写明确认维持现状的依据。
 - 若某条款请求超出授权或目标/参数无法确定且引擎不支持（例如公共工程采购、战略储备无授权、双边条约/清算协议、跨部门检查任务），设 mapped=false，outcome="deferred" 或 "rejected_unauthorized"，明确填写 unmapped_reason 与 suggested_capability。
 
 只返回单个 JSON 对象，示例：
@@ -210,13 +217,56 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
   ]
 }`;
 
+function isFiniteInRange(value: unknown, min: number, max: number, exclusiveMax = false): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && (exclusiveMax ? value < max : value <= max);
+}
+
+function isRateRecordValid(raw: unknown, max: number): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  return entries.length > 0 && entries.every(([, v]) => isFiniteInRange(v, 0, max));
+}
+
+const ALLOWED_BUDGET_LINE_KINDS = new Set([
+  "public_service",
+  "military_upkeep",
+  "public_works",
+  "social_transfer",
+  "procurement",
+]);
+
 function validateCommandPayload(opType: CommandKind, payload: Record<string, unknown>): boolean {
   switch (opType) {
     case "SetPolicyRate":
       return typeof payload.policy_rate === "number" && Number.isFinite(payload.policy_rate) && payload.policy_rate >= 0 && payload.policy_rate <= 0.25 &&
         (payload.min_reserve_ratio === undefined || (typeof payload.min_reserve_ratio === "number" && Number.isFinite(payload.min_reserve_ratio) && payload.min_reserve_ratio >= 0 && payload.min_reserve_ratio < 1));
-    case "SetTariff":
-      return typeof payload.unit_tariff === "number" && Number.isFinite(payload.unit_tariff) && payload.unit_tariff >= 0;
+    case "SetTariff": {
+      const hasUnit = payload.unit_tariff !== undefined;
+      const hasAdVal = payload.ad_valorem_rate !== undefined;
+      const hasGoods = payload.goods !== undefined;
+      if (!hasUnit && !hasAdVal && !hasGoods) return false;
+      if (hasUnit && !isFiniteInRange(payload.unit_tariff, 0, Infinity)) return false;
+      if (hasAdVal && !isFiniteInRange(payload.ad_valorem_rate, 0, 2)) return false;
+      if (hasGoods && !isRateRecordValid(payload.goods, 2)) return false;
+      return true;
+    }
+    case "SetTaxRates": {
+      const hasAny = payload.corporate_profit_tax !== undefined ||
+        payload.wealth_tax_rate !== undefined ||
+        payload.inventory_tax_rate !== undefined ||
+        payload.sales_tax_by_good !== undefined ||
+        payload.sales_tax_by_tier !== undefined;
+      if (!hasAny) return false;
+      if (payload.corporate_profit_tax !== undefined && !isFiniteInRange(payload.corporate_profit_tax, 0, 0.8)) return false;
+      if (payload.wealth_tax_rate !== undefined && !isFiniteInRange(payload.wealth_tax_rate, 0, 0.25)) return false;
+      if (payload.inventory_tax_rate !== undefined && !isFiniteInRange(payload.inventory_tax_rate, 0, 0.25)) return false;
+      if (payload.sales_tax_by_good !== undefined && !isRateRecordValid(payload.sales_tax_by_good, 0.8)) return false;
+      if (payload.sales_tax_by_tier !== undefined && !isRateRecordValid(payload.sales_tax_by_tier, 0.8)) return false;
+      return true;
+    }
+    case "UpdateBudgetLine":
+      return typeof payload.kind === "string" && ALLOWED_BUDGET_LINE_KINDS.has(payload.kind) &&
+        isFiniteInRange(payload.monthly_cap, 0, Infinity);
     case "InjectBankCapital":
       return typeof payload.qty === "number" && Number.isFinite(payload.qty) && payload.qty > 0;
     case "ExchangeCurrency":
@@ -281,9 +331,90 @@ function normalizeCommandPayload(
         ...(qty !== undefined ? { qty } : {}),
       };
     }
+function asRateDecimal(value: unknown, pctUnit = false): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return pctUnit ? value / 100 : value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    const pctMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*%$/u);
+    if (pctMatch?.[1]) return Number(pctMatch[1]) / 100;
+    if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+      const n = Number(trimmed);
+      return pctUnit ? n / 100 : n;
+    }
+  }
+  return undefined;
+}
+
+function normalizeRateRecord(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const rate = asRateDecimal(v);
+    if (rate === undefined) return undefined;
+    out[k] = rate;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
     case "SetTariff": {
-      const tariff = asNonNegativeNumber(rawPayload.unit_tariff) ?? asNonNegativeNumber(rawPayload.tariff) ?? asNonNegativeNumber(rawPayload.rate);
-      return tariff !== undefined ? { ...rawPayload, unit_tariff: tariff } : rawPayload;
+      const pctFromField = asRateDecimal(rawPayload.ad_valorem_pct, true);
+      const pctStringFromRate = typeof rawPayload.rate === "string" && rawPayload.rate.includes("%")
+        ? asRateDecimal(rawPayload.rate)
+        : typeof rawPayload.tariff === "string" && rawPayload.tariff.includes("%")
+          ? asRateDecimal(rawPayload.tariff)
+          : undefined;
+      const adValoremRate = asRateDecimal(rawPayload.ad_valorem_rate)
+        ?? asRateDecimal(rawPayload.ad_valorem_tariff)
+        ?? pctFromField
+        ?? pctStringFromRate;
+      const unitTariff = adValoremRate !== undefined
+        ? asNonNegativeNumber(rawPayload.unit_tariff)
+        : (asNonNegativeNumber(rawPayload.unit_tariff)
+          ?? (pctStringFromRate === undefined ? (asNonNegativeNumber(rawPayload.tariff) ?? asNonNegativeNumber(rawPayload.rate)) : undefined));
+      const goods = normalizeRateRecord(rawPayload.goods ?? rawPayload.good_ad_valorem_tariffs);
+      return {
+        ...(unitTariff !== undefined ? { unit_tariff: unitTariff } : {}),
+        ...(adValoremRate !== undefined ? { ad_valorem_rate: adValoremRate } : {}),
+        ...(goods !== undefined ? { goods } : {}),
+      };
+    }
+    case "SetTaxRates": {
+      const corp = asRateDecimal(rawPayload.corporate_profit_tax);
+      const wealth = asRateDecimal(rawPayload.wealth_tax_rate);
+      const inv = asRateDecimal(rawPayload.inventory_tax_rate);
+      const byGood = normalizeRateRecord(rawPayload.sales_tax_by_good);
+      const byTier = normalizeRateRecord(rawPayload.sales_tax_by_tier);
+      return {
+        ...(corp !== undefined ? { corporate_profit_tax: corp } : {}),
+        ...(wealth !== undefined ? { wealth_tax_rate: wealth } : {}),
+        ...(inv !== undefined ? { inventory_tax_rate: inv } : {}),
+        ...(byGood !== undefined ? { sales_tax_by_good: byGood } : {}),
+        ...(byTier !== undefined ? { sales_tax_by_tier: byTier } : {}),
+      };
+    }
+    case "UpdateBudgetLine": {
+      const { enabled, cap } = rawPayload;
+      const disabled = enabled === false;
+      const monthlyCap = disabled
+        ? 0
+        : (asNonNegativeNumber(rawPayload.monthly_cap) ?? asNonNegativeNumber(cap));
+      const kind = asTrimmedString(rawPayload.kind);
+      const maxL1 = asNonNegativeNumber(rawPayload.max_l1_satisfaction);
+      const perCapita = asNonNegativeNumber(rawPayload.per_capita_amount);
+      const goodId = asTrimmedString(rawPayload.good_id);
+      const qty = asNonNegativeNumber(rawPayload.qty);
+      const maxPrice = asNonNegativeNumber(rawPayload.max_price);
+      return {
+        ...(kind !== undefined ? { kind } : {}),
+        ...(monthlyCap !== undefined ? { monthly_cap: monthlyCap } : {}),
+        ...(maxL1 !== undefined ? { max_l1_satisfaction: maxL1 } : {}),
+        ...(perCapita !== undefined ? { per_capita_amount: perCapita } : {}),
+        ...(goodId !== undefined ? { good_id: goodId } : {}),
+        ...(qty !== undefined ? { qty } : {}),
+        ...(maxPrice !== undefined ? { max_price: maxPrice } : {}),
+      };
     }
     case "SetPolicyRate": {
       const rate = asNonNegativeNumber(rawPayload.policy_rate) ?? asNonNegativeNumber(rawPayload.rate);
@@ -301,7 +432,11 @@ function describeCommandValidationFailure(opType: CommandKind, payload: Record<s
     case "SetPolicyRate":
       return `SetPolicyRate 要求月利率 policy_rate 在 [0, 0.25] 之间且 min_reserve_ratio < 1（当前 policy_rate=${String(payload.policy_rate)}）`;
     case "SetTariff":
-      return `SetTariff 要求非负 unit_tariff（当前 ${String(payload.unit_tariff)}）`;
+      return `SetTariff 要求合法的非负 unit_tariff、从价税率 ad_valorem_rate (0..2) 或 goods 映射`;
+    case "SetTaxRates":
+      return `SetTaxRates 要求至少一项合法税率字段 (corporate_profit_tax<=0.8, wealth/inventory<=0.25, sales_tax_*)`;
+    case "UpdateBudgetLine":
+      return `UpdateBudgetLine 要求合法预算科目 kind 与非负 monthly_cap`;
     case "InjectBankCapital":
       return `InjectBankCapital 要求正数 qty（当前 ${String(payload.qty)}）`;
     case "ExchangeCurrency":
@@ -400,7 +535,28 @@ function tryDeterministicTranslation(
     }
   }
 
-  // 3. Tariff directive: e.g. "unit_tariff=0.25 on link:A-B"
+  // 3. Tariff directive: e.g. "unit_tariff=0.25 on link:A-B" or "ad_valorem_rate=0.05" / "5% 关税"
+  const adValMatch = raw.match(/ad_valorem_rate\s*[=:]\s*(\d+(?:\.\d+)?)\s*(%)?/iu)
+    ?? raw.match(/(?:从价(?:关税)?|关税|tariff)[^\d%\n]{0,16}(\d+(?:\.\d+)?)\s*(%)/iu);
+  if (adValMatch?.[1]) {
+    const rawNum = Number(adValMatch[1]);
+    const adValRate = adValMatch[2] === "%" ? rawNum / 100 : rawNum;
+    const matchedMandate = seatMandates.find(m => m.active && m.action === "set_tariff" && raw.includes(m.target_ref)) ??
+      resolveAuthorizedMandate(seatMandates, "SetTariff");
+    if (matchedMandate && Number.isFinite(adValRate) && adValRate >= 0 && adValRate <= 2) {
+      return {
+        commandSpec: {
+          op_type: "SetTariff",
+          mandate_id: matchedMandate.id,
+          target_id: matchedMandate.target_ref,
+          apply_phase: "pre_stage1",
+          payload: { ad_valorem_rate: adValRate },
+        },
+        mandate: matchedMandate,
+        basis: `委托 ${matchedMandate.id} 授权调整通道 ${matchedMandate.target_ref} 从价关税 (${(adValRate * 100).toFixed(2)}%)`,
+      };
+    }
+  }
   const tariffMatch = raw.match(/unit_tariff\s*[=:]\s*(\d+(?:\.\d+)?)/iu);
   if (tariffMatch?.[1]) {
     const tariff = Number(tariffMatch[1]);
@@ -437,6 +593,10 @@ export interface AdjudicateFrozenRoundParams {
     readonly baseUrl: string;
     readonly apiKey: string;
     readonly model: string;
+    readonly apiFormat?: LlmApiFormat | undefined;
+    readonly stream?: boolean | undefined;
+    readonly store?: boolean | undefined;
+    readonly promptCacheKey?: string | undefined;
     readonly timeoutMs?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly fetchImpl?: typeof fetch | undefined;
@@ -732,6 +892,21 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         continue;
       }
 
+      if (t?.mapped && t.outcome === "approved" && specList.length === 0) {
+        rulings.push({
+          ruling_id: rulingId,
+          source_type: "seat_item",
+          source_ref: item.item_id,
+          source_seat_id: seatId,
+          outcome: "approved",
+          authority_basis: t.authority_basis ?? "决策项经裁定维持现状或无需引擎指令变更",
+          evidence: t.evidence ?? item.raw_order.slice(0, 200),
+          command_ids: [],
+          ...(condRes ? { condition_resolution: condRes } : {}),
+        });
+        continue;
+      }
+
       const reason = t?.unmapped_reason ?? "GM 转译判定当前条款尚无直接对应的引擎命令";
       recordUnmapped(seatId, item, reason, t?.suggested_capability);
       rulings.push({
@@ -740,7 +915,9 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         source_ref: item.item_id,
         source_seat_id: seatId,
         outcome: t?.outcome === "rejected_unauthorized" ? "rejected_unauthorized" : "deferred",
-        authority_basis: t?.authority_basis ?? reason,
+        authority_basis: t?.authority_basis && t.authority_basis !== reason
+          ? `${t.authority_basis}（${reason}）`
+          : reason,
         evidence: t?.evidence ?? item.raw_order.slice(0, 200),
         command_ids: [],
         ...(condRes ? { condition_resolution: condRes } : {}),
@@ -825,13 +1002,14 @@ async function translateWithGmLlm(params: {
   readonly byItemId: Map<string, z.output<typeof llmGmReplySchema>["translations"][number]>;
   readonly usage?: ModelUsage | undefined;
 }> {
-  const endpointUrl = modelEndpoint(params.llm.baseUrl);
   const timeout = AbortSignal.timeout(params.llm.timeoutMs ?? 60_000);
   const signal = params.llm.signal ? AbortSignal.any([params.llm.signal, timeout]) : timeout;
-  const response = await requestModel(
-    endpointUrl,
-    params.llm.apiKey,
-    {
+  const reply = await callModel({
+    baseUrl: params.llm.baseUrl,
+    apiKey: params.llm.apiKey,
+    signal,
+    fetchImpl: params.llm.fetchImpl,
+    request: {
       model: params.llm.model,
       messages: [
         { role: "system", content: GM_TRANSLATOR_SYSTEM_PROMPT },
@@ -851,17 +1029,15 @@ async function translateWithGmLlm(params: {
           }),
         },
       ],
-      response_format: { type: "json_object" },
+      jsonObject: true,
+      apiFormat: params.llm.apiFormat,
+      stream: params.llm.stream,
+      store: params.llm.store,
+      promptCacheKey: params.llm.promptCacheKey ?? buildPromptCacheKey(["ws-gm-trans", params.llm.model]),
     },
-    signal,
-    params.llm.fetchImpl,
-  );
-  if (!response.ok) {
-    throw await modelFailure(response, params.llm.apiKey);
-  }
-  const reply = await response.json() as ChatCompletionReply | null;
-  const measured = modelUsage(reply?.usage);
-  const content = reply?.choices?.[0]?.message?.content;
+  });
+  const measured = reply.usage;
+  const content = reply.content;
   const byItemId = new Map<string, z.output<typeof llmGmReplySchema>["translations"][number]>();
   if (typeof content === "string") {
     try {
