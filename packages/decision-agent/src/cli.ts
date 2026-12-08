@@ -12,7 +12,7 @@ const { values } = parseArgs({
     "runtime": { type: "string", default: "http://127.0.0.1:4140/mcp" },
     "branch": { type: "string", default: "main" },
     "concurrency": { type: "string", default: "5" },
-    "timeout-ms": { type: "string", default: "120000" },
+    "timeout-ms": { type: "string", default: "600000" },
     "memory": { type: "string", default: ".local/decision-agent.sqlite" },
     "dry-run": { type: "boolean", default: false },
     "workspace-dir": { type: "string" },

@@ -31,7 +31,7 @@ const { values } = parseArgs({
     "ooc-feedback": { type: "boolean", default: true },
     concurrency: { type: "string", default: "4" },
     "max-tool-steps": { type: "string", default: "10" },
-    "timeout-ms": { type: "string", default: "240000" },
+    "timeout-ms": { type: "string", default: "600000" },
     resume: { type: "boolean", default: false },
     "activity-round": { type: "boolean", default: true },
     "include-political-seats": { type: "string", default: "none" },
@@ -51,7 +51,7 @@ if (values.help) {
     "[--profiles <分席模型覆写 JSON>] [--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
     "[--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
-    "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 240000] " +
+    "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] " +
     "[--resume] [--mock-llm] [--serve] [--port 4140]\n",
   );
   process.exit(0);
@@ -416,7 +416,7 @@ async function buildGmNonSeatNodeUpdate({
           ],
           response_format: { type: "json_object" },
         }),
-        signal: AbortSignal.timeout(Math.min(timeoutMs, 45_000)),
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 180_000)),
       });
       if (response.ok) {
         const data = await response.json();
@@ -672,9 +672,9 @@ async function main() {
           activity_round: {
             activity_round_id: actRound.activity_round_id,
             participants: actRound.seats.length,
-            active_seats: actRound.submitted_count,
+            active_seats: actRound.submitted_seats.length,
             quiet_seats: 0,
-            failed_seats: Math.max(0, actRound.seats.length - actRound.submitted_count),
+            failed_seats: Math.max(0, actRound.seats.length - actRound.submitted_seats.length),
             public_statements: 0,
             direct_messages: 0,
             gm_initiatives: 0,
@@ -704,9 +704,9 @@ async function main() {
           activitySummary = {
             activity_round_id: existingClosed.activity_round_id,
             participants: existingClosed.seats.length,
-            active_seats: existingClosed.submitted_count,
+            active_seats: existingClosed.submitted_seats.length,
             quiet_seats: 0,
-            failed_seats: Math.max(0, existingClosed.seats.length - existingClosed.submitted_count),
+            failed_seats: Math.max(0, existingClosed.seats.length - existingClosed.submitted_seats.length),
             public_statements: 0,
             direct_messages: 0,
             gm_initiatives: 0,
@@ -720,7 +720,7 @@ async function main() {
           const actRound = await gm.call("gm_open_activity_round", {
             branch: "main",
             seat_ids: allActivitySeats.map(s => s.id),
-            deadline: new Date(Date.now() + Math.max(timeoutMs * 4, 900_000)).toISOString(),
+            deadline: new Date(Date.now() + Math.max(timeoutMs * 4, 2_400_000)).toISOString(),
             auto_deliver: true,
           });
           const actResults = await runActivityRound({
@@ -797,7 +797,7 @@ async function main() {
           await gm.call("gm_approve_delivery", { versions: drafts });
           await gm.call("gm_deliver", { versions: drafts });
         }
-        const deadlineIso = new Date(Date.now() + Math.max(timeoutMs * 4, 900_000)).toISOString();
+        const deadlineIso = new Date(Date.now() + Math.max(timeoutMs * 4, 2_400_000)).toISOString();
         roundDeadline = Date.parse(deadlineIso);
         await gm.call("gm_open_intake", {
           round_id: planRoundId,
@@ -965,7 +965,7 @@ async function main() {
               baseUrl: s.baseUrl ?? llmBaseUrl,
               apiKey: s.apiKey ?? (s.apiKeyEnv ? process.env[s.apiKeyEnv]?.trim() : undefined) ?? llmApiKey,
               model: s.model ?? llmModel,
-              timeoutMs: Math.min(timeoutMs, 60_000),
+              timeoutMs: Math.min(timeoutMs, 180_000),
               store: oocStore,
               context: {
                 campaign_id: seatCtx.campaign_id,
