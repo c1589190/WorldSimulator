@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -30,7 +31,8 @@ const { values } = parseArgs({
     "ooc-feedback": { type: "boolean", default: true },
     concurrency: { type: "string", default: "4" },
     "max-tool-steps": { type: "string", default: "10" },
-    "timeout-ms": { type: "string", default: "120000" },
+    "timeout-ms": { type: "string", default: "240000" },
+    resume: { type: "boolean", default: false },
     "activity-round": { type: "boolean", default: true },
     "include-political-seats": { type: "string", default: "none" },
     "max-political-per-country": { type: "string", default: "2" },
@@ -49,8 +51,8 @@ if (values.help) {
     "[--profiles <分席模型覆写 JSON>] [--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
     "[--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
-    "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 120000] " +
-    "[--mock-llm] [--serve] [--port 4140]\n",
+    "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 240000] " +
+    "[--resume] [--mock-llm] [--serve] [--port 4140]\n",
   );
   process.exit(0);
 }
@@ -242,6 +244,19 @@ function startMockLlmServer() {
     }));
   });
   return server;
+}
+
+async function runConcurrent(items, limit, worker) {
+  const workersCount = Math.max(1, Math.min(limit, items.length || 1));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: workersCount }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }));
+  return results;
 }
 
 function summarizeFiscalMetrics(world, selectedCountries) {
@@ -509,7 +524,13 @@ async function main() {
   });
 
   const runtime = new CampaignRuntime(join(directory, "campaign.sqlite"), undefined, undefined, mounted);
-  const host = runtime.initialize(settings, world, date);
+  const resuming = Boolean(values.resume);
+  const host = resuming
+    ? JSON.parse(await readFile(join(directory, "credentials.json"), "utf8")).host
+    : runtime.initialize(settings, world, date);
+  const existingTokens = resuming
+    ? JSON.parse(await readFile(join(directory, "seat-tokens.json"), "utf8"))
+    : undefined;
   const { server, close } = createRuntimeServer(runtime, {
     observerToken: runtime.grantSpectator(host),
     agentContext,
@@ -533,21 +554,24 @@ async function main() {
   });
   if (selectedSeats.length === 0) throw new Error("未匹配到任何可执行国家席位");
 
-  const seatTokens = {};
+  const seatTokens = existingTokens ? { ...existingTokens } : {};
   const seatOperators = {};
   const agentSeats = [];
   for (const seat of selectedSeats) {
     const code = seat.seat_id.slice("government:".length).split("/")[0];
     const office = seat.seat_id.slice(`government:${code}/`.length);
     const operatorId = `pilot-agent/${seat.seat_id.replace(/\s+/gu, "_")}`;
-    const binding = runtime.bindSeat(host, "main", seat.seat_id, operatorId, "ai_agent");
-    seatTokens[seat.seat_id] = binding.active_session_token;
+    const token = resuming
+      ? existingTokens?.[seat.seat_id]
+      : runtime.bindSeat(host, "main", seat.seat_id, operatorId, "ai_agent").active_session_token;
+    if (!token) throw new Error(`恢复模式缺少席位凭证: ${seat.seat_id}`);
+    seatTokens[seat.seat_id] = token;
     seatOperators[seat.seat_id] = operatorId;
     const baseProf = profiles[seat.seat_id] ?? { role: `${code} 行政首脑`, objective: "维护本国财政金融与供给稳定" };
     const over = profileOverrides[seat.seat_id] ?? {};
     agentSeats.push({
       id: seat.seat_id,
-      token: binding.active_session_token,
+      token,
       country: code,
       office,
       ...baseProf,
@@ -573,14 +597,16 @@ async function main() {
       );
       for (const seat of sorted.slice(0, cap)) {
         const actorKey = seat.seat_id.slice("actor:".length);
-        const operatorId = `pilot-agent/${seat.seat_id.replace(/\s+/gu, "_")}`;
-        const binding = runtime.bindSeat(host, "main", seat.seat_id, operatorId, "ai_agent");
-        seatTokens[seat.seat_id] = binding.active_session_token;
+        const token = resuming
+          ? existingTokens?.[seat.seat_id]
+          : runtime.bindSeat(host, "main", seat.seat_id, `pilot-agent/${seat.seat_id.replace(/\s+/gu, "_")}`, "ai_agent").active_session_token;
+        if (!token) continue;
+        seatTokens[seat.seat_id] = token;
         const baseProf = profiles[seat.seat_id] ?? { role: `${code} · ${actorKey}`, objective: "代表本政治主体参与本回合协商与动议" };
         const over = profileOverrides[seat.seat_id] ?? {};
         politicalAgentSeats.push({
           id: seat.seat_id,
-          token: binding.active_session_token,
+          token,
           country: code,
           ...(values["political-model"] ? { model: values["political-model"] } : {}),
           maxToolSteps: activityMaxToolSteps,
@@ -596,9 +622,11 @@ async function main() {
     ...politicalAgentSeats,
   ];
 
-  await writeFile(join(directory, "credentials.json"), JSON.stringify({ host }) + "\n", { mode: 0o600 });
-  await writeFile(join(directory, "seat-tokens.json"), JSON.stringify(seatTokens, null, 2) + "\n", { mode: 0o600 });
-  await writeFile(join(directory, "agent-profiles.json"), JSON.stringify(profiles, null, 2) + "\n");
+  if (!resuming) {
+    await writeFile(join(directory, "credentials.json"), JSON.stringify({ host }) + "\n", { mode: 0o600 });
+    await writeFile(join(directory, "seat-tokens.json"), JSON.stringify(seatTokens, null, 2) + "\n", { mode: 0o600 });
+    await writeFile(join(directory, "agent-profiles.json"), JSON.stringify(profiles, null, 2) + "\n");
+  }
 
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
@@ -611,18 +639,176 @@ async function main() {
   const quarterReports = [];
   const selectedCountries = [...new Set(agentSeats.map(s => s.country))].sort();
 
+  const gmUpdatesPath = join(directory, "gm-non-seat-updates.jsonl");
+  const gmUpdatesByQuarter = new Map();
+  if (resuming && existsSync(gmUpdatesPath)) {
+    for (const line of (await readFile(gmUpdatesPath, "utf8")).split(/\r?\n/u).filter(Boolean)) {
+      const rec = JSON.parse(line);
+      gmUpdatesByQuarter.set(rec.quarter, rec.countries ?? []);
+    }
+  }
+
+  let completedTurns = 0;
+  if (resuming) {
+    const timeline = (await gm.call("list_timeline")).filter(n => n.branch === "main").sort((a, b) => a.tick - b.tick);
+    completedTurns = Math.max(0, ...timeline.map(n => n.tick));
+    const replayedNodes = completedTurns > 0 ? await gm.call("verify_replay", { branch: "main" }) : [];
+    const stateHashByNode = new Map(replayedNodes.map(r => [r.node_hash, r.state_hash]));
+    const existingActRounds = await gm.call("gm_list_activity_rounds", { branch: "main" });
+    for (let prevQ = 1; prevQ <= completedTurns; prevQ++) {
+      const node = timeline.find(n => n.tick === prevQ);
+      if (!node) continue;
+      const chronicle = await gm.call("read_chronicle", { node_hash: node.node_hash });
+      const bundle = chronicle?.archive?.bundle;
+      const subs = chronicle?.archive?.submissions ?? [];
+      const actRound = existingActRounds.find(r => r.turn === prevQ);
+      const gmCountries = gmUpdatesByQuarter.get(prevQ);
+      quarterReports.push({
+        quarter: prevQ,
+        round_id: chronicle?.archive?.round_id ?? bundle?.round_id ?? node.node_hash,
+        sim_date: node.sim_date,
+        state_hash: stateHashByNode.get(node.node_hash) ?? node.node_hash,
+        ...(actRound ? {
+          activity_round: {
+            activity_round_id: actRound.activity_round_id,
+            participants: actRound.seats.length,
+            active_seats: actRound.submitted_count,
+            quiet_seats: 0,
+            failed_seats: Math.max(0, actRound.seats.length - actRound.submitted_count),
+            public_statements: 0,
+            direct_messages: 0,
+            gm_initiatives: 0,
+            relayed_messages: actRound.seats.length,
+          },
+        } : {}),
+        submitted_seats: subs.filter(s => s.decision?.submission_status !== "offline_default").length,
+        failed_seats: subs.filter(s => s.decision?.submission_status === "offline_default").length,
+        translated_commands: bundle?.commands?.length ?? 0,
+        unmapped_orders: unmappedStore.readAll({ roundId: chronicle?.archive?.round_id ?? bundle?.round_id }).length,
+        fiscal: {},
+        ...(gmCountries ? { gm_non_seat_updates: gmCountries } : {}),
+      });
+    }
+    if (completedTurns > 0) {
+      process.stderr.write(`[pilot] resumed existing campaign with ${completedTurns} committed quarter(s)\n`);
+    }
+  }
+
   try {
-    for (let q = 1; q <= quarters; q++) {
+    for (let q = completedTurns + 1; q <= quarters; q++) {
       let activitySummary;
       if (values["activity-round"]) {
-        process.stderr.write(`[pilot] Q${q}/${quarters}: activity round starting (${allActivitySeats.length} seats)\n`);
-        const actRound = await gm.call("gm_open_activity_round", {
+        const existingActRounds = resuming ? await gm.call("gm_list_activity_rounds", { branch: "main" }) : [];
+        const existingClosed = existingActRounds.find(r => r.turn === q && r.state === "closed");
+        if (existingClosed) {
+          activitySummary = {
+            activity_round_id: existingClosed.activity_round_id,
+            participants: existingClosed.seats.length,
+            active_seats: existingClosed.submitted_count,
+            quiet_seats: 0,
+            failed_seats: Math.max(0, existingClosed.seats.length - existingClosed.submitted_count),
+            public_statements: 0,
+            direct_messages: 0,
+            gm_initiatives: 0,
+            relayed_messages: existingClosed.seats.length,
+          };
+          process.stderr.write(
+            `[pilot] Q${q}/${quarters}: resuming past already-closed activity round (${activitySummary.active_seats}/${activitySummary.participants})\n`,
+          );
+        } else {
+          process.stderr.write(`[pilot] Q${q}/${quarters}: activity round starting (${allActivitySeats.length} seats)\n`);
+          const actRound = await gm.call("gm_open_activity_round", {
+            branch: "main",
+            seat_ids: allActivitySeats.map(s => s.id),
+            deadline: new Date(Date.now() + Math.max(timeoutMs * 4, 900_000)).toISOString(),
+            auto_deliver: true,
+          });
+          const actResults = await runActivityRound({
+            runtime: baseUrl,
+            branch: "main",
+            baseUrl: llmBaseUrl,
+            apiKey: llmApiKey,
+            model: llmModel,
+            timeoutMs,
+            concurrency,
+            memoryPath: join(directory, "agent-memory.sqlite"),
+            workspaceBaseDir,
+            enableTools: true,
+            maxToolSteps: activityMaxToolSteps,
+            ...(webResearch ? { webResearch } : {}),
+          }, allActivitySeats);
+          const closed = await gm.call("gm_close_activity_round", {
+            branch: "main",
+            activity_round_id: actRound.activity_round_id,
+            relay_to_inboxes: true,
+          });
+          activitySummary = {
+            activity_round_id: actRound.activity_round_id,
+            participants: allActivitySeats.length,
+            active_seats: actResults.filter(r => r.status === "submitted").length,
+            quiet_seats: actResults.filter(r => r.status === "quiet").length,
+            failed_seats: actResults.filter(r => r.status === "failed").length,
+            public_statements: closed.public_statements.length,
+            direct_messages: closed.direct_messages.length,
+            gm_initiatives: closed.gm_initiatives.length,
+            relayed_messages: closed.relayed_messages,
+          };
+          process.stderr.write(
+            `[pilot] Q${q}/${quarters}: activity round done (active=${activitySummary.active_seats}, quiet=${activitySummary.quiet_seats}, failed=${activitySummary.failed_seats}, relayed=${activitySummary.relayed_messages})\n`,
+          );
+        }
+      }
+
+      const selectedSet = new Set(agentSeats.map(s => s.id));
+      const existingStatus = resuming ? await gm.call("round_status", { branch: "main" }) : { round: null };
+      let planRoundId;
+      let roundDeadline;
+      let roundFrozen = false;
+      let dispatchSeats = agentSeats;
+      if (existingStatus.round && existingStatus.round.turn === q) {
+        planRoundId = existingStatus.round.round_id;
+        roundDeadline = Date.parse(existingStatus.round.deadline);
+        roundFrozen = Boolean(existingStatus.round.frozen);
+        const pendingIds = new Set(existingStatus.round.states.filter(s => s.status === "pending").map(s => s.seat_id));
+        dispatchSeats = agentSeats.filter(s => pendingIds.has(s.id));
+        process.stderr.write(
+          `[pilot] Q${q}/${quarters}: resuming existing decision round (frozen=${roundFrozen}, pending=${dispatchSeats.length}/${agentSeats.length})\n`,
+        );
+      } else {
+        const plan = await gm.call("gm_prepare_round", {
           branch: "main",
-          seat_ids: allActivitySeats.map(s => s.id),
-          deadline: new Date(Date.now() + Math.max(timeoutMs * 4, 600_000)).toISOString(),
-          auto_deliver: true,
+          seat_ids: agentSeats.map(s => s.id),
         });
-        const actResults = await runActivityRound({
+        planRoundId = plan.round_id;
+        await gm.call("gm_lock_round_base", { round_id: planRoundId });
+        const allPendingDrafts = (await gm.call("gm_list_delivery_drafts", { branch: "main" }))
+          .filter(d => d.state === "draft" && selectedSet.has(d.seat_id));
+        const preBriefingDrafts = allPendingDrafts
+          .filter(d => d.round_id === null)
+          .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+        if (preBriefingDrafts.length > 0) {
+          await gm.call("gm_approve_delivery", { versions: preBriefingDrafts });
+          await gm.call("gm_deliver", { versions: preBriefingDrafts });
+        }
+        const drafts = allPendingDrafts
+          .filter(d => d.round_id === planRoundId)
+          .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+        if (drafts.length > 0) {
+          await gm.call("gm_approve_delivery", { versions: drafts });
+          await gm.call("gm_deliver", { versions: drafts });
+        }
+        const deadlineIso = new Date(Date.now() + Math.max(timeoutMs * 4, 900_000)).toISOString();
+        roundDeadline = Date.parse(deadlineIso);
+        await gm.call("gm_open_intake", {
+          round_id: planRoundId,
+          deadline: deadlineIso,
+        });
+      }
+
+      const plan = { round_id: planRoundId };
+      let decisionResults = [];
+      if (!roundFrozen && dispatchSeats.length > 0 && Date.now() < roundDeadline) {
+        decisionResults = await runDecisionAgents({
           runtime: baseUrl,
           branch: "main",
           baseUrl: llmBaseUrl,
@@ -633,77 +819,44 @@ async function main() {
           memoryPath: join(directory, "agent-memory.sqlite"),
           workspaceBaseDir,
           enableTools: true,
-          maxToolSteps: activityMaxToolSteps,
+          maxToolSteps,
           ...(webResearch ? { webResearch } : {}),
-        }, allActivitySeats);
-        const closed = await gm.call("gm_close_activity_round", {
-          branch: "main",
-          activity_round_id: actRound.activity_round_id,
-          relay_to_inboxes: true,
-        });
-        activitySummary = {
-          activity_round_id: actRound.activity_round_id,
-          participants: allActivitySeats.length,
-          active_seats: actResults.filter(r => r.status === "submitted").length,
-          quiet_seats: actResults.filter(r => r.status === "quiet").length,
-          failed_seats: actResults.filter(r => r.status === "failed").length,
-          public_statements: closed.public_statements.length,
-          direct_messages: closed.direct_messages.length,
-          gm_initiatives: closed.gm_initiatives.length,
-          relayed_messages: closed.relayed_messages,
-        };
-        process.stderr.write(
-          `[pilot] Q${q}/${quarters}: activity round done (active=${activitySummary.active_seats}, quiet=${activitySummary.quiet_seats}, failed=${activitySummary.failed_seats}, relayed=${activitySummary.relayed_messages})\n`,
-        );
-      }
+          ...(values["ooc-feedback"] ? { oocFeedback: { enabled: true, filePath: oocFeedbackPath } } : {}),
+        }, dispatchSeats);
 
-      const plan = await gm.call("gm_prepare_round", {
-        branch: "main",
-        seat_ids: agentSeats.map(s => s.id),
-      });
-      await gm.call("gm_lock_round_base", { round_id: plan.round_id });
-      const selectedSet = new Set(agentSeats.map(s => s.id));
-      const allPendingDrafts = (await gm.call("gm_list_delivery_drafts", { branch: "main" }))
-        .filter(d => d.state === "draft" && selectedSet.has(d.seat_id));
-      const preBriefingDrafts = allPendingDrafts
-        .filter(d => d.round_id === null)
-        .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
-      if (preBriefingDrafts.length > 0) {
-        await gm.call("gm_approve_delivery", { versions: preBriefingDrafts });
-        await gm.call("gm_deliver", { versions: preBriefingDrafts });
+        const failedResults = decisionResults.filter(r => r.status === "failed");
+        if (failedResults.length > 0 && Date.now() < roundDeadline) {
+          const failedSeats = dispatchSeats.filter(s => failedResults.some(f => f.seat === s.id));
+          process.stderr.write(
+            `[pilot] Q${q}/${quarters}: retrying ${failedSeats.length} failed decision seat(s): ${failedResults.map(f => `${f.seat}(${f.reason})`).join(", ")}\n`,
+          );
+          const retried = await runDecisionAgents({
+            runtime: baseUrl,
+            branch: "main",
+            baseUrl: llmBaseUrl,
+            apiKey: llmApiKey,
+            model: llmModel,
+            timeoutMs,
+            concurrency,
+            memoryPath: join(directory, "agent-memory.sqlite"),
+            workspaceBaseDir,
+            enableTools: true,
+            maxToolSteps: Math.min(maxToolSteps, 4),
+            ...(webResearch ? { webResearch } : {}),
+            ...(values["ooc-feedback"] ? { oocFeedback: { enabled: true, filePath: oocFeedbackPath } } : {}),
+          }, failedSeats);
+          const retryBySeat = new Map(retried.map(r => [r.seat, r]));
+          decisionResults = decisionResults.map(r => retryBySeat.get(r.seat) ?? r);
+        }
       }
-      const drafts = allPendingDrafts
-        .filter(d => d.round_id === plan.round_id)
-        .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
-      if (drafts.length > 0) {
-        await gm.call("gm_approve_delivery", { versions: drafts });
-        await gm.call("gm_deliver", { versions: drafts });
-      }
-      await gm.call("gm_open_intake", {
-        round_id: plan.round_id,
-        deadline: new Date(Date.now() + Math.max(timeoutMs * 4, 600_000)).toISOString(),
-      });
-
-      const decisionResults = await runDecisionAgents({
-        runtime: baseUrl,
-        branch: "main",
-        baseUrl: llmBaseUrl,
-        apiKey: llmApiKey,
-        model: llmModel,
-        timeoutMs,
-        concurrency,
-        memoryPath: join(directory, "agent-memory.sqlite"),
-        workspaceBaseDir,
-        enableTools: true,
-        maxToolSteps,
-        ...(webResearch ? { webResearch } : {}),
-        ...(values["ooc-feedback"] ? { oocFeedback: { enabled: true, filePath: oocFeedbackPath } } : {}),
-      }, agentSeats);
+      const alreadySubmittedCount = agentSeats.length - dispatchSeats.length;
+      const newlySubmittedCount = decisionResults.filter(r => r.status === "submitted").length;
+      const failedAfterRetryCount = decisionResults.filter(r => r.status === "failed").length;
       process.stderr.write(
-        `[pilot] Q${q}/${quarters}: decision round done (submitted=${decisionResults.filter(r => r.status === "submitted").length}/${agentSeats.length}, failed=${decisionResults.filter(r => r.status === "failed").length})\n`,
+        `[pilot] Q${q}/${quarters}: decision round done (submitted=${alreadySubmittedCount + newlySubmittedCount}/${agentSeats.length}, failed=${failedAfterRetryCount})\n`,
       );
 
-      await gm.call("freeze_round", { branch: "main", close_deferred: true });
+      await gm.call("freeze_round", { branch: "main", close_deferred: true, close_absent: true });
       const frozenInput = await gm.call("get_frozen_submissions", { branch: "main" });
       const headNode = await gm.call("query_world_slice", { branch: "main" });
 
@@ -803,7 +956,7 @@ async function main() {
       }
 
       if (values["ooc-feedback"]) {
-        for (const s of agentSeats) {
+        await runConcurrent(agentSeats, concurrency, async s => {
           const seatCtx = runtime.seatContext(s.token);
           const seatRulings = bundle.rulings.filter(r => r.source_seat_id === s.id);
           const seatUnmapped = unmapped.filter(u => u.seat_id === s.id);
@@ -830,17 +983,19 @@ async function main() {
           } catch {
             // Non-fatal in pilot runner.
           }
-        }
+        });
       }
 
+      const frozenSubmittedCount = frozenInput.submissions.filter(s => s.decision.submission_status !== "offline_default").length;
+      const frozenAbsentCount = frozenInput.submissions.length - frozenSubmittedCount;
       quarterReports.push({
         quarter: q,
         round_id: plan.round_id,
         sim_date: committed.sim_date,
         state_hash: committed.state_hash,
         ...(activitySummary ? { activity_round: activitySummary } : {}),
-        submitted_seats: decisionResults.filter(r => r.status === "submitted").length,
-        failed_seats: decisionResults.filter(r => r.status === "failed").length,
+        submitted_seats: frozenSubmittedCount,
+        failed_seats: frozenAbsentCount,
         translated_commands: translated_count,
         unmapped_orders: unmapped.length,
         fiscal: summarizeFiscalMetrics(postWorld, selectedCountries),

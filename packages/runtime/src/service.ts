@@ -1732,7 +1732,7 @@ export class CampaignRuntime {
     });
   }
 
-  freeze(host: string, branch: Id, closeDeferred = false): readonly FrozenSubmission[] {
+  freeze(host: string, branch: Id, closeDeferred = false, closeAbsent = false): readonly FrozenSubmission[] {
     return this.#store.transaction(() => {
       this.#host(host);
       const round = this.#store.currentRound(branch);
@@ -1743,7 +1743,7 @@ export class CampaignRuntime {
       const selected = json<Id[]>(this.#store.row("SELECT seats_json FROM round_preparations WHERE round_id=?", roundId)!, "seats_json");
       const absent = this.#store.settings(branch).seats.filter(seat => selected.includes(seat.seat_id) && !already.has(seat.seat_id));
       const now = this.#now();
-      if (absent.length > 0 && now < String(round.deadline)) throw new RuntimeError("ERR_WORKFLOW");
+      if (absent.length > 0 && !closeAbsent && now < String(round.deadline)) throw new RuntimeError("ERR_WORKFLOW");
       if (!closeDeferred && absent.some(seat => seat.offline_behavior === "defer")) throw new RuntimeError("ERR_WORKFLOW");
       for (const missing of absent) {
         if (missing.offline_behavior === "caretaker") {

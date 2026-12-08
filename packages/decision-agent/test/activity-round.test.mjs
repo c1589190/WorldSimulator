@@ -328,3 +328,26 @@ test("runActivityRound drives tool-calling workspace updates, fast quiet path, a
   assert.equal(closed.direct_messages[0].item.target_seat_id, "actor:FR/SFIO");
   assert.ok(existsSync(wsBase));
 });
+
+test("freeze 允许凭 close_absent=true 在截止前为缺席席位落账 offline_default", t => {
+  const { runtime, host } = buildFrancePoliticsWorld(t);
+  runtime.bindSeat(host, "main", "exec-FR", "op-fr", "ai_agent");
+
+  const plan = runtime.prepareRound(host, "main", ["exec-FR"]);
+  runtime.lockRoundBase(host, plan.round_id);
+  const drafts = runtime.deliveryDrafts(host, "main")
+    .filter(d => d.state === "draft" && d.seat_id === "exec-FR")
+    .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+  runtime.approveDeliveries(host, drafts);
+  runtime.deliver(host, drafts);
+  runtime.openIntake(host, plan.round_id, new Date(Date.now() + 600_000).toISOString());
+
+  assert.throws(
+    () => runtime.freeze(host, "main", true),
+    err => err?.code === "ERR_WORKFLOW",
+  );
+  const frozen = runtime.freeze(host, "main", true, true);
+  assert.equal(frozen.length, 1);
+  assert.equal(frozen[0].decision.seat_id, "exec-FR");
+  assert.equal(frozen[0].decision.submission_status, "offline_default");
+});
