@@ -844,4 +844,25 @@ export class WorkspaceManager {
   }
 }
 
+export function summarizeWorkspace(workspace: SeatWorkspace): {
+  readonly files: readonly { readonly path: string; readonly bytes: number; readonly writable: boolean }[];
+  readonly brief_summary?: string | undefined;
+} {
+  const files = workspace.workspaceList("", { recursive: true, maxEntries: 100 })
+    .filter(entry => entry.kind === "file")
+    .map(entry => ({ path: entry.path, bytes: entry.bytes, writable: entry.writable }));
+  let briefSummary: string | undefined;
+  if (files.some(f => f.path === "working-notes/brief-summary.md")) {
+    try {
+      briefSummary = workspace.workspaceRead("working-notes/brief-summary.md", { maxChars: 2000 }).content;
+    } catch {
+      briefSummary = undefined;
+    }
+  }
+  return {
+    files,
+    ...(briefSummary !== undefined ? { brief_summary: briefSummary } : {}),
+  };
+}
+
 export { toSafeSegment };

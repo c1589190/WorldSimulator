@@ -32661,7 +32661,7 @@
                   "econ/BE/tariff/GB-INDUSTRY->BE-CENTRAL",
                   "econ/BE/tariff/US-EAST->BE-CENTRAL"
                 ],
-                "mode": "ai_agent",
+                "mode": "rule",
                 "query_views": [
                   "accounts",
                   "forces",
@@ -34866,7 +34866,7 @@
                   "econ/HU/tariff/AT-DANUBE->HU-DANUBE",
                   "econ/HU/tariff/RO-TRANSYLVANIA->HU-DANUBE"
                 ],
-                "mode": "ai_agent",
+                "mode": "rule",
                 "query_views": [
                   "accounts",
                   "forces",
@@ -35619,7 +35619,7 @@
                   "econ/LU/tariff/DE-WEST->LU-MINETTE",
                   "econ/LU/tariff/FR-INDUSTRY->LU-MINETTE"
                 ],
-                "mode": "ai_agent",
+                "mode": "rule",
                 "query_views": [
                   "accounts",
                   "forces",
@@ -36151,7 +36151,7 @@
                   "econ/NL/tariff/GB-INDUSTRY->NL-PORT",
                   "econ/NL/tariff/US-EAST->NL-PORT"
                 ],
-                "mode": "ai_agent",
+                "mode": "rule",
                 "query_views": [
                   "accounts",
                   "forces",
@@ -36935,7 +36935,7 @@
                   "econ/RO/tariff/SU-UKRAINE->RO-SOUTH",
                   "econ/RO/tariff/IT-SOUTH->RO-SOUTH"
                 ],
-                "mode": "ai_agent",
+                "mode": "rule",
                 "query_views": [
                   "accounts",
                   "forces",
@@ -37949,7 +37949,7 @@
                   "econ/SE/tariff/PL-CENTRAL->SE-SOUTH",
                   "econ/SE/tariff/SU-CENTER->SE-SOUTH"
                 ],
-                "mode": "ai_agent",
+                "mode": "rule",
                 "query_views": [
                   "accounts",
                   "forces",
@@ -151606,14 +151606,14 @@
           "id": "BE/antwerp",
           "jurisdiction": "BE/antwerp",
           "kind": "municipality",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "安特卫普市政府"
         },
         "BE/catholic": {
           "id": "BE/catholic",
           "jurisdiction": "BE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "天主教党",
           "party": "catholic"
         },
@@ -151637,7 +151637,7 @@
           "id": "BE/liberal",
           "jurisdiction": "BE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "自由党",
           "party": "liberal"
         },
@@ -151645,7 +151645,7 @@
           "id": "BE/liege",
           "jurisdiction": "BE/liege",
           "kind": "municipality",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "列日市政府"
         },
         "BE/other-10": {
@@ -151700,7 +151700,7 @@
           "id": "BE/social",
           "jurisdiction": "BE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "比利时工人党",
           "party": "social"
         },
@@ -151757,7 +151757,7 @@
           "jurisdiction": "ES",
           "kind": "party",
           "mode": "ai_agent",
-          "name": "捷克斯洛伐克农民党",
+          "name": "西班牙农民党",
           "party": "Agrarian"
         },
         "ES/CEDA": {
@@ -151781,7 +151781,7 @@
           "jurisdiction": "ES",
           "kind": "party",
           "mode": "ai_agent",
-          "name": "激进党",
+          "name": "西班牙激进共和党",
           "party": "Radical"
         },
         "FR/Communist": {
@@ -151845,13 +151845,13 @@
           "name": "工党",
           "party": "Labour"
         },
-        "GB/Liberal National": {
-          "id": "GB/Liberal National",
+        "GB/Liberal_National": {
+          "id": "GB/Liberal_National",
           "jurisdiction": "GB",
           "kind": "party",
           "mode": "ai_agent",
           "name": "国家自由党",
-          "party": "Liberal National"
+          "party": "Liberal_National"
         },
         "GB/glasgow": {
           "id": "GB/glasgow",
@@ -151871,7 +151871,7 @@
           "id": "HU/FKGP",
           "jurisdiction": "HU",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "独立小农党",
           "party": "FKGP"
         },
@@ -151879,7 +151879,7 @@
           "id": "HU/NEP",
           "jurisdiction": "HU",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "民族统一党",
           "party": "NEP"
         },
@@ -151895,14 +151895,14 @@
           "id": "LU/esch",
           "jurisdiction": "LU/esch",
           "kind": "municipality",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "阿尔泽特河畔埃施市政府"
         },
         "LU/liberal": {
           "id": "LU/liberal",
           "jurisdiction": "LU",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "自由党",
           "party": "liberal"
         },
@@ -151910,14 +151910,14 @@
           "id": "LU/luxembourg-city",
           "jurisdiction": "LU/luxembourg-city",
           "kind": "municipality",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "卢森堡市政府"
         },
         "LU/right": {
           "id": "LU/right",
           "jurisdiction": "LU",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "右翼党",
           "party": "right"
         },
@@ -151925,7 +151925,7 @@
           "id": "LU/workers",
           "jurisdiction": "LU",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "工人党",
           "party": "workers"
         },
@@ -151933,14 +151933,14 @@
           "id": "NL/amsterdam",
           "jurisdiction": "NL/amsterdam",
           "kind": "municipality",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "阿姆斯特丹市政府"
         },
         "NL/arp": {
           "id": "NL/arp",
           "jurisdiction": "NL",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "反革命党",
           "party": "arp"
         },
@@ -151948,7 +151948,7 @@
           "id": "NL/chu",
           "jurisdiction": "NL",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "基督教历史联盟",
           "party": "chu"
         },
@@ -151956,7 +151956,7 @@
           "id": "NL/liberal",
           "jurisdiction": "NL",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "自由党",
           "party": "liberal"
         },
@@ -151964,7 +151964,7 @@
           "id": "NL/rksp",
           "jurisdiction": "NL",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "罗马天主教国家党",
           "party": "rksp"
         },
@@ -151972,14 +151972,14 @@
           "id": "NL/rotterdam",
           "jurisdiction": "NL/rotterdam",
           "kind": "municipality",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "鹿特丹市政府"
         },
         "NL/sdap": {
           "id": "NL/sdap",
           "jurisdiction": "NL",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "社会民主工党",
           "party": "sdap"
         },
@@ -151987,7 +151987,7 @@
           "id": "NL/vdb",
           "jurisdiction": "NL",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "自由民主联盟",
           "party": "vdb"
         },
@@ -152003,7 +152003,7 @@
           "id": "RO/PNL",
           "jurisdiction": "RO",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "国家自由党（罗）",
           "party": "PNL"
         },
@@ -152011,7 +152011,7 @@
           "id": "RO/PNT",
           "jurisdiction": "RO",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "国家农民党",
           "party": "PNT"
         },
@@ -152050,7 +152050,7 @@
           "id": "SE/SAP",
           "jurisdiction": "SE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "瑞典社会民主工党",
           "party": "SAP"
         },
@@ -152058,7 +152058,7 @@
           "id": "SE/AVF",
           "jurisdiction": "SE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "保守党右翼",
           "party": "AVF"
         },
@@ -152066,7 +152066,7 @@
           "id": "SE/BF",
           "jurisdiction": "SE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "瑞典农民联盟",
           "party": "BF"
         },
@@ -152074,7 +152074,7 @@
           "id": "SE/FP",
           "jurisdiction": "SE",
           "kind": "party",
-          "mode": "ai_agent",
+          "mode": "rule",
           "name": "瑞典人民党",
           "party": "FP"
         }
@@ -152305,7 +152305,7 @@
         "ES/lower/Agrarian": {
           "chamber": "ES/lower",
           "id": "ES/lower/Agrarian",
-          "name": "捷克斯洛伐克农民党",
+          "name": "西班牙农民党",
           "party": "Agrarian"
         },
         "ES/lower/CEDA": {
@@ -152323,7 +152323,7 @@
         "ES/lower/Radical": {
           "chamber": "ES/lower",
           "id": "ES/lower/Radical",
-          "name": "激进党",
+          "name": "西班牙激进共和党",
           "party": "Radical"
         },
         "ES/lower/other": {
@@ -152368,11 +152368,11 @@
           "name": "工党",
           "party": "Labour"
         },
-        "GB/lower/Liberal National": {
+        "GB/lower/Liberal_National": {
           "chamber": "GB/lower",
-          "id": "GB/lower/Liberal National",
+          "id": "GB/lower/Liberal_National",
           "name": "国家自由党",
-          "party": "Liberal National"
+          "party": "Liberal_National"
         },
         "GB/lower/other": {
           "chamber": "GB/lower",
@@ -154093,10 +154093,10 @@
             "kind": "caucus"
           }
         },
-        "GB/lower/Liberal National/vote": {
-          "actor": "GB/Liberal National",
+        "GB/lower/Liberal_National/vote": {
+          "actor": "GB/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/vote",
+          "id": "GB/lower/Liberal_National/vote",
           "jurisdiction": "GB",
           "permissions": [
             "amend",
@@ -154105,7 +154105,7 @@
           ],
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election",
           "target": {
-            "id": "GB/lower/Liberal National",
+            "id": "GB/lower/Liberal_National",
             "kind": "caucus"
           }
         },
@@ -169546,170 +169546,170 @@
           "district": "GB/lower/aggregate",
           "id": "GB/lower/Labour/99"
         },
-        "GB/lower/Liberal National/1": {
+        "GB/lower/Liberal_National/1": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/1"
+          "id": "GB/lower/Liberal_National/1"
         },
-        "GB/lower/Liberal National/10": {
+        "GB/lower/Liberal_National/10": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/10"
+          "id": "GB/lower/Liberal_National/10"
         },
-        "GB/lower/Liberal National/11": {
+        "GB/lower/Liberal_National/11": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/11"
+          "id": "GB/lower/Liberal_National/11"
         },
-        "GB/lower/Liberal National/12": {
+        "GB/lower/Liberal_National/12": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/12"
+          "id": "GB/lower/Liberal_National/12"
         },
-        "GB/lower/Liberal National/13": {
+        "GB/lower/Liberal_National/13": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/13"
+          "id": "GB/lower/Liberal_National/13"
         },
-        "GB/lower/Liberal National/14": {
+        "GB/lower/Liberal_National/14": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/14"
+          "id": "GB/lower/Liberal_National/14"
         },
-        "GB/lower/Liberal National/15": {
+        "GB/lower/Liberal_National/15": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/15"
+          "id": "GB/lower/Liberal_National/15"
         },
-        "GB/lower/Liberal National/16": {
+        "GB/lower/Liberal_National/16": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/16"
+          "id": "GB/lower/Liberal_National/16"
         },
-        "GB/lower/Liberal National/17": {
+        "GB/lower/Liberal_National/17": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/17"
+          "id": "GB/lower/Liberal_National/17"
         },
-        "GB/lower/Liberal National/18": {
+        "GB/lower/Liberal_National/18": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/18"
+          "id": "GB/lower/Liberal_National/18"
         },
-        "GB/lower/Liberal National/19": {
+        "GB/lower/Liberal_National/19": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/19"
+          "id": "GB/lower/Liberal_National/19"
         },
-        "GB/lower/Liberal National/2": {
+        "GB/lower/Liberal_National/2": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/2"
+          "id": "GB/lower/Liberal_National/2"
         },
-        "GB/lower/Liberal National/20": {
+        "GB/lower/Liberal_National/20": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/20"
+          "id": "GB/lower/Liberal_National/20"
         },
-        "GB/lower/Liberal National/21": {
+        "GB/lower/Liberal_National/21": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/21"
+          "id": "GB/lower/Liberal_National/21"
         },
-        "GB/lower/Liberal National/22": {
+        "GB/lower/Liberal_National/22": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/22"
+          "id": "GB/lower/Liberal_National/22"
         },
-        "GB/lower/Liberal National/23": {
+        "GB/lower/Liberal_National/23": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/23"
+          "id": "GB/lower/Liberal_National/23"
         },
-        "GB/lower/Liberal National/24": {
+        "GB/lower/Liberal_National/24": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/24"
+          "id": "GB/lower/Liberal_National/24"
         },
-        "GB/lower/Liberal National/25": {
+        "GB/lower/Liberal_National/25": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/25"
+          "id": "GB/lower/Liberal_National/25"
         },
-        "GB/lower/Liberal National/26": {
+        "GB/lower/Liberal_National/26": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/26"
+          "id": "GB/lower/Liberal_National/26"
         },
-        "GB/lower/Liberal National/27": {
+        "GB/lower/Liberal_National/27": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/27"
+          "id": "GB/lower/Liberal_National/27"
         },
-        "GB/lower/Liberal National/28": {
+        "GB/lower/Liberal_National/28": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/28"
+          "id": "GB/lower/Liberal_National/28"
         },
-        "GB/lower/Liberal National/29": {
+        "GB/lower/Liberal_National/29": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/29"
+          "id": "GB/lower/Liberal_National/29"
         },
-        "GB/lower/Liberal National/3": {
+        "GB/lower/Liberal_National/3": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/3"
+          "id": "GB/lower/Liberal_National/3"
         },
-        "GB/lower/Liberal National/30": {
+        "GB/lower/Liberal_National/30": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/30"
+          "id": "GB/lower/Liberal_National/30"
         },
-        "GB/lower/Liberal National/31": {
+        "GB/lower/Liberal_National/31": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/31"
+          "id": "GB/lower/Liberal_National/31"
         },
-        "GB/lower/Liberal National/32": {
+        "GB/lower/Liberal_National/32": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/32"
+          "id": "GB/lower/Liberal_National/32"
         },
-        "GB/lower/Liberal National/33": {
+        "GB/lower/Liberal_National/33": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/33"
+          "id": "GB/lower/Liberal_National/33"
         },
-        "GB/lower/Liberal National/4": {
+        "GB/lower/Liberal_National/4": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/4"
+          "id": "GB/lower/Liberal_National/4"
         },
-        "GB/lower/Liberal National/5": {
+        "GB/lower/Liberal_National/5": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/5"
+          "id": "GB/lower/Liberal_National/5"
         },
-        "GB/lower/Liberal National/6": {
+        "GB/lower/Liberal_National/6": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/6"
+          "id": "GB/lower/Liberal_National/6"
         },
-        "GB/lower/Liberal National/7": {
+        "GB/lower/Liberal_National/7": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/7"
+          "id": "GB/lower/Liberal_National/7"
         },
-        "GB/lower/Liberal National/8": {
+        "GB/lower/Liberal_National/8": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/8"
+          "id": "GB/lower/Liberal_National/8"
         },
-        "GB/lower/Liberal National/9": {
+        "GB/lower/Liberal_National/9": {
           "chamber": "GB/lower",
           "district": "GB/lower/aggregate",
-          "id": "GB/lower/Liberal National/9"
+          "id": "GB/lower/Liberal_National/9"
         },
         "GB/lower/other/1": {
           "chamber": "GB/lower",
@@ -209218,301 +209218,301 @@
           "seat": "GB/lower/Labour/99",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/1/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/1/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/1/opening",
+          "id": "GB/lower/Liberal_National/1/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/1",
-          "seat": "GB/lower/Liberal National/1",
+          "person": "unknown-member/GB/lower/Liberal_National/1",
+          "seat": "GB/lower/Liberal_National/1",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/10/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/10/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/10/opening",
+          "id": "GB/lower/Liberal_National/10/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/10",
-          "seat": "GB/lower/Liberal National/10",
+          "person": "unknown-member/GB/lower/Liberal_National/10",
+          "seat": "GB/lower/Liberal_National/10",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/11/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/11/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/11/opening",
+          "id": "GB/lower/Liberal_National/11/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/11",
-          "seat": "GB/lower/Liberal National/11",
+          "person": "unknown-member/GB/lower/Liberal_National/11",
+          "seat": "GB/lower/Liberal_National/11",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/12/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/12/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/12/opening",
+          "id": "GB/lower/Liberal_National/12/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/12",
-          "seat": "GB/lower/Liberal National/12",
+          "person": "unknown-member/GB/lower/Liberal_National/12",
+          "seat": "GB/lower/Liberal_National/12",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/13/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/13/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/13/opening",
+          "id": "GB/lower/Liberal_National/13/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/13",
-          "seat": "GB/lower/Liberal National/13",
+          "person": "unknown-member/GB/lower/Liberal_National/13",
+          "seat": "GB/lower/Liberal_National/13",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/14/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/14/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/14/opening",
+          "id": "GB/lower/Liberal_National/14/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/14",
-          "seat": "GB/lower/Liberal National/14",
+          "person": "unknown-member/GB/lower/Liberal_National/14",
+          "seat": "GB/lower/Liberal_National/14",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/15/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/15/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/15/opening",
+          "id": "GB/lower/Liberal_National/15/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/15",
-          "seat": "GB/lower/Liberal National/15",
+          "person": "unknown-member/GB/lower/Liberal_National/15",
+          "seat": "GB/lower/Liberal_National/15",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/16/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/16/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/16/opening",
+          "id": "GB/lower/Liberal_National/16/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/16",
-          "seat": "GB/lower/Liberal National/16",
+          "person": "unknown-member/GB/lower/Liberal_National/16",
+          "seat": "GB/lower/Liberal_National/16",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/17/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/17/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/17/opening",
+          "id": "GB/lower/Liberal_National/17/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/17",
-          "seat": "GB/lower/Liberal National/17",
+          "person": "unknown-member/GB/lower/Liberal_National/17",
+          "seat": "GB/lower/Liberal_National/17",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/18/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/18/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/18/opening",
+          "id": "GB/lower/Liberal_National/18/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/18",
-          "seat": "GB/lower/Liberal National/18",
+          "person": "unknown-member/GB/lower/Liberal_National/18",
+          "seat": "GB/lower/Liberal_National/18",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/19/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/19/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/19/opening",
+          "id": "GB/lower/Liberal_National/19/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/19",
-          "seat": "GB/lower/Liberal National/19",
+          "person": "unknown-member/GB/lower/Liberal_National/19",
+          "seat": "GB/lower/Liberal_National/19",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/2/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/2/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/2/opening",
+          "id": "GB/lower/Liberal_National/2/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/2",
-          "seat": "GB/lower/Liberal National/2",
+          "person": "unknown-member/GB/lower/Liberal_National/2",
+          "seat": "GB/lower/Liberal_National/2",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/20/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/20/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/20/opening",
+          "id": "GB/lower/Liberal_National/20/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/20",
-          "seat": "GB/lower/Liberal National/20",
+          "person": "unknown-member/GB/lower/Liberal_National/20",
+          "seat": "GB/lower/Liberal_National/20",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/21/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/21/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/21/opening",
+          "id": "GB/lower/Liberal_National/21/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/21",
-          "seat": "GB/lower/Liberal National/21",
+          "person": "unknown-member/GB/lower/Liberal_National/21",
+          "seat": "GB/lower/Liberal_National/21",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/22/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/22/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/22/opening",
+          "id": "GB/lower/Liberal_National/22/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/22",
-          "seat": "GB/lower/Liberal National/22",
+          "person": "unknown-member/GB/lower/Liberal_National/22",
+          "seat": "GB/lower/Liberal_National/22",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/23/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/23/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/23/opening",
+          "id": "GB/lower/Liberal_National/23/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/23",
-          "seat": "GB/lower/Liberal National/23",
+          "person": "unknown-member/GB/lower/Liberal_National/23",
+          "seat": "GB/lower/Liberal_National/23",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/24/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/24/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/24/opening",
+          "id": "GB/lower/Liberal_National/24/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/24",
-          "seat": "GB/lower/Liberal National/24",
+          "person": "unknown-member/GB/lower/Liberal_National/24",
+          "seat": "GB/lower/Liberal_National/24",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/25/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/25/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/25/opening",
+          "id": "GB/lower/Liberal_National/25/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/25",
-          "seat": "GB/lower/Liberal National/25",
+          "person": "unknown-member/GB/lower/Liberal_National/25",
+          "seat": "GB/lower/Liberal_National/25",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/26/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/26/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/26/opening",
+          "id": "GB/lower/Liberal_National/26/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/26",
-          "seat": "GB/lower/Liberal National/26",
+          "person": "unknown-member/GB/lower/Liberal_National/26",
+          "seat": "GB/lower/Liberal_National/26",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/27/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/27/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/27/opening",
+          "id": "GB/lower/Liberal_National/27/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/27",
-          "seat": "GB/lower/Liberal National/27",
+          "person": "unknown-member/GB/lower/Liberal_National/27",
+          "seat": "GB/lower/Liberal_National/27",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/28/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/28/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/28/opening",
+          "id": "GB/lower/Liberal_National/28/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/28",
-          "seat": "GB/lower/Liberal National/28",
+          "person": "unknown-member/GB/lower/Liberal_National/28",
+          "seat": "GB/lower/Liberal_National/28",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/29/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/29/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/29/opening",
+          "id": "GB/lower/Liberal_National/29/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/29",
-          "seat": "GB/lower/Liberal National/29",
+          "person": "unknown-member/GB/lower/Liberal_National/29",
+          "seat": "GB/lower/Liberal_National/29",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/3/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/3/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/3/opening",
+          "id": "GB/lower/Liberal_National/3/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/3",
-          "seat": "GB/lower/Liberal National/3",
+          "person": "unknown-member/GB/lower/Liberal_National/3",
+          "seat": "GB/lower/Liberal_National/3",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/30/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/30/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/30/opening",
+          "id": "GB/lower/Liberal_National/30/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/30",
-          "seat": "GB/lower/Liberal National/30",
+          "person": "unknown-member/GB/lower/Liberal_National/30",
+          "seat": "GB/lower/Liberal_National/30",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/31/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/31/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/31/opening",
+          "id": "GB/lower/Liberal_National/31/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/31",
-          "seat": "GB/lower/Liberal National/31",
+          "person": "unknown-member/GB/lower/Liberal_National/31",
+          "seat": "GB/lower/Liberal_National/31",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/32/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/32/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/32/opening",
+          "id": "GB/lower/Liberal_National/32/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/32",
-          "seat": "GB/lower/Liberal National/32",
+          "person": "unknown-member/GB/lower/Liberal_National/32",
+          "seat": "GB/lower/Liberal_National/32",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/33/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/33/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/33/opening",
+          "id": "GB/lower/Liberal_National/33/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/33",
-          "seat": "GB/lower/Liberal National/33",
+          "person": "unknown-member/GB/lower/Liberal_National/33",
+          "seat": "GB/lower/Liberal_National/33",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/4/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/4/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/4/opening",
+          "id": "GB/lower/Liberal_National/4/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/4",
-          "seat": "GB/lower/Liberal National/4",
+          "person": "unknown-member/GB/lower/Liberal_National/4",
+          "seat": "GB/lower/Liberal_National/4",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/5/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/5/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/5/opening",
+          "id": "GB/lower/Liberal_National/5/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/5",
-          "seat": "GB/lower/Liberal National/5",
+          "person": "unknown-member/GB/lower/Liberal_National/5",
+          "seat": "GB/lower/Liberal_National/5",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/6/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/6/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/6/opening",
+          "id": "GB/lower/Liberal_National/6/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/6",
-          "seat": "GB/lower/Liberal National/6",
+          "person": "unknown-member/GB/lower/Liberal_National/6",
+          "seat": "GB/lower/Liberal_National/6",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/7/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/7/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/7/opening",
+          "id": "GB/lower/Liberal_National/7/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/7",
-          "seat": "GB/lower/Liberal National/7",
+          "person": "unknown-member/GB/lower/Liberal_National/7",
+          "seat": "GB/lower/Liberal_National/7",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/8/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/8/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/8/opening",
+          "id": "GB/lower/Liberal_National/8/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/8",
-          "seat": "GB/lower/Liberal National/8",
+          "person": "unknown-member/GB/lower/Liberal_National/8",
+          "seat": "GB/lower/Liberal_National/8",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
-        "GB/lower/Liberal National/9/opening": {
-          "caucus": "GB/lower/Liberal National",
+        "GB/lower/Liberal_National/9/opening": {
+          "caucus": "GB/lower/Liberal_National",
           "from": "1936-01-01",
-          "id": "GB/lower/Liberal National/9/opening",
+          "id": "GB/lower/Liberal_National/9/opening",
           "origin": "elected",
-          "person": "unknown-member/GB/lower/Liberal National/9",
-          "seat": "GB/lower/Liberal National/9",
+          "person": "unknown-member/GB/lower/Liberal_National/9",
+          "seat": "GB/lower/Liberal_National/9",
           "source": "https://en.wikipedia.org/wiki/1935_United_Kingdom_general_election"
         },
         "GB/lower/other/1/opening": {
@@ -409269,7 +409269,7 @@
       "role": "英国 · 工党",
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
-    "actor:GB/Liberal National": {
+    "actor:GB/Liberal_National": {
       "role": "英国 · 国家自由党",
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
@@ -409333,90 +409333,6 @@
       "role": "德国 · 纳粹党",
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
-    "government:BE/BE/premier": {
-      "role": "比利时 · 首相（保罗·范泽兰）",
-      "objective": "代表比利时王国政府维护安特卫普外贸走廊与瓦隆重工出口，兼顾比卢经济同盟与物价稳定。"
-    },
-    "actor:BE/catholic": {
-      "role": "比利时 · 天主教党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:BE/liberal": {
-      "role": "比利时 · 自由党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:BE/social": {
-      "role": "比利时 · 比利时工人党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:BE/antwerp": {
-      "role": "比利时 · 安特卫普市政府",
-      "objective": "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。"
-    },
-    "actor:BE/liege": {
-      "role": "比利时 · 列日市政府",
-      "objective": "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。"
-    },
-    "government:NL/NL/premier": {
-      "role": "荷兰 · 首相（亨德里克斯·科莱恩）",
-      "objective": "代表荷兰王国政府维持荷兰盾稳健与鹿特丹转口贸易，保障粮食供应及国内就业。"
-    },
-    "actor:NL/rksp": {
-      "role": "荷兰 · 罗马天主教国家党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:NL/sdap": {
-      "role": "荷兰 · 社会民主工党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:NL/arp": {
-      "role": "荷兰 · 反革命党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:NL/chu": {
-      "role": "荷兰 · 基督教历史联盟",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:NL/liberal": {
-      "role": "荷兰 · 自由党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:NL/vdb": {
-      "role": "荷兰 · 自由民主联盟",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:NL/amsterdam": {
-      "role": "荷兰 · 阿姆斯特丹市政府",
-      "objective": "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。"
-    },
-    "actor:NL/rotterdam": {
-      "role": "荷兰 · 鹿特丹市政府",
-      "objective": "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。"
-    },
-    "government:LU/LU/premier": {
-      "role": "卢森堡 · 政府主席（约瑟夫·贝希）",
-      "objective": "代表卢森堡大公国政府保障鲁尔/法比煤炭进口，维护米内特钢铁生产与比卢平价货币稳定。"
-    },
-    "actor:LU/right": {
-      "role": "卢森堡 · 右翼党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:LU/workers": {
-      "role": "卢森堡 · 工人党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:LU/liberal": {
-      "role": "卢森堡 · 自由党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:LU/luxembourg-city": {
-      "role": "卢森堡 · 卢森堡市政府",
-      "objective": "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。"
-    },
-    "actor:LU/esch": {
-      "role": "卢森堡 · 阿尔泽特河畔埃施市政府",
-      "objective": "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。"
-    },
     "government:IT/IT/premier": {
       "role": "意大利 · 政府首脑兼首相（贝尼托·墨索里尼）",
       "objective": "代表意大利王国政府在进口能源受限下保障粮食与工业原料供应，维持里拉平价及重工运转。"
@@ -409470,7 +409386,7 @@
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
     "actor:ES/Radical": {
-      "role": "西班牙 · 激进党",
+      "role": "西班牙 · 西班牙激进共和党",
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
     "actor:ES/PSOE": {
@@ -409478,7 +409394,7 @@
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
     "actor:ES/Agrarian": {
-      "role": "西班牙 · 捷克斯洛伐克农民党",
+      "role": "西班牙 · 西班牙农民党",
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     },
     "government:AT/AT/premier": {
@@ -409488,57 +409404,13 @@
     "actor:AT/VF": {
       "role": "奥地利 · 祖国阵线",
       "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "government:HU/HU/premier": {
-      "role": "匈牙利 · 首相（根伯什·久洛）",
-      "objective": "代表匈牙利王国政府依托蒂萨平原粮食出口换取工业品与能源，保持帕戈与财政稳定。"
-    },
-    "actor:HU/NEP": {
-      "role": "匈牙利 · 民族统一党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:HU/FKGP": {
-      "role": "匈牙利 · 独立小农党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "government:RO/RO/premier": {
-      "role": "罗马尼亚 · 部长会议主席（格奥尔基·塔塔雷斯库）",
-      "objective": "代表罗马尼亚王国政府发挥普洛耶什蒂原油与农业出口优势，改善民生并推进国内工业发展。"
-    },
-    "actor:RO/PNL": {
-      "role": "罗马尼亚 · 国家自由党（罗）",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:RO/PNT": {
-      "role": "罗马尼亚 · 国家农民党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "government:SE/SE/premier": {
-      "role": "瑞典 · 首相（佩尔·阿尔宾·汉松）",
-      "objective": "代表瑞典社民党政府依靠基律纳铁矿与钢材出口推行充分就业与稳健福利财政。"
-    },
-    "actor:SE/SAP": {
-      "role": "瑞典 · 瑞典社会民主工党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:SE/AVF": {
-      "role": "瑞典 · 保守党右翼",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:SE/BF": {
-      "role": "瑞典 · 瑞典农民联盟",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
-    },
-    "actor:SE/FP": {
-      "role": "瑞典 · 瑞典人民党",
-      "objective": "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。"
     }
   },
   "provenance": {
     "evidence_sha256": "sha256:621100ac14f1802611f986175265eee1c4f5da4d03d881dc75e19275c45f1cf8",
     "geography_sha256": "sha256:82f4e0322786a42e62b93d3f54f9af7b578940e32af3aa36999311e1ef228db4",
     "settings_sha256": "sha256:a0c010deb225444f54f565fc7bc2cbb7a21fffbc6a585e0a496b1fd96e224456",
-    "profiles_sha256": "sha256:14680f5a070d8c28d0e7668d881dafdf42dae801e0a81c1b0f4abfb5442f7f48",
-    "state_sha256": "sha256:a211f24fbc7e2bc9f04cbbc8e0c65ce6061122a97cbf5b3a131444f30a693dc9"
+    "profiles_sha256": "sha256:07eb9343e4554de13adf8646fe9228fc56e72060fc58ba99fe3f364303e478e9",
+    "state_sha256": "sha256:0ef2cd48e4389ce38d23e58adf9e84446c5d2c0990b741d02ffbce01ceea878e"
   }
 }

@@ -10,7 +10,8 @@
     "./tools": "./dist/tools.js",
     "./ooc-feedback": "./dist/ooc-feedback.js",
     "./context-viewer": "./dist/context-viewer.js",
-    "./gm-translator": "./dist/gm-translator.js"
+    "./gm-translator": "./dist/gm-translator.js",
+    "./activity-round": "./dist/activity-round.js"
   },
   "dependencies": {
     "@worldsim/runtime": "0.1.0",

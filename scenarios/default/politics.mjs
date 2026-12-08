@@ -136,6 +136,18 @@ const labels = {
   SAP: "瑞典社会民主工党", AVF: "保守党右翼", BF: "瑞典农民联盟", FP: "瑞典人民党",
 };
 
+export const gmManagedCountries = new Set(["BE", "NL", "LU", "HU", "RO", "SE"]);
+
+function partyLabel(countryId, party) {
+  if (countryId === "ES" && party === "Agrarian") return "西班牙农民党";
+  if (countryId === "ES" && party === "Radical") return "西班牙激进共和党";
+  return labels[party] ?? party;
+}
+
+function partySlug(party) {
+  return party.replace(/\s+/gu, "_");
+}
+
 const operationalParties = new Set([
   "Conservative", "Labour", "Liberal National",
   "Democratic", "Republican",
@@ -202,6 +214,7 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
   const treasury = typeof fiscalCountry === "string" ? fiscalCountry : fiscalCountry.treasury;
   const execMandates = typeof fiscalCountry === "string" ? [] : (fiscalCountry.mandates ?? []);
   const spec = politicalDesign[country.id];
+  const gmManaged = gmManagedCountries.has(country.id);
   const government = country.government;
   const id = suffix => country.id + "/" + suffix;
   const historical = { status: "verified", source: government.source };
@@ -270,10 +283,10 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
       actor_ids: execActorIds,
       mandate_ids: execMandates,
       query_views: ["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"],
-      mode: "ai_agent",
+      mode: gmManaged ? "rule" : "ai_agent",
     } : undefined;
     node(key, title, "office", parent, historical, undefined, access);
-    if (key === execKey) {
+    if (key === execKey && !gmManaged) {
       profiles[`government:${country.id}/${id(execKey)}`] = {
         role: `${country.name} · ${title}（${name}）`,
         objective: executiveObjectives[country.id] ?? "代表本国行政内阁制定经济、财税、货币与贸易政策。",
@@ -386,11 +399,12 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
     extraPolitical.push(beData.announce);
     for (const party of beData.partyKeys) {
       const caucus = chamberId + "/" + party;
-      caucuses.push({ id: caucus, name: labels[party] ?? party, chamber: chamberId, party });
+      const partyName = partyLabel(country.id, party);
+      caucuses.push({ id: caucus, name: partyName, chamber: chamberId, party });
       const active = operationalParties.has(party);
       addActor({
-        id: id(party), name: labels[party] ?? party, party, jurisdiction: "BE", kind: "party",
-        mode: active ? "ai_agent" : "rule",
+        id: id(party), name: partyName, party, jurisdiction: "BE", kind: "party",
+        mode: !gmManaged && active ? "ai_agent" : "rule",
       }, "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。");
       if (active) {
         grants.push({
@@ -407,12 +421,13 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
     for (const party of Object.keys(government.upper_house?.seats ?? {})) names.add(party);
     for (const party of names) {
       if (!operationalParties.has(party)) continue;
+      const slug = partySlug(party);
       addActor({
-        id: id(party), name: labels[party] ?? party, party, jurisdiction: country.id, kind: "party", mode: "ai_agent",
+        id: id(slug), name: partyLabel(country.id, party), party: slug, jurisdiction: country.id, kind: "party", mode: gmManaged ? "rule" : "ai_agent",
       }, "根据 GM 已发送的本席简报行使当前党团与政府职权，处理预算、贸易和民生提案；以议事案及当前委托为准。");
     }
     if (spec.party === "cabinet") {
-      addActor({ id: id("cabinet"), name: "赖伐尔内阁", jurisdiction: country.id, kind: "coalition", mode: "ai_agent" },
+      addActor({ id: id("cabinet"), name: "赖伐尔内阁", jurisdiction: country.id, kind: "coalition", mode: gmManaged ? "rule" : "ai_agent" },
         "代表现任行政内阁处理预算与贸易提议并寻求议会支持，当前法定委托以 GM 送达简报为准。");
     }
 
@@ -420,11 +435,12 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
       const chamber = id(key);
       chambers.push({ id: chamber, name: institution, jurisdiction: country.id, capacity });
       for (const [party, count] of Object.entries(partySeats)) {
-        const caucus = chamber + "/" + party;
-        caucuses.push({ id: caucus, name: labels[party] ?? party, chamber, party });
+        const slug = partySlug(party);
+        const caucus = chamber + "/" + slug;
+        caucuses.push({ id: caucus, name: partyLabel(country.id, party), chamber, party: slug });
         if (operationalParties.has(party) && !["DE", "IT", "SU", "PL", "AT"].includes(country.id)) {
           grants.push({
-            id: caucus + "/vote", actor: id(party), jurisdiction: country.id,
+            id: caucus + "/vote", actor: id(slug), jurisdiction: country.id,
             target: { kind: "caucus", id: caucus }, permissions: ["amend", "vote", "sign"], from: date, source,
           });
         }
@@ -456,7 +472,7 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
       id: localId, name: child ?? name, country: country.id,
       parent: child ? id(key) : country.id, treasury: zone + "/local", treasury_node: zone,
     });
-    addActor({ id: localId, name: child ?? name, jurisdiction: localId, kind: "municipality", mode: "ai_agent" },
+    addActor({ id: localId, name: child ?? name, jurisdiction: localId, kind: "municipality", mode: gmManaged ? "rule" : "ai_agent" },
       "依据 GM 实发的市场和地方预算简报，登记对可执行拨款、港务与公共服务的立场。");
     grants.push({
       id: localId + "/local", actor: localId, jurisdiction: localId, target: { kind: "municipality", id: localId },

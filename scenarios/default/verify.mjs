@@ -5,6 +5,7 @@ import { canonicalStateHash, simulateTurn } from "@worldsim/core";
 import { readBaseline, packageOpening } from "./baseline.mjs";
 import evidence from "./evidence.json" with { type: "json" };
 import { historicalGoods } from "./calibration.mjs";
+import { gmManagedCountries } from "./politics.mjs";
 import { defaultOpening } from "./scenario.mjs";
 
 const baseline = await readBaseline();
@@ -130,8 +131,15 @@ assert.equal(
   `应生成全部 ${Object.keys(evidence.countries).length} 国 3 个月共 ${Object.keys(evidence.countries).length * 3} 条财政报告`,
 );
 for (const country of Object.keys(evidence.countries)) {
-  const execSeat = Object.keys(baseline.profiles).find(k => k.startsWith(`government:${country}/${country}/`));
-  assert.ok(execSeat, `${country} 缺少行政决策人档案`);
+  const countryProfiles = Object.keys(baseline.profiles).filter(
+    k => k.startsWith(`government:${country}/`) || k.startsWith(`actor:${country}/`),
+  );
+  if (gmManagedCountries.has(country)) {
+    assert.equal(countryProfiles.length, 0, `${country} 为 GM 代管国家，不应存在 AI 决策席位档案`);
+  } else {
+    const execSeat = countryProfiles.find(k => k.startsWith(`government:${country}/${country}/`));
+    assert.ok(execSeat, `${country} 缺少行政决策人档案`);
+  }
   assert.ok(
     Object.values(world.mandates).some(m => m.id.startsWith(`econ/${country}/set_` ) || m.id.startsWith(`econ/${country}/policy_rate`)),
     `${country} 缺少经济政策授权`,
@@ -142,6 +150,7 @@ console.log(JSON.stringify({
   scenario: "default",
   opening: baseline.provenance.state_sha256,
   countries: countryCounts,
+  gm_managed_countries: [...gmManagedCountries].sort(),
   currencies: Object.keys(world.monetary.currencies),
   markets: Object.keys(world.market_zones).length,
   provinces: Object.keys(world.overlay.province_controls).length,

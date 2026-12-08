@@ -123,7 +123,7 @@ export function mountDecisionPanel(
         for (const message of received) {
           const name = message.payload.political?.title ?? message.payload.narrative?.text_markdown?.split("\n")[0] ??
             { authority: "职权交接", government: "政府编制变更", invitation: "分支邀请", handover: "席位交接",
-              correction: "纠正通知", briefing: "行动简报", receipt: "结算回执", narrative: "战报", political: "议事召集" }[message.kind];
+              correction: "纠正通知", briefing: "行动简报", receipt: "结算回执", narrative: "战报", political: "议事召集", activity: "常规活动" }[message.kind];
           messages.append(disclosure(name, text("p", new Date(message.sent_at).toLocaleString()),
             text("p", message.payload.political?.text ?? message.payload.note ?? "")));
         }

@@ -19,6 +19,7 @@ import {
   modelFailure,
   modelUsage,
   requestModel,
+  resolveSeatCredentials,
   stripJsonFence,
   type ChatCompletionReply,
 } from "./llm-client.js";
@@ -26,7 +27,7 @@ import { DecisionMemory, type DecisionMemoryNote, type ModelUsage, type Politica
 import { collectOocFeedback, OocFeedbackStore } from "./ooc-feedback.js";
 import type { WebResearchTool } from "./search/service.js";
 import { AgentToolkit } from "./tools.js";
-import { type SeatWorkspace, type WorkspaceLimits, WorkspaceManager } from "./workspace.js";
+import { summarizeWorkspace, type WorkspaceLimits, WorkspaceManager } from "./workspace.js";
 
 export interface DecisionAgentSeat {
   readonly id: string;
@@ -181,6 +182,7 @@ function memoryMaterial(messages: readonly SeatMessage[]) {
     .map(({ kind, message_id, payload }) => ({ kind, message_id, note: payload.note, receipt: payload.receipt,
       correction_of: payload.correction_of, narrative: payload.narrative, decisions: payload.decisions,
       previous_decisions: payload.previous_decisions,
+      ...(payload.activity_digest ? { activity_digest: payload.activity_digest } : {}),
       inherited: payload.inherited?.map(entry => ({
         message_id: entry.message_id, note: entry.payload.note, receipt: entry.payload.receipt, decisions: entry.payload.decisions,
         briefing: entry.payload.packet && { sim_date: entry.payload.packet.sim_date, turn: entry.payload.packet.turn,
@@ -199,47 +201,6 @@ const politicalPrompt = `你是 WorldSimulator 中持续存在的政治主体。
 input 按 kind 选择。propose、amend 需要 text。offer 需要 offer 对象（id、jurisdiction、title、payer、recipient、amount、own_funding、obligation、due）。
 respond 需要 offer 编号和 accept 布尔值。sign 无其他字段。vote 需要 ballots 数组，每项 seat 和 choice（yes、no、abstain、absent、recused）。
 只能对当前身份覆盖的议席投票。也可返回空数组。strategy 只记可跨职务使用的主体公开政策与计划，不得保留任何报价、人员、选票或获准文本原文。`;
-
-function resolveSeatCredentials(seat: DecisionAgentSeat, options: DecisionAgentOptions): {
-  readonly model: string;
-  readonly baseUrl: string;
-  readonly endpointUrl: string;
-  readonly apiKey: string;
-} {
-  const model = seat.model ?? options.model;
-  const baseUrl = seat.baseUrl ?? options.baseUrl;
-  const apiKey = seat.apiKey ?? (seat.apiKeyEnv ? process.env[seat.apiKeyEnv]?.trim() : undefined) ?? options.apiKey;
-  if (!identifier.test(model) || !apiKey?.trim()) {
-    throw new Error(`席位 ${seat.id} 的模型或凭据配置无效`);
-  }
-  return {
-    model,
-    baseUrl,
-    endpointUrl: modelEndpoint(baseUrl),
-    apiKey: apiKey.trim(),
-  };
-}
-
-function summarizeWorkspace(workspace: SeatWorkspace): {
-  readonly files: readonly { readonly path: string; readonly bytes: number; readonly writable: boolean }[];
-  readonly brief_summary?: string | undefined;
-} {
-  const files = workspace.workspaceList("", { recursive: true, maxEntries: 100 })
-    .filter(entry => entry.kind === "file")
-    .map(entry => ({ path: entry.path, bytes: entry.bytes, writable: entry.writable }));
-  let briefSummary: string | undefined;
-  if (files.some(f => f.path === "working-notes/brief-summary.md")) {
-    try {
-      briefSummary = workspace.workspaceRead("working-notes/brief-summary.md", { maxChars: 2000 }).content;
-    } catch {
-      briefSummary = undefined;
-    }
-  }
-  return {
-    files,
-    ...(briefSummary !== undefined ? { brief_summary: briefSummary } : {}),
-  };
-}
 
 export async function runDecisionAgents(
   options: DecisionAgentOptions,
@@ -695,3 +656,4 @@ export * from "./tools.js";
 export * from "./ooc-feedback.js";
 export * from "./context-viewer.js";
 export * from "./gm-translator.js";
+export * from "./activity-round.js";

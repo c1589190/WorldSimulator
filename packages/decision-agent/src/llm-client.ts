@@ -115,3 +115,36 @@ export async function requestModel(
 export function stripJsonFence(raw: string): string {
   return raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1").trim();
 }
+
+export interface SeatCredentialOverride {
+  readonly id: string;
+  readonly model?: string | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly apiKey?: string | undefined;
+  readonly apiKeyEnv?: string | undefined;
+}
+
+export interface ResolvedSeatCredentials {
+  readonly model: string;
+  readonly baseUrl: string;
+  readonly endpointUrl: string;
+  readonly apiKey: string;
+}
+
+export function resolveSeatCredentials(
+  seat: SeatCredentialOverride,
+  defaults: { readonly model: string; readonly baseUrl: string; readonly apiKey: string },
+): ResolvedSeatCredentials {
+  const model = seat.model ?? defaults.model;
+  const baseUrl = seat.baseUrl ?? defaults.baseUrl;
+  const apiKey = seat.apiKey ?? (seat.apiKeyEnv ? process.env[seat.apiKeyEnv]?.trim() : undefined) ?? defaults.apiKey;
+  if (!identifier.test(model) || !apiKey?.trim()) {
+    throw new Error(`席位 ${seat.id} 的模型或凭据配置无效`);
+  }
+  return {
+    model,
+    baseUrl,
+    endpointUrl: modelEndpoint(baseUrl),
+    apiKey: apiKey.trim(),
+  };
+}

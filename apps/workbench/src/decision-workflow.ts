@@ -4,7 +4,7 @@ import { text } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
 const kindNames = { briefing: "行动简报", receipt: "结算回执", correction: "纠正通知", invitation: "分支邀请",
-  handover: "席位交接", narrative: "战报", government: "政府编制变更", political: "议事召集", authority: "职权交接" };
+  handover: "席位交接", narrative: "战报", government: "政府编制变更", political: "议事召集", authority: "职权交接", activity: "常规活动" };
 const states = { draft: "待审", approved: "已确认", delivered: "已投递", stale: "已失效", cancelled: "已撤稿" };
 const roundLabels = { preparing: "期初整备中", locked: "期初已锁定", accepting: "受理中",
   frozen: "已冻结", committed: "已结算", void: "已作废" };

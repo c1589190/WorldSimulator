@@ -278,7 +278,7 @@ export interface DecisionModelSource {
   readonly prompt_version?: string;
 }
 
-export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative" | "government" | "political" | "authority";
+export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative" | "government" | "political" | "authority" | "activity";
 
 export interface PoliticalAgenda {
   readonly id: Id;
@@ -310,6 +310,8 @@ export interface DeliveryPayload {
   readonly previous_decisions?: readonly DecisionSubmission[];
   readonly correction_of?: Id;
   readonly narrative?: NarrativeReport;
+  readonly activity?: ActivityBriefing;
+  readonly activity_digest?: ActivityDigestPayload;
   readonly inherited?: readonly { readonly message_id: Id; readonly payload: DeliveryPayload }[];
 }
 
@@ -742,4 +744,129 @@ export interface AgentContextProvider {
   listSeats(): readonly string[];
   seatSummary(seatId: string): AgentContextSeatSummary | null;
   readFile(seatId: string, path: string): AgentContextFileContent | null;
+}
+
+export type ActivityKind =
+  | "public_statement"
+  | "policy_initiative"
+  | "coalition_outreach"
+  | "local_petition"
+  | "diplomatic_note"
+  | "internal_prep";
+
+export type ActivityVisibility = "public" | "direct" | "gm_only";
+
+export interface ActivityItem {
+  readonly item_id: Id;
+  readonly kind: ActivityKind;
+  readonly title: string;
+  readonly detail: string;
+  readonly target_seat_id?: Id | undefined;
+  readonly visibility: ActivityVisibility;
+}
+
+export interface ActivitySubmission {
+  readonly activity_round_id: Id;
+  readonly branch: Id;
+  readonly base_node_hash: string;
+  readonly turn: number;
+  readonly seat_id: Id;
+  readonly submission_id: Id;
+  readonly activity_status: "active" | "quiet";
+  readonly items: readonly ActivityItem[];
+  readonly summary?: string | undefined;
+  readonly model_source?: DecisionModelSource | undefined;
+}
+
+export interface ActivityFeedEntry {
+  readonly activity_round_id: Id;
+  readonly turn: number;
+  readonly sim_date: string;
+  readonly seat_id: Id;
+  readonly country: Id | null;
+  readonly item: ActivityItem;
+  readonly submitted_at: string;
+}
+
+export interface ActivityPublicOverview {
+  readonly country: Id | null;
+  readonly markets: readonly {
+    readonly id: Id;
+    readonly name: string;
+    readonly currency: Id;
+    readonly prices: Readonly<Record<Id, number>>;
+  }[];
+  readonly macro?: {
+    readonly month: number;
+    readonly currency: Id | null;
+    readonly unemployment_rate: number;
+    readonly avg_l1_satisfaction: number;
+    readonly avg_price_index: number;
+    readonly tax_total: number;
+    readonly spend_total: number;
+    readonly fiscal_balance: number;
+    readonly sovereign_debt_outstanding: number;
+    readonly suspended_banks: number;
+  } | undefined;
+  readonly active_matters: readonly {
+    readonly id: Id;
+    readonly title: string;
+    readonly kind: string;
+    readonly phase: string;
+    readonly deadline: string;
+  }[];
+  readonly recent_public_activities: readonly ActivityFeedEntry[];
+  readonly direct_messages: readonly ActivityFeedEntry[];
+}
+
+export interface ActivityBriefing {
+  readonly activity_round_id: Id;
+  readonly branch: Id;
+  readonly base_node_hash: string;
+  readonly turn: number;
+  readonly sim_date: string;
+  readonly deadline: string;
+  readonly seat_id: Id;
+  readonly seat_kind: "executive" | "political_actor" | "seat";
+  readonly country: Id | null;
+  readonly public_overview: ActivityPublicOverview;
+}
+
+export interface ActivityDigestPayload {
+  readonly activity_round_id: Id;
+  readonly turn: number;
+  readonly sim_date: string;
+  readonly public_statements: readonly ActivityFeedEntry[];
+  readonly direct_messages: readonly ActivityFeedEntry[];
+}
+
+export interface ActivityRoundSummary {
+  readonly activity_round_id: Id;
+  readonly branch: Id;
+  readonly base_node_hash: string;
+  readonly turn: number;
+  readonly sim_date: string;
+  readonly deadline: string;
+  readonly state: "open" | "closed";
+  readonly seats: readonly Id[];
+  readonly submitted_seats: readonly Id[];
+}
+
+export interface ActivitySeatStatusResult {
+  readonly round: ActivityRoundSummary | null;
+  readonly briefing: ActivityBriefing | null;
+  readonly submitted: boolean;
+}
+
+export interface ActivityRoundClosedResult {
+  readonly round: ActivityRoundSummary;
+  readonly submissions: readonly {
+    readonly seat_id: Id;
+    readonly content_hash: string;
+    readonly submission: ActivitySubmission;
+  }[];
+  readonly public_statements: readonly ActivityFeedEntry[];
+  readonly direct_messages: readonly ActivityFeedEntry[];
+  readonly gm_initiatives: readonly ActivityFeedEntry[];
+  readonly relayed_messages: number;
 }

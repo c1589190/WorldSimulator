@@ -188,6 +188,31 @@ export class CampaignStore {
         BEGIN SELECT RAISE(ABORT, 'frozen submission is immutable'); END;
       CREATE TRIGGER IF NOT EXISTS frozen_no_delete BEFORE DELETE ON submissions WHEN OLD.frozen_at IS NOT NULL
         BEGIN SELECT RAISE(ABORT, 'frozen submission is immutable'); END;
+
+      CREATE TABLE IF NOT EXISTS activity_rounds (
+        activity_round_id TEXT PRIMARY KEY,
+        branch TEXT NOT NULL REFERENCES branches(branch),
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
+        turn INTEGER NOT NULL,
+        sim_date TEXT NOT NULL,
+        deadline TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('open','closed')),
+        seats_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        closed_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS one_open_activity_round ON activity_rounds(branch)
+        WHERE state = 'open';
+      CREATE TABLE IF NOT EXISTS activity_submissions (
+        activity_round_id TEXT NOT NULL REFERENCES activity_rounds(activity_round_id),
+        seat TEXT NOT NULL,
+        participant TEXT NOT NULL,
+        submission_id TEXT NOT NULL,
+        submission_json TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        submitted_at TEXT NOT NULL,
+        PRIMARY KEY(activity_round_id, seat)
+      );
     `);
   }
 
