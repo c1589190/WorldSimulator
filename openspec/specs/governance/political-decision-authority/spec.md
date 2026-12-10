@@ -1,4 +1,4 @@
-# 政治决策人与决策职权
+# 政治决策人与决策职权 Specification
 
 ## Purpose
 

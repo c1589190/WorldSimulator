@@ -4,7 +4,7 @@
 
 ## 开桌
 
-本页记录现行运行时与模型席入口。开轮整备、GM 确认投递及席位收件箱已接入。[决策人模块设计草案](../../openspec/changes/separate-decision-agents-and-gm-delivery/design.md)
+本页记录现行运行时与模型席入口。开轮整备、GM 确认投递及席位收件箱已接入。[决策人模块设计草案](../../openspec/changes/archive/2026-12-09-separate-decision-agents-and-gm-delivery/design.md)
 
 ```bash
 npm run scenario:europe:pilot
@@ -52,6 +52,6 @@ WORLDSIM_LLM_BASE_URL='<中转地址>' \
     --profiles scenarios/europe-pilot/agent-profiles.json
 ```
 
-模型服务需兼容 `/v1/chat/completions`，建议使用 HTTPS。默认最多五席并行，低并发中转可用 `--concurrency 1`。可用 `--dry-run` 生成草稿，`--runtime` 指向独立试局。真实调用使用本席实发简报、回执、正式往来和本席私人记忆。用 `--memory .local/某局/decision-memory.sqlite` 指定跨轮记忆文件，后续轮次复用该路径。回合完成后归档模型标识和提交摘要，主持仍从工作台审签。已交单的席位重跑时跳过。HTTP 429 按返回的等待时间退避，单席最终失败时可在收单截止前补跑。
+模型服务支持兼容 `/v1/chat/completions` 与 `/v1/responses`（通过 `WORLDSIM_LLM_API_FORMAT` / `--api-format auto|responses|chat_completions` 或 `--profiles` 分席覆写；GPT/Codex 系列在 `auto` 模式下自动选用 Responses API + SSE 流式与 `prompt_cache_key`），建议使用 HTTPS。默认最多五席并行，低并发中转可用 `--concurrency 1`。可用 `--dry-run` 生成草稿，`--runtime` 指向独立试局。真实调用使用本席实发简报、回执、正式往来和本席私人记忆。用 `--memory .local/某局/decision-memory.sqlite` 指定跨轮记忆文件，后续轮次复用该路径。回合完成后归档模型标识和提交摘要，主持仍从工作台审签。已交单的席位重跑时跳过。HTTP 429 按返回的等待时间退避，单席最终失败时可在收单截止前补跑。
 
 模型请求先放固定规则、席位配置和近期已接受的历史原单，再放本轮简报与截止。决策记忆保存在本地 SQLite。供应端报告的输入缓存计量另存于同一库的 `model_usage` 表，CLI 也为本次实际收到的响应列出 `model_usage`。字段是 `prompt_tokens` 和 `cached_tokens`。中转未返回计量时记 `null`，返回零命中时记 `0`。汇总命中比例时只纳入两个计数均存在的响应，并用命中 token 合计除以输入 token 合计。

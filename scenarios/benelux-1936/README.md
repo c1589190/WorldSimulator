@@ -22,7 +22,7 @@
 
 ## 启动和推演
 
-以下启动命令适用于 GM 审发流程。下方「上半年试跑」保留首版自动签发时的历史结果。[决策人模块设计草案](../../openspec/changes/separate-decision-agents-and-gm-delivery/design.md)
+以下启动命令适用于 GM 审发流程。下方「上半年试跑」保留首版自动签发时的历史结果。[决策人模块设计草案](../../openspec/changes/archive/2026-12-09-separate-decision-agents-and-gm-delivery/design.md)
 
 ```bash
 npm run scenario:benelux
@@ -138,11 +138,11 @@ node scenarios/benelux-1936/population-rehearsal.mjs http://127.0.0.1:4284 .loca
 WORLDSIM_RUNTIME_URL=http://127.0.0.1:4284 WORLDSIM_MAP_DIR=local_maps/compiled/europe npm run dev -w @worldsim/workbench -- --port 5184
 ```
 
-工作台的「国家 → 比利时 → 人口」可切换 1936 年 1 月、4 月、7 月节点。点人口组查看收入来源、年龄构成、关联用工和现金维持期。岗位数量只覆盖试局已建模的部门。可见性测试同时核对了正式发件之前的拒绝、经济席实收八组和政府席的空投影。[设计与验收项](../../openspec/changes/add-population-cohort-timeline/design.md)
+工作台的「国家 → 比利时 → 人口」可切换 1936 年 1 月、4 月、7 月节点。点人口组查看收入来源、年龄构成、关联用工和现金维持期。岗位数量只覆盖试局已建模的部门。可见性测试同时核对了正式发件之前的拒绝、经济席实收八组和政府席的空投影。[设计与验收项](../../openspec/changes/archive/2026-12-09-add-population-cohort-timeline/design.md)
 
 ## 本币和跨币清算演示
 
-启用 `--currencies` 后，比利时以 BEF、荷兰以 NLG、卢森堡以 LUF 记账。工资、期初价格和现金按同一开局尺度换成本币。1 校准币对应 1 BEF 是演示尺度。各币清算储备采用折合 18,000 BEF 的独立种子余额，列入开局各币种守恒。历史报价与假设见 [多币架构](../../openspec/changes/add-multi-currency-settlement/design.md)。
+启用 `--currencies` 后，比利时以 BEF、荷兰以 NLG、卢森堡以 LUF 记账。工资、期初价格和现金按同一开局尺度换成本币。1 校准币对应 1 BEF 是演示尺度。各币清算储备采用折合 18,000 BEF 的独立种子余额，列入开局各币种守恒。历史报价与假设见 [多币架构](../../openspec/changes/archive/2026-12-09-add-multi-currency-settlement/design.md)。
 
 ```bash
 npm run scenario:benelux -- --currencies --population-demo --dir .local/benelux-fx-demo --port 4285

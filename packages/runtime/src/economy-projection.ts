@@ -1,4 +1,4 @@
-import { passageBlocker, type CanonicalWorldSnapshot, type Id, type LogisticsResult } from "@worldsim/core";
+import { passageBlocker, transportLinkCapacity, type CanonicalWorldSnapshot, type Id, type LogisticsResult } from "@worldsim/core";
 import type {
   BriefingPacket, EconomyAccount, EconomyBank, EconomyGood, EconomyMarket, EconomyTimePoint, EconomyUnit, MapLink,
   TimelineNode, VisibilityScope, WorkbenchCurrency, WorkbenchMap, WorkbenchMeasurements,
@@ -20,6 +20,8 @@ const amounts = (values: Readonly<Record<Id, number>> | undefined) => Object.val
 const currentRows = (rows: World["sna_unit_logs"], world: World) =>
   rows.filter(row => row.tick === world.tick && (world.economy_month === undefined || row.month === world.economy_month));
 export const fxReserve = (actor: Account) => actor.actor_type === "organization" && actor.org_kind === "fx_reserve";
+export const privateSettlementAccount = (actor: Account) => actor.actor_type === "organization" &&
+  (actor.org_kind === "fx_reserve" || actor.org_kind === "freight_escrow");
 
 interface Access {
   actors: readonly Account[];
@@ -30,6 +32,7 @@ interface Access {
   permit: (actor: Account) => boolean;
   packet: BriefingPacket | undefined;
   scoped: boolean;
+  spectator: boolean;
   market: (id: Id) => boolean;
   country: (id: Id) => boolean;
   fiscal: (countryId: Id) => boolean;
@@ -38,7 +41,7 @@ interface Access {
 
 export function economyAccess(world: World, role: WorkbenchMap["audience"], scope?: VisibilityScope, packet?: BriefingPacket): Access {
   const owned = new Set(scope?.owned_actor_ids);
-  const permit = (actor: Account) => (role === "host" || !fxReserve(actor)) && (!scope || owned.has(actor.id));
+  const permit = (actor: Account) => (role === "host" || !privateSettlementAccount(actor)) && (!scope || owned.has(actor.id));
   const actors = Object.values(world.actors).filter(permit);
   const accounts = !scope || scope.allowed_query_views.includes("accounts");
   const sna = !scope || scope.allowed_query_views.includes("sna");
@@ -65,7 +68,7 @@ export function economyAccess(world: World, role: WorkbenchMap["audience"], scop
     const fiscalActor = fiscalAccountId ? world.actors[fiscalAccountId] : undefined;
     return Boolean(fiscalActor && permit(fiscalActor));
   };
-  return { actors, accounts, sna, production, money, permit, packet, scoped,
+  return { actors, accounts, sna, production, money, permit, packet, scoped, spectator: role === "spectator",
     market,
     country: (id: Id) => actors.some(actor => actor.country_id === id) ||
       Object.values(world.market_zones).some(zone => zone.country_id === id && (!scope || markets.has(zone.id))),
@@ -294,15 +297,17 @@ export function marketLinks(node: TimelineNode, access: Access, market: Id, repo
     access.market(link.from_zone_id) && access.market(link.to_zone_id));
   const world = node.snapshot;
   const activity = report ? transportActivity(world, report, prior) : undefined;
-  return Object.values(world.transport_links).filter(connects).map(link => {
+  return Object.values(world.transport_links).filter(link => connects(link) &&
+    !(access.spectator && Object.hasOwn(world.waterborne?.waterways ?? {}, link.id))).map(link => {
     const geometry = world.overlay?.transport_link_bindings[link.id];
     const blocker = passageBlocker(world, link.id);
     const flows = activity?.get(link.id);
     return { id: link.id, from_zone_id: link.from_zone_id, to_zone_id: link.to_zone_id, as_of_turn: world.tick,
-      passable: !blocker, capacity: blocker ? 0 : link.phys_capacity, ...(blocker ? { blocker } : {}),
+      passable: !blocker, capacity: blocker ? 0 : transportLinkCapacity(world, link.id), ...(blocker ? { blocker } : {}),
       province_chain: geometry?.province_chain ?? [], railway_ids: geometry?.railway_ids ?? [],
       through_province_ids: geometry?.through_province_ids ?? [],
-      batches: link.in_transit.map(batch => ({ id: batch.batch_id, good_id: batch.good_id, qty: batch.qty,
+      batches: link.in_transit.filter(batch => !access.spectator || !batch.journey?.legs.some(leg => leg.voyage_id))
+        .map(batch => ({ id: batch.batch_id, good_id: batch.good_id, qty: batch.qty,
         eta_tick: batch.eta_tick, status: batch.status })), ...(flows ? { activity: flows } : {}),
     };
   });

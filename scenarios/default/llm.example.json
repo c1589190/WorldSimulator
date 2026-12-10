@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "base_url": "https://relay.example.com",
+  "api_key_file": "pilot-relay-key.txt",
+  "model": "deepseek-chat",
+  "api_format": "auto",
+  "gm_model": "gpt-6.1-terra",
+  "model_concurrency": [{ "models": ["gpt-6.1-terra"], "max_in_flight": 1 }],
+  "profiles_file": "pilot-seat-models.json"
+}

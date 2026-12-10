@@ -120,6 +120,7 @@ export interface PoliticalMatter {
   deadline: string;
   proposer?: Id;
   budget?: number;
+  budget_authority?: "standing_budget" | "local_allocations";
   signers: Id[];
   approvals: Id[];
   steps: VoteRule[];
@@ -269,7 +270,7 @@ export type PoliticalAction =
   | { kind: "revoke"; grant: Id }
   | { kind: "end_term"; term: Id }
   | { kind: "open_matter"; matter: Pick<PoliticalMatter, "id" | "jurisdiction" | "title" | "text" | "kind" | "deadline" | "steps" |
-      "budget" | "signers" | "formation" | "proposer"> }
+      "budget" | "budget_authority" | "signers" | "formation" | "proposer"> }
   | { kind: "register_actions"; matter: Id; records: PoliticalRecord[] }
   | { kind: "revise_matter"; matter: Id; text: string; deadline?: string; offers?: Id[] }
   | { kind: "freeze_vote"; matter: Id }

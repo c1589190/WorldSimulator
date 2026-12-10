@@ -15,12 +15,15 @@ const countries = Object.entries(evidence.countries).map(([id, row]) => ({
 function openGeography(world) {
   const overlay = { substrate_id: geography.substrate_id, province_controls: {}, stat_regions: {}, transport_link_bindings: {} };
   const zones = new Map(Object.values(zoneCalibration).flat().map(zone => [zone.id, zone]));
+  const regionSources = new Map((geography.stat_region_evidence ?? []).flatMap(({ country_id, state_ids, source }) =>
+    state_ids.map(state => [`${country_id}/state/${state}`, source]),
+  ));
   for (const tile of geography.territory) {
     assert.ok(zones.has(tile.zone), "地理底册含未知市场区 " + tile.zone);
     const country = tile.zone.slice(0, 2);
     const region = country + "/state/" + tile.state;
     overlay.stat_regions[region] ??= {
-      id: region, name: tile.name, province_ids: [], evidence_level: "estimated", source: geography.source,
+      id: region, name: tile.name, province_ids: [], evidence_level: "estimated", source: regionSources.get(region) ?? geography.source,
     };
     overlay.stat_regions[region].province_ids.push(tile.id);
     overlay.province_controls[tile.id] = { owner_id: country, controller_id: country, market_zone_id: tile.zone, stat_region_id: region };
@@ -163,6 +166,15 @@ function openTrade(world, fiscal) {
   ];
   for (const [a, b, capacity, cost, tariff, delay] of europeanCorridors) {
     connectBoth(a, b, { capacity, cost, tariff, delay });
+  }
+
+  for (const [id, chain] of Object.entries(geography.transport_province_chains ?? {})) {
+    const binding = world.overlay.transport_link_bindings[id];
+    assert.ok(binding, "地理底册含未知运输通道 " + id);
+    assert.equal(chain[0], binding.province_chain[0], "运输通道起点与剧本不一致 " + id);
+    assert.equal(chain.at(-1), binding.province_chain.at(-1), "运输通道终点与剧本不一致 " + id);
+    binding.province_chain = chain;
+    binding.railway_scope = "segments";
   }
 }
 

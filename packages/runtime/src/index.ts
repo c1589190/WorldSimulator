@@ -5,6 +5,10 @@ export { createMcpServer } from "./mcp.js";
 export { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "./runtime-mcp-client.js";
 export { ErrorProjector, RuntimeError, type ErrorCode } from "./visibility.js";
 export type * from "./contracts.js";
+export type * from "./freight-view.js";
+export { transportModes, transportPurposes, transportRanges, transportSections } from "./transport-view.js";
+export type * from "./transport-view.js";
+export type * from "./transport-network.js";
 export { readMapSubstrate, type MountedMapSubstrate } from "./map-substrate.js";
 export type { MapDraft, MapDraftRef, MapPosition } from "./map-workspace.js";
 
@@ -12,3 +16,5 @@ export type * from "./government-workspace.js";
 
 export { politicalInputSchema } from "./political-schema.js";
 export type * from "./political-workspace.js";
+export { decisionCommandSchema, preflightInputSchema, structuredCommandAction, type StructuredDecisionCommand } from "./decision-preflight.js";
+export { agreementTermsSchema } from "./trade-agreement-schema.js";

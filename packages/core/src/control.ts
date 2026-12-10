@@ -1,8 +1,10 @@
 import type { Id, MarketZone } from "./domain.js";
+import { inventoryLocations } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
 import type { WorldState } from "./snapshot.js";
 import type { MapTopology } from "./spatial.js";
 import { amount, lookup, orderedKeys, orderedValues, requireEntry } from "./state.js";
+import { lockedVoyageFuel } from "./waterborne.js";
 
 export function changeController(
   world: WorldState, substrate: MapTopology | undefined, provinceId: number, controller: Id, requestedZone: Id | null,
@@ -51,21 +53,62 @@ export function changeController(
 
 export function applyProvinceMarkets(world: WorldState, journal: Journal, includeTradingStock = false): void {
   if (!world.overlay) return;
+  const physicalGoods = new Set(Object.values(world.freight_network?.markets ?? {}).flat());
+  for (const route of orderedValues(world.waterborne?.waterways ?? {})) physicalGoods.add(route.fuel_good_id);
+  const before = physicalGoods.size || Object.values(world.actors).some(actor => actor.unit_supply_stock)
+    ? new Map(orderedValues(world.nodes).map(node => [node.id, node.market_zone_id])) : undefined;
   for (const node of orderedValues(world.nodes)) {
     const control = node.province_id === null ? undefined : lookup(world.overlay.province_controls, String(node.province_id));
     if (!control) continue;
     requireEntry(world.market_zones, control.market_zone_id, "实控市场区");
     node.market_zone_id = control.market_zone_id;
   }
+  if (before) for (const { batch } of orderedValues(world.freight_reservations ?? {})) {
+    const warehouse = batch.journey.origin_node_id;
+    const from = before.get(warehouse);
+    const to = world.nodes[warehouse]?.market_zone_id;
+    if (from && to && from !== to) journal.push({ type: "flow", category: "transfer", good: batch.good_id,
+      from_zone: from, to_zone: to, qty: batch.qty, reference: batch.batch_id });
+  }
+  if (before) for (const { good, qty, node, voyage } of lockedVoyageFuel(world)) {
+    const from = before.get(node);
+    const to = world.nodes[node]!.market_zone_id;
+    if (from && from !== to) journal.push({ type: "flow", category: "transfer", good, from_zone: from, to_zone: to, qty, reference: voyage.id });
+  }
   for (const actor of orderedValues(world.actors)) {
     const node = requireEntry(world.nodes, actor.node_id, "账户节点");
     const old = actor.market_zone_id;
-    if (old === node.market_zone_id) continue;
     actor.market_zone_id = node.market_zone_id;
+    if (before) for (const bucket of ["inventory", "isolated_reserves", "trading_inventory"] as const) {
+      for (const good of orderedKeys(actor[bucket] ?? {})) {
+        if (!physicalGoods.has(good)) continue;
+        for (const [warehouse, qty] of inventoryLocations(actor, good, bucket)) {
+          const from = before.get(warehouse);
+          const to = world.nodes[warehouse]?.market_zone_id;
+          if (!from || !to || from === to) continue;
+          journal.push({ type: "flow", category: "transfer", good, from_zone: from, to_zone: to,
+            qty, reference: `实控切区/${warehouse}/${actor.id}` });
+        }
+      }
+    }
+    if (before) for (const [force, stores] of Object.entries(actor.unit_supply_stock ?? {})) {
+      for (const [warehouse, stock] of Object.entries(stores)) {
+        const from = before.get(warehouse);
+        const to = world.nodes[warehouse]?.market_zone_id;
+        if (!from || !to || from === to) continue;
+        for (const [good, qty] of Object.entries(stock.quantities)) if (qty > 0) journal.push({
+          type: "flow", category: "transfer", good, from_zone: from, to_zone: to, qty,
+          reference: `实控切区/${warehouse}/${force}`,
+        });
+      }
+    }
+    if (old === node.market_zone_id) continue;
     const stocks = [actor.inventory, actor.isolated_reserves, ...(includeTradingStock && actor.trading_inventory ? [actor.trading_inventory] : []),
       ...orderedValues(world.military_forces)
       .filter(force => force.owner_org_id === actor.id).map(force => force.equipment_stock)];
     for (const inventory of stocks) for (const good of orderedKeys(inventory)) {
+      if (physicalGoods.has(good) && (inventory === actor.inventory || inventory === actor.isolated_reserves ||
+        inventory === actor.trading_inventory)) continue;
       const qty = amount(inventory, good);
       if (qty <= 0) continue;
       journal.push({

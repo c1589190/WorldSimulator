@@ -32,6 +32,25 @@ const procedure = z.strictObject({ id, subject: id, evidence, deadline_days: cou
 const mandate = z.strictObject({ id, principal_id: id, agent_id: id, target_ref: id, action: id, active: z.boolean(),
   starts_at_tick: z.number().int().nonnegative(), ends_before_tick: count.nullable(), priority: z.number().int(),
   fee_rate: z.number().min(0).max(1), params: z.record(id, z.number()) });
+const nonnegative = z.number().nonnegative();
+const moneyById = z.record(id, nonnegative);
+const budgetLine = { priority: z.number().int().nonnegative(), monthly_cap: nonnegative };
+const standingBudget = z.strictObject({
+  budget_id: id, enacted_case_id: id.nullable(), legislative_matter_id: id.optional(),
+  effective_from_month: count, expires_after_month: count.nullable(), treasury_id: id,
+  debt_ceiling: nonnegative, target_cash_buffer_months: nonnegative.optional(),
+  lines: z.array(z.discriminatedUnion("kind", [
+    z.strictObject({ ...budgetLine, kind: z.literal("military_upkeep"), pay_per_personnel: nonnegative, supply_goods: moneyById.optional() }),
+    z.strictObject({ ...budgetLine, kind: z.literal("public_service"), recipient_unit_ids: ids }),
+    z.strictObject({ ...budgetLine, kind: z.literal("social_transfer"), max_l1_satisfaction: nonnegative.max(1), per_capita_amount: nonnegative }),
+    z.strictObject({ ...budgetLine, kind: z.literal("procurement"), good_id: id, qty: nonnegative, max_price: nonnegative,
+      delivery_months: count, to_reserve: z.boolean().optional() }),
+    z.strictObject({ ...budgetLine, kind: z.literal("public_works"), contractor_id: id, target_link_id: id.optional(),
+      capacity_gain_per_unit: nonnegative.optional(), good_id: id.optional(), qty: nonnegative.optional(),
+      max_price: nonnegative.optional(), wage_transfer_pop_id: id.optional(), wage_share: nonnegative.max(1).optional() }),
+    z.strictObject({ ...budgetLine, kind: z.literal("local_grant"), commitment_id: id }),
+  ])).max(512),
+});
 const effects = [
   z.strictObject({ kind: z.literal("put_node"), node }),
   z.strictObject({ kind: z.literal("edit_node"), node: id, name: words.optional(), parent: id.nullable().optional(),
@@ -47,6 +66,11 @@ const effects = [
   z.strictObject({ kind: z.literal("retire_node"), node: id, replacements: ids, dispositions: z.record(id, id.nullable()) }),
   z.strictObject({ kind: z.literal("issue_mandate"), mandate, office: id.optional() }),
   z.strictObject({ kind: z.literal("revoke_mandate"), mandate: id }),
+  z.strictObject({ kind: z.literal("enact_budget"), budget: standingBudget.nullable() }),
+  z.strictObject({ kind: z.literal("set_tax_code"), tax_code: z.strictObject({
+    treasury_id: id, corporate_profit_tax: nonnegative.max(1), wealth_tax_rate: nonnegative.max(1).optional(),
+    inventory_tax_rate: nonnegative.max(1).optional(), sales_tax_by_good: moneyById.optional(), sales_tax_by_tier: moneyById.optional(),
+  }) }),
 ] as const;
 export const governmentStepSchema = z.strictObject({ kind: z.literal("record_step"), case_id: id, step: id,
   mode: z.enum(["vote", "waive"]), votes: z.array(z.strictObject({

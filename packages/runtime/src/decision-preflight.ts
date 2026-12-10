@@ -1,0 +1,82 @@
+import { z } from "zod";
+
+const id = z.string().min(1).max(160);
+const amount = z.number().nonnegative();
+const rate = amount.max(1);
+const amounts = z.record(id, amount);
+const rates = z.record(id, rate);
+const budgetKinds = ["military_upkeep", "public_service", "social_transfer", "procurement", "public_works"] as const;
+const fields = {
+  target_id: id,
+  mandate_id: id.optional(),
+  currency: id.optional(),
+  unit: id.optional(),
+};
+const entry = <N extends string, P extends z.ZodObject>(op_type: N, payload: P) =>
+  z.strictObject({ ...fields, op_type: z.literal(op_type), payload });
+
+export const decisionCommandSchema = z.discriminatedUnion("op_type", [
+  entry("SetTariff", z.strictObject({ unit_tariff: amount.optional(), ad_valorem_rate: amount.max(2).optional(),
+    goods: z.record(id, amount.max(2)).optional() })),
+  entry("SetPolicyRate", z.strictObject({
+    policy_rate: amount.max(0.25), min_reserve_ratio: amount.lt(1).optional(),
+  })),
+  entry("SetTaxRates", z.strictObject({
+    corporate_profit_tax: amount.max(0.8).optional(), wealth_tax_rate: amount.max(0.25).optional(), inventory_tax_rate: amount.max(0.25).optional(),
+    sales_tax_by_good: z.record(id, amount.max(0.8)).optional(), sales_tax_by_tier: z.record(id, amount.max(0.8)).optional(),
+  })),
+  entry("TransferMoney", z.strictObject({ recipient: id, qty: amount })),
+  entry("UpdateBudgetLine", z.strictObject({
+    kind: z.enum(budgetKinds), monthly_cap: amount, qty: amount.optional(), max_price: amount.optional(),
+    good_id: id.optional(), contractor_id: id.optional(), pay_per_personnel: amount.optional(), wage_share: rate.optional(),
+    max_l1_satisfaction: rate.optional(), per_capita_amount: amount.optional(),
+  })),
+  entry("SetMarketDecree", z.strictObject({
+    price_caps: z.record(id, z.number().positive()).optional(), ration_tiers: z.record(id, amounts).optional(),
+    tax_code: z.strictObject({
+      corporate_profit_tax: rate, wealth_tax_rate: rate.optional(), inventory_tax_rate: rate.optional(),
+      sales_tax_by_good: rates.optional(), sales_tax_by_tier: rates.optional(),
+    }).optional(),
+  })),
+  entry("TransferInventory", z.strictObject({
+    recipient: id, good: id, qty: amount, from_reserve: z.boolean().optional(), to_reserve: z.boolean().optional(),
+  })),
+]);
+
+export const preflightInputSchema = z.strictObject({
+  base_node_hash: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
+  command: z.record(z.string(), z.unknown()),
+});
+
+export type StructuredDecisionCommand = z.output<typeof decisionCommandSchema>;
+
+export function structuredCommandAction(command: StructuredDecisionCommand) {
+  switch (command.op_type) {
+    case "SetTariff": return "set_tariff";
+    case "SetPolicyRate": return "set_policy_rate";
+    case "SetTaxRates": return "set_tax_rates";
+    case "TransferMoney": return "transfer_money";
+    case "UpdateBudgetLine": return "update_budget_line";
+    case "SetMarketDecree": return "set_market_decree";
+    case "TransferInventory":
+      return command.payload.from_reserve ? "reserve_release" : command.payload.to_reserve ? "reserve_store" : "transfer_inventory";
+  }
+}
+
+export function structuredFieldIssues(command: StructuredDecisionCommand): { field: string; issue: string }[] {
+  if (Object.keys(command.payload).length === 0) return [{ field: "payload", issue: "至少填写一项调整" }];
+  if (command.op_type !== "UpdateBudgetLine") return [];
+  const { kind, pay_per_personnel, wage_share, contractor_id, per_capita_amount, max_l1_satisfaction, good_id, qty, max_price } = command.payload;
+  const issues: { field: string; issue: string }[] = [];
+  if (pay_per_personnel !== undefined && kind !== "military_upkeep") issues.push({ field: "payload.pay_per_personnel", issue: "适用于按员额维护" });
+  if ((wage_share !== undefined || contractor_id !== undefined) && kind !== "public_works") {
+    issues.push({ field: "payload.kind", issue: "工资份额及承包方适用于公共工程" });
+  }
+  if ((per_capita_amount !== undefined || max_l1_satisfaction !== undefined) && kind !== "social_transfer") {
+    issues.push({ field: "payload.kind", issue: "人均金额和适用住户阈值用于社会转移" });
+  }
+  if ((good_id !== undefined || qty !== undefined || max_price !== undefined) && kind !== "procurement" && kind !== "public_works") {
+    issues.push({ field: "payload.kind", issue: "商品数量和限价适用于采购或公共工程" });
+  }
+  return issues;
+}

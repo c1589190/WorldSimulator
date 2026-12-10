@@ -2,7 +2,7 @@
 
 ## Why
 
-当前目录既有的数据模型原型（[WorldSimulator-分配与变迁.md](../../../WorldSimulator-分配与变迁.md) 与 [WorldSimulator-产业结算与变迁试算表.xlsx](../../../WorldSimulator-产业结算与变迁试算表.xlsx)）本质上是面向“河湾单一粮食农业”的单季静态宽表试算例，存在以下结构性缺陷：
+当前目录既有的数据模型原型（[WorldSimulator-分配与变迁.md](../../../docs/archive/distribution-and-transition-draft.md) 与 [WorldSimulator-产业结算与变迁试算表.xlsx](../../../docs/archive/industry-settlement-spreadsheet.xlsx)）本质上是面向“河湾单一粮食农业”的单季静态宽表试算例，存在以下结构性缺陷：
 
 1. **行业硬编码与高度耦合**：将耕地、种子、亩产、售粮比例及 4 种固定经营模板写死在底层表结构与校验公式中，无法扩展至采矿、炼钢、部件总装、造舰与航空制造等多投入/多产出行业，甚至排斥“地主—租地农场主—雇工”三方经典结构。
 2. **宏观闭环断裂与无法跨期演化**：缺少主体（Actor）统一资产负债表、家庭生活消费与再生产、以及真实市场交易；外生售粮凭空生钱、物料投入凭空消失、下季变迁决策收益与现金预算均手填且与前账矛盾。
@@ -42,6 +42,6 @@
 
 ## Impact
 
-- **现有研究文档**：[WorldSimulator-探索记录.md](../../../WorldSimulator-探索记录.md) 与 [WorldSimulator-分配与变迁.md](../../../WorldSimulator-分配与变迁.md) 中的核心设计原则、公理与跨行业目标已完整结构化入 OpenSpec 规格；既有试算表 [WorldSimulator-产业结算与变迁试算表.xlsx](../../../WorldSimulator-产业结算与变迁试算表.xlsx) 作为前期探索历史样本保留，不再作为通用数据模型基线。
+- **现有研究文档**：[WorldSimulator-探索记录.md](../../../docs/archive/exploration-notes.md) 与 [WorldSimulator-分配与变迁.md](../../../docs/archive/distribution-and-transition-draft.md) 中的核心设计原则、公理与跨行业目标已完整结构化入 OpenSpec 规格；既有试算表 [WorldSimulator-产业结算与变迁试算表.xlsx](../../../docs/archive/industry-settlement-spreadsheet.xlsx) 作为前期探索历史样本保留，不再作为通用数据模型基线。
 - **验证与审查流程**：本套 OpenSpec 规划文档在实施前可直接交由外部 Agent 或人工进行二次架构审查与数学边界排查；确认定稿后再按 `tasks.md` 的 M1 → M2 → M3 三阶段顺序在轻量可执行原型（纯标准库 Python + 自动化测试 + CSV/SAM 报表导出）中分期落地。
 - **下游模块接口**：本次数据模型已为后续地理底图、政治组织与意识形态、外交条约以及完整海陆空作战结算预留 `Node`、`TransportLink`、`MarketZone`、`Mandate`、`Project`、`Pop` 技能/军役桶与 `StateOps` 标准接口。

@@ -97,4 +97,43 @@ export interface ScenarioOverlay {
   province_controls: Record<string, ProvinceControl>;
   stat_regions: Record<string, StatRegion>;
   transport_link_bindings: Record<string, TransportLinkBinding>;
+  infrastructure?: InfrastructureRegister;
+}
+
+export interface RiverSegment {
+  id: string;
+  name: string;
+  source: string;
+  version: number;
+  province_ids: number[];
+  line?: Point[] | undefined;
+}
+
+export const facilityKinds = ["bridge", "ferry", "port", "rail_segment", "hub", "waterway", "airfield"] as const;
+
+export type FacilityRevision = {
+  version: number;
+  source: string;
+  effective_from_month: number;
+} & (
+  { evidence: "location_only" } |
+  { evidence: "estimated" | "confirmed"; rated_capacity: number; condition: number; maintenance_materials?: Record<string, number> | undefined }
+);
+
+export interface TransportFacility {
+  id: string;
+  name: string;
+  kind: typeof facilityKinds[number];
+  province_ids: number[];
+  /** 所有关联货运通道共享本设施的吞吐额度。 */
+  link_ids: string[];
+  river_segment_id?: string | undefined;
+  fund_id?: string | undefined;
+  revisions: FacilityRevision[];
+}
+
+export interface InfrastructureRegister {
+  schema_version: 1;
+  rivers?: Record<string, RiverSegment>;
+  facilities?: Record<string, TransportFacility>;
 }

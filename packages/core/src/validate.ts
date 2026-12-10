@@ -1,5 +1,10 @@
 import { SKILL_ORDER, type Amounts, type Id } from "./domain.js";
 import { validateMonetary } from "./monetary.js";
+import { validateMilitaryFormations } from "./military-formation.js";
+import { validateInfrastructure } from "./infrastructure.js";
+import { validateFreightNetwork } from "./node-freight.js";
+import { validateFreightReservations } from "./freight-reservations.js";
+import { validateWaterborne } from "./waterborne.js";
 import type { WorldState } from "./snapshot.js";
 import { finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, sumAmounts } from "./state.js";
 
@@ -30,6 +35,11 @@ export function validateOpening(world: WorldState): void {
     }
   }
   validateMonetary(world);
+  validateMilitaryFormations(world);
+  validateInfrastructure(world);
+  validateFreightNetwork(world);
+  validateFreightReservations(world);
+  validateWaterborne(world);
   const store = (stock: Amounts, context: string) => {
     counts(stock, context);
     for (const id of orderedKeys(stock)) {
@@ -37,6 +47,16 @@ export function validateOpening(world: WorldState): void {
     }
   };
   const industryKeys = new Set<string>();
+  for (const force of orderedValues(world.military_forces)) {
+    if (force.supply_district_id !== undefined && !/^[^\s\u0000-\u001f]{1,160}$/u.test(force.supply_district_id)) {
+      throw new Error("无效的补给军区引用 " + force.id);
+    }
+    for (const [good, need] of Object.entries(force.supply_requirements ?? {})) {
+      if (world.commodities[good]?.kind !== "flow") throw new Error("无效的部队补给品 " + good);
+      finiteQuantity(need.fixed ?? 0, force.id + "/固定补给");
+      finiteQuantity(need.per_person ?? 0, force.id + "/人均补给");
+    }
+  }
   for (const actor of orderedValues(world.actors)) {
     requireEntry(world.nodes, actor.node_id, "账户节点");
     requireEntry(world.market_zones, actor.market_zone_id, "账户市场区");
@@ -51,6 +71,17 @@ export function validateOpening(world: WorldState): void {
     if (actor.trading_inventory) store(actor.trading_inventory, actor.id + "/商业存货");
     if (actor.invoice_wallets?.some(currency => !actor.foreign_wallets?.[currency])) throw new Error("未登记消费钱包 " + actor.id);
     store(actor.isolated_reserves, actor.id);
+    for (const [force, stores] of Object.entries(actor.unit_supply_stock ?? {})) {
+      if (world.military_forces[force]?.owner_org_id !== actor.id) throw new Error("无效的部队分仓归属 " + force);
+      for (const [node, stock] of Object.entries(stores)) {
+        requireEntry(world.nodes, node, "部队仓位节点");
+        store(stock.quantities, force + "/" + node);
+        counts(stock.costs, force + "/" + node + "/成本");
+        for (const [good, cost] of Object.entries(stock.costs)) {
+          if (cost > QUANTITY_EPSILON && !(stock.quantities[good]! > QUANTITY_EPSILON)) throw new Error("无实物的部队分仓成本 " + good);
+        }
+      }
+    }
     counts(actor.deposits, `${actor.id}存款`);
     counts(actor.loans, `${actor.id}借款`);
     if (actor.actor_type === "pop") {

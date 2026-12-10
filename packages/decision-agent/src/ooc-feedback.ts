@@ -21,6 +21,7 @@ export type OocFeedbackCategory =
   | "other";
 
 export type OocFeedbackSeverity = "blocker" | "major" | "minor" | "suggestion";
+export type OocFeedbackStage = "activity" | "communication" | "decision" | "post_decision" | "post_turn";
 
 export interface OocFeedbackItem {
   readonly category: OocFeedbackCategory;
@@ -38,7 +39,9 @@ export interface OocFeedbackRecord {
   readonly country?: string | undefined;
   readonly round_id: string;
   readonly sim_date?: string | undefined;
-  readonly stage: "post_decision" | "post_turn";
+  readonly stage: OocFeedbackStage;
+  readonly branch?: string | undefined;
+  readonly participant_id?: string | undefined;
   readonly model: string;
   readonly overall_assessment: string;
   readonly items: readonly OocFeedbackItem[];
@@ -85,7 +88,7 @@ const oocCategorySchema = z.enum([
 
 const oocSeveritySchema = z.enum(["blocker", "major", "minor", "suggestion"]);
 
-const oocItemSchema = z.strictObject({
+export const oocItemSchema = z.strictObject({
   category: oocCategorySchema,
   severity: oocSeveritySchema,
   title: z.string().trim().min(1).max(160),
@@ -125,16 +128,60 @@ export class OocFeedbackStore {
     this.filePath = filePath;
   }
 
+  defer(context: CollectOocFeedbackContext & { readonly participant_id: string }): void {
+    if (this.readAll({ seatId: context.seat_id, roundId: context.round_id, stage: context.stage })
+      .some(record => record.participant_id === context.participant_id)) return;
+    if (this.pending().some(job => job.campaign_id === context.campaign_id && job.participant_id === context.participant_id &&
+      job.round_id === context.round_id && job.stage === context.stage)) return;
+    this.writeJob({ context });
+  }
+
+  pending(): (CollectOocFeedbackContext & { readonly participant_id: string })[] {
+    const file = this.filePath + ".jobs.jsonl";
+    if (!existsSync(file)) return [];
+    const completed = new Set(this.readAll().map(record => JSON.stringify(
+      [record.campaign_id, record.participant_id, record.round_id, record.stage])));
+    const jobs = new Map<string, CollectOocFeedbackContext & { readonly participant_id: string }>();
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line) continue;
+      const { context } = JSON.parse(line) as { context?: CollectOocFeedbackContext & { participant_id: string } };
+      if (!context) continue;
+      const key = JSON.stringify([context.campaign_id, context.participant_id, context.round_id, context.stage]);
+      if (!completed.has(key)) jobs.set(key, context);
+    }
+    return [...jobs.values()];
+  }
+
+  recordFailure(context: Pick<CollectOocFeedbackContext, "seat_id" | "round_id" | "stage">): void {
+    this.writeJob({ failure: context.stage, seat_id: context.seat_id, round_id: context.round_id, at: new Date().toISOString() });
+  }
+
+  private writeJob(job: unknown): void {
+    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
+    appendFileSync(this.filePath + ".jobs.jsonl", JSON.stringify(job) + "\n", { encoding: "utf8", mode: 0o600 });
+  }
+
   append(record: OocFeedbackRecord): void {
     mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
     appendFileSync(this.filePath, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600 });
     chmodSync(this.filePath, 0o600);
   }
 
+  report(session: Omit<OocFeedbackRecord, "feedback_id" | "overall_assessment" | "items" | "created_at">,
+    requestId: string, item: OocFeedbackItem): { feedback_id: string } {
+    const feedback_id = "ooc-" + createHash("sha256").update(JSON.stringify(
+      [session.campaign_id, session.branch, session.participant_id, session.seat_id, session.stage, session.round_id, requestId],
+    )).digest("hex");
+    if (!this.readAll({ seatId: session.seat_id, roundId: session.round_id }).some(row => row.feedback_id === feedback_id)) {
+      this.append({ ...session, feedback_id, overall_assessment: item.title, items: [item], created_at: new Date().toISOString() });
+    }
+    return { feedback_id };
+  }
+
   readAll(filter?: {
     readonly seatId?: string | undefined;
     readonly roundId?: string | undefined;
-    readonly stage?: "post_decision" | "post_turn" | undefined;
+    readonly stage?: OocFeedbackStage | undefined;
     readonly category?: OocFeedbackCategory | undefined;
     readonly severity?: OocFeedbackSeverity | undefined;
   }): readonly OocFeedbackRecord[] {
@@ -165,7 +212,7 @@ export class OocFeedbackStore {
 
   aggregate(filter?: {
     readonly roundId?: string | undefined;
-    readonly stage?: "post_decision" | "post_turn" | undefined;
+    readonly stage?: OocFeedbackStage | undefined;
   }): OocFeedbackReport {
     const records = this.readAll(filter);
     const byCategory: Record<string, number> = {};
@@ -299,6 +346,7 @@ export class OocFeedbackStore {
 }
 
 export interface CollectOocFeedbackContext {
+  readonly participant_id?: string | undefined;
   readonly campaign_id: string;
   readonly seat_id: string;
   readonly country?: string | undefined;
@@ -331,14 +379,19 @@ export interface CollectOocFeedbackParams {
 export async function collectOocFeedback(
   params: CollectOocFeedbackParams,
 ): Promise<{ readonly record: OocFeedbackRecord; readonly usage: ModelUsage }> {
-  const timeout = AbortSignal.timeout(params.timeoutMs ?? 60_000);
+  const timeoutMs = params.timeoutMs ?? 60_000;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const { participant_id, ...modelContext } = params.context;
   const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
 
   const stageNote = params.context.stage === "post_decision"
     ? "\n\n【当前阶段说明：post_decision（提交刚完成、GM 尚未裁决）】此时 GM 还未转译和模拟结算，没有逐条裁定或结算后状态增量属于正常时序，请勿将“缺少逐条裁定回执/结算后 delta”反馈为故障；请重点反馈信息查询权限、数字量纲、工具报错、提示清晰度与指令表达受阻。"
-    : "\n\n【当前阶段说明：post_turn（回合已结算）】本轮已执行 GM 转译、模拟与提交，请结合传入的 gm_rulings、unmapped_orders 与 receipt_summary，重点反馈指令被延后/拒收原因、引擎机制缺口或结算数值异常。";
+    : "\n\n【当前阶段说明：post_turn（回合已结算）】从 receipt_summary 的 decisions、facts 和 summary 核对本席结果。延后或拒绝的可见理由在 decisions[].ruling.reason。offline_default 表示正式单未进入裁定，submission_failure 存在时说明已知原因。请反馈执行缺口、可核对的数值异常与回执易用性。";
 
   const reply = await callModel({
+    priority: "background",
+    task: "feedback",
+    deadlineMs: Date.now() + timeoutMs,
     baseUrl: params.baseUrl,
     apiKey: params.apiKey,
     signal,
@@ -347,7 +400,7 @@ export async function collectOocFeedback(
       model: params.model,
       messages: [
         { role: "system", content: OOC_FEEDBACK_SYSTEM_PROMPT + stageNote },
-        { role: "user", content: JSON.stringify(params.context) },
+        { role: "user", content: JSON.stringify(modelContext) },
       ],
       jsonObject: true,
       apiFormat: params.apiFormat,
@@ -396,6 +449,7 @@ export async function collectOocFeedback(
   const record: OocFeedbackRecord = {
     feedback_id: feedbackId,
     campaign_id: params.context.campaign_id,
+    ...(participant_id ? { participant_id } : {}),
     seat_id: params.context.seat_id,
     ...(params.context.country !== undefined ? { country: params.context.country } : {}),
     round_id: params.context.round_id,

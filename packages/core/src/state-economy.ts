@@ -81,6 +81,7 @@ export type BudgetLine =
 export interface StandingBudget {
   budget_id: Id;
   enacted_case_id: Id | null;
+  legislative_matter_id?: Id;
   effective_from_month: number;
   expires_after_month: number | null;
   treasury_id: Id;
@@ -214,10 +215,6 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
   const wagePriorityZones = new Set<Id>(override?.labor_market?.wage_priority_zones ?? []);
   const minReserveRatio: Amounts = {};
   const reserves: ReservePolicy[] = [...(override?.reserves ?? [])];
-  let ltvLimit = override?.ltv_limit;
-  let depositInsurance = override?.deposit_insurance;
-  let banInventory = override?.ban_inventory_investment;
-  let banPortfolio = override?.ban_portfolio_exchange;
   let fxMarket = override?.fx_market;
 
   const regimesByCurrency: Record<Id, "floating" | "managed" | "fixed"> = {};
@@ -230,10 +227,6 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
       minimumWages[zoneId] = Math.max(minimumWages[zoneId] ?? 0, wage);
     }
     for (const zoneId of regime.regulation.wage_priority_zones ?? []) wagePriorityZones.add(zoneId);
-    if (regime.regulation.ltv_limit !== undefined && ltvLimit === undefined) ltvLimit = regime.regulation.ltv_limit;
-    if (regime.central_bank.deposit_insurance && depositInsurance === undefined) depositInsurance = true;
-    if (regime.regulation.ban_inventory_investment && banInventory === undefined) banInventory = true;
-    if (regime.regulation.ban_portfolio_exchange && banPortfolio === undefined) banPortfolio = true;
     for (const rule of regime.regulation.reserve_rules ?? []) {
       if (!reserves.some(existing => existing.mandate_id === rule.mandate_id && existing.good_id === rule.good_id)) {
         reserves.push(rule);
@@ -266,10 +259,6 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
     const decree = zone.decree!;
     if (decree.minimum_wage > 0) minimumWages[zone.id] = Math.max(minimumWages[zone.id] ?? 0, decree.minimum_wage);
     if (decree.wage_priority) wagePriorityZones.add(zone.id);
-    if (decree.ltv_limit !== undefined && ltvLimit === undefined) ltvLimit = decree.ltv_limit;
-    if (decree.deposit_insurance && depositInsurance === undefined) depositInsurance = true;
-    if (decree.ban_inventory_investment && banInventory === undefined) banInventory = true;
-    if (decree.ban_portfolio_exchange && banPortfolio === undefined) banPortfolio = true;
     if (decree.min_reserve_ratio > 0) {
       for (const actor of orderedValues(world.actors)) {
         if (actor.actor_type === "credit_pool" && actor.market_zone_id === zone.id) {
@@ -311,12 +300,9 @@ export function resolveDynamicPolicies(world: WorldState, override?: EconomyPoli
     minReserveRatio[poolId] = ratio;
   }
 
+  // Transactions resolve these unkeyed restrictions from their own market decree.
   return {
     ...override,
-    ...(ltvLimit !== undefined && { ltv_limit: ltvLimit }),
-    ...(depositInsurance !== undefined && { deposit_insurance: depositInsurance }),
-    ...(banInventory !== undefined && { ban_inventory_investment: banInventory }),
-    ...(banPortfolio !== undefined && { ban_portfolio_exchange: banPortfolio }),
     ...(orderedKeys(minReserveRatio).length ? { minimum_reserve_ratio: minReserveRatio } : {}),
     ...(reserves.length ? { reserves } : {}),
     ...(fxMarket ? { fx_market: fxMarket } : {}),
@@ -442,9 +428,18 @@ export function plannedMonthlyBudgetOutlay(world: WorldState, regime: CountryEco
   return total;
 }
 
-/** Execute pre-market standing budget cash outlays (military pay, public services, social transfers, local grants, public-works wages) and return market procurement bids. */
+export interface BudgetCoverage {
+  country_id: Id;
+  treasury_id: Id;
+  month: number;
+  military_personnel_represented: number;
+  relief_groups_paid: number;
+  relief_population_represented: number;
+}
+
+/** Execute pre-market standing budget cash outlays and return market procurement bids. */
 export function executeStandingBudgets(
-  world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
+  world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal, coverage?: BudgetCoverage[],
 ): FreightBid[] {
   const regimes = world.state_economy;
   if (!regimes || world.economy_month === undefined) return [];
@@ -458,6 +453,8 @@ export function executeStandingBudgets(
     if (!isBudgetActive(world, budget)) continue;
     const treasury = world.actors[budget.treasury_id];
     if (!treasury || treasury.actor_type !== "organization") continue;
+    const paidForces = new Map<Id, number>();
+    const paidReliefGroups = new Map<Id, number>();
 
     // Reserve cash for maturing bond interest/principal before discretionary spending
     let bondServiceReserve = 0;
@@ -478,6 +475,7 @@ export function executeStandingBudgets(
       if (line.kind === "military_upkeep") {
         let requested = 0;
         let paidTotal = 0;
+        const priorReservation = reservedForBids;
         const forces = orderedValues(world.military_forces).filter(f => f.headcount > 0 && world.actors[f.owner_org_id]?.country_id === countryId);
         for (const force of forces) {
           const pop = world.actors[force.pop_id];
@@ -488,6 +486,7 @@ export function executeStandingBudgets(
           const pay = transferMoney(world, treasury, pop, Math.min(due, availableForBudget()), "public_payroll", journal, `MILPAY/${force.id}`);
           pop.tick_wage_income += pay;
           paidTotal += pay;
+          if (pay > 0 && coverage) paidForces.set(force.id, force.headcount);
           capLeft -= pay;
         }
         for (const goodId of orderedKeys(line.supply_goods ?? {})) {
@@ -509,7 +508,7 @@ export function executeStandingBudgets(
         }
         if (tracker) {
           tracker.spend_military += paidTotal;
-          tracker.fiscal_shortfall += Math.max(0, requested - paidTotal - reservedForBids);
+          tracker.fiscal_shortfall += Math.max(0, requested - paidTotal - (reservedForBids - (coverage ? priorReservation : 0)));
         }
       } else if (line.kind === "public_service") {
         let requested = 0;
@@ -549,6 +548,7 @@ export function executeStandingBudgets(
           const pay = transferMoney(world, treasury, pop, Math.min(due, availableForBudget()), "social_transfer", journal, `WELFARE/${pop.id}`);
           pop.tick_claim_income += pay;
           paidTotal += pay;
+          if (pay > 0 && coverage) paidReliefGroups.set(pop.id, population(pop));
           capLeft -= pay;
         }
         if (tracker) {
@@ -626,6 +626,10 @@ export function executeStandingBudgets(
       }
     }
 
+    coverage?.push({ country_id: countryId, treasury_id: treasury.id, month,
+      military_personnel_represented: [...paidForces.values()].reduce((total, headcount) => total + headcount, 0),
+      relief_groups_paid: paidReliefGroups.size,
+      relief_population_represented: [...paidReliefGroups.values()].reduce((total, headcount) => total + headcount, 0) });
     if (tracker && tracker.fiscal_shortfall > QUANTITY_EPSILON) {
       world.op_log.push({
         op_id: `FISCAL/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
@@ -1080,7 +1084,6 @@ export function settleMarketFiscalEffects(
 
   for (const fill of logistics.filledOrders) {
     const buyer = world.actors[fill.bid.buyer_id];
-    const seller = world.actors[fill.seller_id];
     if (buyer) {
       const bTracker = trackers.get(buyer.country_id);
       if (bTracker) {
@@ -1089,7 +1092,7 @@ export function settleMarketFiscalEffects(
         else if (fill.bid.purpose.startsWith("budget_military/")) bTracker.spend_military += fill.paid;
       }
       // Move delivered reserve-tagged budget procurement into isolated_reserves if arrived locally
-      if (fill.bid.purpose.startsWith("budget_procurement/") && fill.bid.purpose.endsWith("/reserve")) {
+      if (!fill.physical && fill.bid.purpose.startsWith("budget_procurement/") && fill.bid.purpose.endsWith("/reserve")) {
         const moveQty = Math.min(fill.qty, amount(buyer.inventory, fill.bid.good_id));
         if (moveQty > QUANTITY_EPSILON) {
           const basis = withdrawInventoryCost(world, buyer, fill.bid.good_id, moveQty, "inventory");
@@ -1098,14 +1101,17 @@ export function settleMarketFiscalEffects(
         }
       }
     }
+  }
+  for (const sale of logistics.saleReceipts) {
+    const seller = world.actors[sale.seller_id];
     if (!seller) continue;
-    const good = world.commodities[fill.bid.good_id];
+    const good = world.commodities[sale.good_id];
     if (!good) continue;
     const sellerZone = world.market_zones[seller.market_zone_id];
     if (sellerZone?.decree) {
       const rate = sellerZone.decree.tax_code.sales_tax_by_good?.[good.id] ?? sellerZone.decree.tax_code.sales_tax_by_tier?.[good.tier] ?? 0;
       if (rate > 0) {
-        collectMarketTax(world, seller, sellerZone.id, fill.seller_received * rate, `SALES/${good.id}`,
+        collectMarketTax(world, seller, sellerZone.id, sale.seller_received * rate, `SALES/${good.id}`,
           journal, marketTrackers, trackers, "sales");
       }
       continue;
@@ -1116,7 +1122,7 @@ export function settleMarketFiscalEffects(
     if (!treasury || seller.id === treasury.id || !sameCurrency(world, seller, treasury)) continue;
     const rate = regime.tax_code.sales_tax_by_good?.[good.id] ?? regime.tax_code.sales_tax_by_tier?.[good.tier] ?? 0;
     if (!(rate > 0)) continue;
-    const paid = transferMoney(world, seller, treasury, fill.seller_received * rate, "tax", journal, `SALES/${good.id}`);
+    const paid = transferMoney(world, seller, treasury, sale.seller_received * rate, "tax", journal, `SALES/${good.id}`);
     treasury.tick_claim_income += paid;
     const tracker = trackers.get(seller.country_id);
     if (tracker) tracker.tax_sales += paid;
@@ -1134,8 +1140,8 @@ export function collectDirectStateTaxes(
   if (!orderedKeys(regimes).length && !hasDecrees) return;
 
   const revenueByOperator = new Map<Id, number>();
-  for (const fill of logistics.filledOrders) {
-    revenueByOperator.set(fill.seller_id, (revenueByOperator.get(fill.seller_id) ?? 0) + fill.seller_received);
+  for (const sale of logistics.saleReceipts) {
+    revenueByOperator.set(sale.seller_id, (revenueByOperator.get(sale.seller_id) ?? 0) + sale.seller_received);
   }
   const costByOperator = new Map<Id, number>();
   for (const row of production) {

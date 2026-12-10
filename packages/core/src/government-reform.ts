@@ -451,16 +451,27 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         break;
       }
       case "enact_budget": {
+        const previous = world.state_economy?.[change.country]?.budget;
         if (item.budget !== null) {
           const treasury = lookup(world.actors, item.budget.treasury_id);
           requireRule((enacted || change.mode === "initialize") && treasury?.actor_type === "organization" && treasury.country_id === change.country,
             "state_economy/budget", "预算案须经批准程序且国库账户属于本国");
+          const matterId = item.budget.legislative_matter_id;
+          const matter = matterId && lookup(world.politics?.matters ?? {}, matterId);
+          requireRule(change.mode === "initialize" || (!matterId && !previous?.legislative_matter_id) ||
+            (matter && matterId !== previous?.legislative_matter_id && matter.kind === "budget" &&
+              matter.budget_authority === "standing_budget" && matter.phase === "enacted" &&
+              world.politics?.jurisdictions[matter.jurisdiction]?.country === change.country &&
+              item.budget.lines.reduce((sum, line) => sum + line.monthly_cap, 0) <= (matter.budget ?? 0)),
+            "state_economy/budget", "预算生效或修订须关联同国已生效的国库预算案");
           ensureRegime(world, change.country).budget = {
             ...JSON.parse(canonicalizeJson(item.budget)),
             enacted_case_id: enacted?.id ?? item.budget.enacted_case_id,
           };
         } else {
           requireRule(enacted || change.mode === "initialize", "state_economy/budget", "终止预算须经批准程序");
+          requireRule(!previous?.legislative_matter_id || change.mode === "initialize", "state_economy/budget",
+            "法定预算应以新预算案或预算期限结束");
           ensureRegime(world, change.country).budget = null;
         }
         break;

@@ -537,3 +537,33 @@ dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 }
 .agent-context-ooc-card p, .agent-context-ooc-card ul { margin: 0; }
 .agent-context-ooc-card ul { padding-left: 1.15rem; display: grid; gap: .22rem; }
+
+.freight-window { width: min(760px, calc(100% - 1.8rem)); }
+.transport-map-window { top: 4rem; left: .9rem; width: min(23rem, calc(100% - 1.8rem)); max-height: min(78vh, 48rem); }
+.transport-map-window .window-body { display: grid; gap: .65rem; }
+.transport-map-controls { display: flex; flex-wrap: wrap; gap: .4rem; }
+.transport-map-controls button[aria-pressed="true"] { background: #486676; color: #fff; }
+.transport-map-controls select { max-width: 100%; }
+.transport-map-legend { margin: 0; font-size: .8rem; color: var(--muted); }
+.transport-map-rows { display: grid; gap: .35rem; }
+.transport-map-rows .entity-row { width: 100%; white-space: normal; text-align: left; }
+@media (max-width: 620px) {
+  .transport-map-window { top: 3.75rem; left: .5rem; width: min(20rem, calc(100% - 1rem)); max-height: 45vh; }
+}
+.freight-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.freight-filters input { width: min(12rem, 100%); }
+#freight-workbench > output { display: block; margin: .55rem 0; color: var(--muted); font-size: .78rem; }
+.freight-columns { display: grid; grid-template-columns: minmax(10rem, .8fr) minmax(0, 1.4fr); gap: .7rem; align-items: start; }
+.freight-columns > div:first-child { display: grid; gap: .28rem; }
+.freight-detail { padding-left: .65rem; border-left: 1px solid var(--line); overflow-wrap: anywhere; }
+.freight-detail h3, .freight-detail p { margin-top: 0; }
+.freight-detail h4 { margin: .7rem 0 .3rem; color: var(--muted); }
+.freight-detail dl { display: grid; grid-template-columns: minmax(4.8rem, auto) 1fr; gap: .3rem .6rem; }
+.freight-detail dt { color: var(--muted); }
+.freight-detail dd { margin: 0; }
+.freight-detail ul { margin: .15rem 0 .6rem; padding-left: 1rem; }
+@media (max-width: 560px) {
+  .freight-columns { grid-template-columns: minmax(0, 1fr); }
+  .freight-detail { padding: .6rem 0 0; border-left: 0; border-top: 1px solid var(--line); }
+  .layer-toggles { flex-wrap: wrap; }
+}

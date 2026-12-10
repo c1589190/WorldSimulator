@@ -33,6 +33,7 @@ export interface Fill extends BuyIntent {
 }
 
 export interface MarketClearing {
+  readonly economy_month?: number;
   readonly zone_id: Id;
   readonly good_id: Id;
   readonly price: number;

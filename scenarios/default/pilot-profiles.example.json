@@ -1,0 +1,25 @@
+{
+  "government:DE/DE/head": {
+    "model": "gpt-6.1-terra",
+    "api_format": "responses",
+    "stream": true
+  },
+  "government:GB/GB/premier": {
+    "model": "gpt-6.1-terra",
+    "api_format": "responses",
+    "stream": true
+  },
+  "government:US/US/head": {
+    "model": "gemini-3.8-flash",
+    "api_format": "chat_completions"
+  },
+  "government:FR/FR/premier": {
+    "model": "deepseek-flash",
+    "api_format": "chat_completions"
+  },
+  "actor:GB/Conservative": {
+    "model": "gpt-6.1-terra",
+    "api_format": "responses",
+    "stream": true
+  }
+}

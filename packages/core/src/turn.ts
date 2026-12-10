@@ -3,7 +3,7 @@ import { investInCapacity, payPlantMaintenance } from "./capital-accumulation.js
 import { takeBalances, verifyTurn } from "./audit.js";
 import { settleClaims } from "./claims.js";
 import { commodityPositions } from "./commodity-positions.js";
-import { CommandRejection, executeCommand, type ApplyPhase, type CommandContext, type CommandReceipt, type WorldCommand } from "./commands.js";
+import { CommandGate, CommandRejection, executeCommand, orderWorldCommands, type ApplyPhase, type CommandContext, type CommandReceipt, type WorldCommand } from "./commands.js";
 import { applyProvinceMarkets, bindRailwayPaths } from "./control.js";
 import type { Amounts, Id } from "./domain.js";
 import { resolveDebts } from "./debt.js";
@@ -26,11 +26,14 @@ import { resolveMarketDecree } from "./market-decree.js";
 import {
   collectDirectStateTaxes, executeStandingBudgets, finalizeFiscalSnapshots, fundTreasuryDeficits, initFiscalTrackers,
   initMarketTrackers, resolveDynamicPolicies, serviceLolrAdvances, serviceSovereignBonds, settleMarketFiscalEffects,
-  updateBankInterestRates,
+  updateBankInterestRates, type BudgetCoverage,
 } from "./state-economy.js";
 import type { MapTopology } from "./spatial.js";
 import { addAmount, amount, copyWorld, orderedKeys, orderedValues } from "./state.js";
 import { validateOpening } from "./validate.js";
+import { freightDayMonth } from "./waterborne.js";
+import { berthRecords, transportCommitments } from "./transport-records.js";
+import { useUnitSupply } from "./military-supply.js";
 
 export interface TurnOptions {
   readonly commands?: readonly WorldCommand[];
@@ -40,10 +43,15 @@ export interface TurnOptions {
   readonly demographics?: boolean;
   readonly policies?: EconomyPolicies;
   readonly recordRouteFlows?: boolean;
+  readonly transport_record_version?: 1 | 2;
+  readonly unit_supply?: "accounted" | "network-v1";
   readonly next_date?: string;
   readonly economy_version?: "dynamic-market-v2";
   readonly start_date?: string;
-  readonly months?: 1 | 3;
+  readonly months?: 1 | 2 | 3;
+  readonly trade_agreements?: readonly import("./trade-agreement.js").EffectiveTradeAgreement[];
+  readonly fiscal_command_version?: 2;
+  readonly fiscal_accounting_version?: 2;
 }
 
 export interface TurnPreview {
@@ -52,6 +60,7 @@ export interface TurnPreview {
   readonly preview_digest: string;
   readonly receipts: readonly CommandReceipt[];
   readonly journal: readonly LedgerEntry[];
+  readonly budget_coverage?: readonly BudgetCoverage[];
   readonly conservation: Readonly<Amounts>;
   readonly months?: readonly { month: number; date: string; state_hash: string; conservation: Readonly<Amounts> }[];
   readonly markets: readonly MarketClearing[];
@@ -74,13 +83,26 @@ function nextMonth(date: string, months: number): string {
 }
 
 export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOptions = {}): Promise<TurnPreview> {
-  const commands = options.commands ?? [];
+  const version = options.transport_record_version;
+  if (version !== undefined && version !== 1 && version !== 2) throw new Error("未知运输记录版本");
+  if (options.unit_supply !== undefined && options.unit_supply !== "accounted" && options.unit_supply !== "network-v1") {
+    throw new Error("未知部队补给规则");
+  }
+  if (options.unit_supply && options.economy_version !== "dynamic-market-v2") throw new Error("部队补给须使用自然月动态经济");
+  const proposed = options.commands ?? [];
+  const commands = proposed.some(command => command.requires_commands?.length) ? orderWorldCommands(proposed) : proposed;
   if (options.economy_version !== "dynamic-market-v2") {
+    if (base.freight_network) throw new Error("实体货运须在自然月动态结算中运行");
     if (base.economy_month !== undefined) throw new Error("月度经济节点须沿用动态规则版本");
     if (commands.some(command => command.economic_substep !== undefined)) throw new Error("月度生效期须使用动态经济规则");
-    return simulatePeriod(base, options);
+    return simulatePeriod(base, commands === proposed ? options : { ...options, commands });
   }
   if (!options.start_date) throw new Error("动态经济缺少期初日期");
+  if (base.waterborne) {
+    const month = (base.economy_month ?? base.tick * 3) + 1;
+    const openingDay = Date.parse(options.start_date + "T00:00:00Z") / 86_400_000;
+    if (freightDayMonth(base.waterborne.epoch_day, openingDay) !== month) throw new Error("航次日历与经济结算日期不一致");
+  }
   const periodCount = options.months ?? 3;
   const seen = new Set<Id>();
   for (const command of commands) {
@@ -91,6 +113,7 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
     seen.add(command.cmd_id);
   }
   const periods: TurnPreview[] = [];
+  const priorReceipts = new Map<Id, CommandReceipt>();
   const months: NonNullable<TurnPreview["months"]>[number][] = [];
   let snapshot = base;
   for (let index = 0; index < periodCount; index++) {
@@ -99,8 +122,9 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
       const period = await simulatePeriod(snapshot, {
         ...options, next_date: date, commands: commands.filter(command => (command.economic_substep ?? 1) === index + 1),
         demographics: index === periodCount - 1 && (options.demographics ?? false),
-      }, index === 0);
+      }, index === 0, priorReceipts);
       snapshot = period.snapshot;
+      for (const receipt of period.receipts) priorReceipts.set(receipt.cmd_id, receipt);
       periods.push(period);
       months.push({ date, month: snapshot.economy_month!, state_hash: period.state_hash, conservation: period.conservation });
     } catch (error) {
@@ -114,26 +138,46 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
   for (const period of periods) for (const [key, delta] of Object.entries(period.conservation)) {
     if (key !== "tick") metrics[key] = Math.max(metrics[key] ?? 0, delta);
   }
+  const facilityLoads = periods.flatMap(period => period.logistics.facility_loads ?? []);
+  const journeyEvents = periods.flatMap(period => period.logistics.journey_events ?? []);
+  const reservations = periods.flatMap(period => period.logistics.reservations ?? []);
+  const voyageEvents = periods.flatMap(period => period.logistics.voyage_events ?? []);
+  const supplyReceipts = periods.flatMap(period => period.logistics.supply_receipts ?? []);
   const logistics: LogisticsResult = {
     dispatches: periods.flatMap(period => period.logistics.dispatches),
     arrivals: periods.flatMap(period => period.logistics.arrivals),
     diagnostics: periods.flatMap(period => period.logistics.diagnostics),
     candidates_examined: periods.reduce((sum, period) => sum + (period.logistics.candidates_examined ?? 0), 0),
     ...(options.recordRouteFlows && { route_flows: periods.flatMap(period => period.logistics.route_flows ?? []) }),
+    ...(facilityLoads.length ? { facility_loads: facilityLoads } : {}),
+    ...(journeyEvents.length ? { journey_events: journeyEvents } : {}),
+    ...(reservations.length ? { reservations } : {}),
+    ...(voyageEvents.length ? { voyage_events: voyageEvents } : {}),
+    ...(version === 2 ? { transport_operations: periods.flatMap(period => period.logistics.transport_operations ?? []),
+      transport_commitments: last.logistics.transport_commitments ?? [] } : {}),
+    ...(supplyReceipts.length ? { supply_receipts: supplyReceipts } : {}),
+    ...(options.unit_supply ? { unit_supply: periods.flatMap(period => period.logistics.unit_supply ?? []) } : {}),
     ...(base.monetary && { settlements: periods.flatMap(period => period.logistics.settlements ?? []) }),
   };
   const preview_digest = await hashCanonicalJson({ months, periods: periods.map(period => period.preview_digest) });
   return {
     ...last, preview_digest, months, conservation, logistics, receipts: periods.flatMap(period => period.receipts),
     journal: periods.flatMap(period => period.journal.map(entry => ({ ...entry, month: period.snapshot.economy_month! }))),
-    markets: periods.flatMap(period => period.markets),
+    ...(options.fiscal_accounting_version === 2 && {
+      budget_coverage: periods.flatMap(period => period.budget_coverage ?? []),
+    }),
+    markets: periods.flatMap(period => options.fiscal_command_version === 2
+      ? period.markets.map(row => ({ ...row, economy_month: period.snapshot.economy_month! })) : period.markets),
   };
 }
 
-async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions, first = true): Promise<TurnPreview> {
+async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions, first = true,
+  priorReceipts: ReadonlyMap<Id, CommandReceipt> = new Map()): Promise<TurnPreview> {
   const opening = copyWorld(base);
   validateOpening(opening);
   const world = copyWorld(opening);
+  if (options.trade_agreements?.length) world.trade_agreements = [...options.trade_agreements];
+  else if (options.trade_agreements) delete world.trade_agreements;
   const baseline = takeBalances(opening);
   const journal: Journal = [];
   const receipts: CommandReceipt[] = [];
@@ -147,10 +191,23 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   }
 
   const commandFxPressures: FxPressure[] = [];
+  const executed = new Map<Id, CommandReceipt>();
   function execute(phase: ApplyPhase, logistics?: SeasonLogistics) {
     for (const command of commands) {
       if (command.apply_phase !== phase) continue;
-      const receipt = executeCommand(world, command, options.authority ?? { seats: {} }, journal, options.substrate, logistics, commandFxPressures);
+      const dependencyFailed = command.requires_commands?.some(id =>
+        (executed.get(id) ?? priorReceipts.get(id))?.status !== "applied");
+      const authority = options.authority ?? { seats: {} };
+      let receipt: CommandReceipt;
+      if (dependencyFailed) {
+        CommandGate.validate(world, command, authority);
+        receipt = { cmd_id: command.cmd_id, source_ruling_id: command.source_ruling_id, apply_phase: phase,
+          effective_tick: world.tick, requested_qty: "qty" in command.payload && typeof command.payload.qty === "number" ? command.payload.qty : 1,
+          approved_qty: 0, applied_qty: 0, status: "no_effect", details: { reason: "dependency_not_fulfilled" } };
+      } else {
+        receipt = executeCommand(world, command, authority, journal, options.substrate, logistics, commandFxPressures, options.fiscal_command_version);
+      }
+      executed.set(command.cmd_id, receipt);
       receipts.push(world.economy_month === undefined ? receipt : { ...receipt, economy_month: world.economy_month });
     }
   }
@@ -195,10 +252,14 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     updateBankInterestRates(world);
     processBankRuns(world, effectivePolicies ?? {}, journal, fiscalTrackers, false);
   }
-  const earlyLogistics = dynamic ? new SeasonLogistics(world, journal, options.logisticsPolicy ?? "net_margin", options.recordRouteFlows) : undefined;
+  const transportV2 = options.transport_record_version === 2;
+  const earlyLogistics = dynamic ? new SeasonLogistics(world, journal,
+    options.logisticsPolicy ?? "net_margin", options.recordRouteFlows, transportV2,
+    options.unit_supply !== undefined, options.unit_supply === "network-v1") : undefined;
   earlyLogistics?.arrive();
   if (dynamic) fundTreasuryDeficits(world, fiscalTrackers, journal);
-  const budgetBids = dynamic ? executeStandingBudgets(world, fiscalTrackers, journal) : [];
+  const budgetCoverage: BudgetCoverage[] | undefined = options.fiscal_accounting_version === 2 ? [] : undefined;
+  const budgetBids = dynamic ? executeStandingBudgets(world, fiscalTrackers, journal, budgetCoverage) : [];
   allocateAndPayLabor(world, journal, effectivePolicies?.labor_market ?? (dynamic ? {} : undefined));
 
   const production = produce(world, journal, (unit, recipe, scale) => trainCohorts(world, unit, recipe, scale, journal),
@@ -222,7 +283,8 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   }
 
   initializeMarketQuotas(world);
-  const logistics = earlyLogistics ?? new SeasonLogistics(world, journal, options.logisticsPolicy ?? "net_margin", options.recordRouteFlows);
+  const logistics = earlyLogistics ?? new SeasonLogistics(world, journal,
+    options.logisticsPolicy ?? "net_margin", options.recordRouteFlows, transportV2);
   execute("stage4_logistics", logistics);
   if (!dynamic) logistics.arrive();
   releaseAdaptiveReserves(world, effectivePolicies?.reserves ?? [], journal, logistics);
@@ -237,6 +299,13 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     portfolio.length || fx ? projected => { fxPressure = exchangePortfolioBalances(world, portfolio, projected, journal); } : undefined,
     allocation ?? (positions?.length ? commodityPositions(world, positions, journal) : undefined), effectivePolicies?.procurement,
     effectivePolicies?.open_offer, budgetBids);
+  logistics.finishWaterborneMonth();
+  if (transportV2) {
+    const month = world.economy_month ?? world.tick;
+    const berths = berthRecords(world, month);
+    logistics.result.transport_operations!.push(...berths.used);
+    logistics.result.transport_commitments = [...transportCommitments(world, month), ...berths.committed];
+  }
   if (dynamic) settleMarketFiscalEffects(world, logistics, fiscalTrackers, journal, marketTrackers);
   for (const actor of orderedValues(world.actors)) {
     if (actor.actor_type !== "organization" || !actor.stock_spoilage_rates) continue;
@@ -277,6 +346,9 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     drawHouseholdStock(world, journal);
   }
   consumeAndSave(world, markets, journal);
+  logistics.releaseLateWarehouseReceipts();
+  if (options.unit_supply) logistics.result.unit_supply = useUnitSupply(world, opening, logistics.result.supply_receipts ?? [],
+    journal, options.unit_supply === "network-v1");
   if (effectivePolicies?.distress_credit) offerDistressCredit(world, journal);
 
   resolveDebts(world, journal);
@@ -314,5 +386,6 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     state_hash, commands, receipts, conservation, markets, logistics: logistics.result, accounts,
     demographics: options.demographics ?? false, policies: options.policies ?? null, logistics_policy: options.logisticsPolicy ?? "net_margin",
   });
-  return { snapshot, state_hash, preview_digest, receipts, journal, conservation, markets, logistics: logistics.result, accounts };
+  return { snapshot, state_hash, preview_digest, receipts, journal, conservation, markets, logistics: logistics.result, accounts,
+    ...(budgetCoverage ? { budget_coverage: budgetCoverage } : {}) };
 }

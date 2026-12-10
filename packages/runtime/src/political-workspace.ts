@@ -25,7 +25,9 @@ export function agendaFor(head: TimelineNode, actor: string, id: string): Politi
     const name = people?.[seat.person]?.name;
     return name ? [[seat.person, name] as const] : [];
   });
-  return { ...docket, fingerprint: digest(docket), ...(names.length ? { seat_names: Object.fromEntries(names) } : {}) };
+  const matterCountry = state?.jurisdictions[matter.jurisdiction]?.country;
+  return { ...docket, ...(matterCountry ? { country: matterCountry } : {}), fingerprint: digest(docket),
+    ...(names.length ? { seat_names: Object.fromEntries(names) } : {}) };
 }
 
 export interface PoliticalSubmission {
@@ -60,6 +62,12 @@ export class PoliticalWorkspace {
         state: registered.has(row.record.id) ? "registered" as const :
           this.store.hasAncestor(head.node_hash, row.base) &&
           agendaFor(head, row.record.actor, matter)?.fingerprint === row.fingerprint ? "pending" as const : "stale" as const }));
+  }
+
+  publishedSubmissions(message: SeatMessage) {
+    return this.store.rows(`SELECT record_json FROM political_requests WHERE branch=? AND matter_id=?
+      AND json_extract(record_json, '$.source')=? ORDER BY rowid`, message.branch, message.payload.political!.id, message.message_id)
+      .map(row => ({ record: JSON.parse(String(row.record_json)) as PoliticalRecord, state: "pending" as const }));
   }
 
   submit(head: TimelineNode, message: SeatMessage, request: PoliticalSubmission) {

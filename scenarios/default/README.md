@@ -1,56 +1,85 @@
 # `default` — 1936 统一默认剧本（基线）
 
-本目录是 WorldSimulator 的**统一默认剧本（`default`）**，开局日期锁定为 **1936-01-01（结算期次 0）**。  
-其定位是以同一套数据口径、同一张欧洲底板（`substrate_id: sha256:cce4b4d3...`）、同一套多币种结算与 `state_economy` 政经制度内核，逐步容纳所使用底图中的全部国家。
+本目录是 WorldSimulator 的**统一默认剧本（`default`）**，开局日期锁定为 **1936-01-01（结算期次 0）**。
+其定位是以同一套数据口径、同一张欧洲底板（`substrate_id: sha256:cce4b4d3...`）、同一套多币种结算与 `state_economy` 政经制度内核，统一承载 1936 年欧陆主要国家与美国的多国多代理长周期推演。
 
-本基线版本先行整合了仓库中已有的 **7 个历史国家**（由原 `major-powers-1936` 四大国与 `benelux-1936` 低地三国合并而来），并全部接入了持久化政府—市场制度层（`WorldState.state_economy`）。
+当前基线覆盖 **16 个历史国家 · 37 个市场区 · 13,181 条底图省控制 · 290 个生产单元 · 136 条运输通道 · 16 种本币**，并在 [baseline.json](./baseline.json) 与 [politics.mjs](./politics.mjs) 内置了 **37 个 AI 决策画像**（10 个执行内阁席位 + 27 个政党与地方政治席位；另有 6 个国家由 GM 按既定制度参数代管运行）。
 
-## 当前基线覆盖范围（7 国 · 18 市场区 · 3,013 底图省份 · 7 种本币）
+## 当前基线覆盖范围（16 国）
 
-| 国家 | 本土人口 | 市场区 | 底图省份 | 本币（1935 兑美元） | 议会与宪制特色 | 军事人力总表 |
-| --- | ---: | ---: | ---: | --- | --- | --- |
-| **英国 (GB)** | 46,868,500 | 3 | 540 | GBP (4.9018) | 下院 615 席、上院机构、国民政府内阁、利物浦/格拉斯哥市 | 陆军 196,137 |
-| **美国 (US)** | 127,250,232 | 4 | 52 (+3 本土区) | USD (1.0000) | 众院 435 席 + 参院 96 席、罗斯福内阁、纽约州/市 | 三军 251,799 |
-| **法国 (FR)** | 41,834,923 | 3 | 931 | FRF (0.0660) | 众院 615 席 + 参院 314 席额、赖伐尔内阁、里尔/马赛市 | 陆军 642,875 |
-| **德国 (DE)** | 67,105,000 | 3 | 1,292 | RM (0.4026) | 帝国国会 661 席（单一名单）、帝国政府 | 陆军 480,000 |
-| **比利时 (BE)** | 8,299,940 | 2 | 83 | BEF (0.0337) | 1932 众院 187 席 + **1936-05-24 30 选区 202 席换届公告**、参院 167 席额、王室批准+首相副署程序、安特卫普/列日市 | 陆军 60,000（估） |
-| **荷兰 (NL)** | 8,474,506 | 2 | 109 | NLG (0.6777) | 第二院 14 党 100 席 + 第一院 50 席额、兼任防长/殖民大臣与独立自然人内阁表决程序、阿姆斯特丹/鹿特丹市 | 常勤 6,033（代） |
-| **卢森堡 (LU)** | 296,913 | 1 | 6 | LUF (0.0421) | 众院 54 席 + **国务委员会二读豁免程序**、卢森堡/埃施市 | 志愿连 176（代） |
+| 国家 | 本土人口 | 市场区 | 纳入省份 | 本币 | 下院/单院席额 | 军事人力总表 | AI 席位定位 |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| **美国 (US)** | 127,250,232 | 4 | 52 (+3 本土外区) | USD | 435 | 251,799 | AI 行政席 + 3 政治席 |
+| **苏联 (SU)** | 132,000,000 | 4 | 6,402 | SUR | 600 | 1,300,000 | AI 行政席 + 1 政治席 |
+| **德国 (DE)** | 67,105,000 | 3 | 1,426 | RM | 661 | 480,000 | AI 行政席 + 1 政治席 |
+| **英国 (GB)** | 46,868,500 | 3 | 540 | GBP | 615 | 196,137 | AI 行政席 + 5 政治席 |
+| **意大利 (IT)** | 42,621,000 | 3 | 528 | ITL | 400 | 350,000 | AI 行政席 + 1 政治席 |
+| **法国 (FR)** | 41,834,923 | 3 | 931 | FRF | 615 | 642,875 | AI 行政席 + 6 政治席 |
+| **波兰 (PL)** | 33,823,000 | 2 | 907 | PLN | 208 | 266,000 | AI 行政席 + 1 政治席 |
+| **西班牙 (ES)** | 24,583,000 | 2 | 466 | ESP | 473 | 150,000 | AI 行政席 + 4 政治席 |
+| **捷克斯洛伐克 (CS)** | 15,158,000 | 2 | 325 | CSK | 300 | 140,000 | AI 行政席 + 4 政治席 |
+| **奥地利 (AT)** | 6,760,000 | 1 | 192 | ATS | 59 | 38,000 | AI 行政席 + 1 政治席 |
+| **罗马尼亚 (RO)** | 19,088,000 | 2 | 542 | ROL | 387 | 140,000 | GM 规则代管 |
+| **匈牙利 (HU)** | 8,944,000 | 1 | 198 | HUP | 245 | 35,000 | GM 规则代管 |
+| **荷兰 (NL)** | 8,474,506 | 2 | 109 | NLG | 100 | 6,033 | GM 规则代管 |
+| **比利时 (BE)** | 8,299,940 | 2 | 83 | BEF | 202 | 60,000 | GM 规则代管 |
+| **瑞典 (SE)** | 6,250,500 | 2 | 474 | SEK | 230 | 33,000 | GM 规则代管 |
+| **卢森堡 (LU)** | 296,913 | 1 | 6 | LUF | 54 | 176 | GM 规则代管 |
 
-- **底图进度**：当前欧洲底板（`local_maps/compiled/europe/substrate.json`）共 19,866 个陆地省份，本基线已纳入 **3,013 个省份（15.2%）** 并重算了完整跨境邻接边（含法比、德比、德荷、德卢、比荷、比卢、法卢边界）。
-- **经济与金融**：统一 8 商品体系（小麦、煤、生铁、粗钢、原油、成品油、民用制成品、服务）、4 类住户阶层、各国中央国库 + 央行发行部 + 外汇清算账户 + 本币信贷池 + 地方公库 + 军务总账，并全部配置 `WorldState.state_economy`（多税种、常态预算、央行政策利率/贴现窗/货币化上限/汇率制度、市场监管与重工实物维护）。
-- **国际物流**：打通大西洋海运（1 季在途）与欧陆煤钢铁路网（含比卢零关税经济同盟、鲁尔/洛林/瓦隆/米内特/鹿特丹/安特卫普走廊）。
-- **证据与透明性**：所有史料与公开估算代理均标注于 [evidence.json](./evidence.json) 与 [geography.json](./geography.json)，由 [baseline.json](./baseline.json) 的 `provenance` 字段锁定全部 SHA-256 哈希。
+- **经济与社会制度**：统一 8 商品体系（小麦、煤、生铁、粗钢、原油、成品油、民用制成品、服务）、4 类住户阶层、各国中央国库 + 央行发行部 + 外汇清算账户 + 本币信贷池 + 地方公库 + 军务总账；全部接入 `WorldState.state_economy`（多税种、常态预算与 `target_cash_buffer_months` 主权债发行、央行政策利率/贴现窗/货币化上限/汇率制度、重工实物维护）以及物理 `l1_satisfaction` 与价值加权 `l2_satisfaction` 分离的社会经济满意度/骚乱反馈机制。
+- **国际物流**：打通大西洋海运与欧陆跨国铁路/港口廊道共 **136 条**双向运输通道，所有国际通道已显式绑定各国海关接收组织与从价关税通道。
+- **证据与可重算性**：所有史料与估算参数均登记于 [evidence.json](./evidence.json) 与 [geography.json](./geography.json)，由 [baseline.json](./baseline.json) 的 `provenance` 字段锁定全部 SHA-256 哈希。
+- 德国开局的逐地块归属、市场调整和国内通道审计见[德国地图修订记录](../../docs/reviews/default-1936-germany-map-revision.md)。
 
-## 启动、复建与验收
+## 启动、多 Agent 模拟与验收
+
+### 1. 运行多 Agent 模拟（方案 A 主推入口）
+
+完整参数、混合模型配置模板（[pilot-profiles.example.json](./pilot-profiles.example.json)）、断点续跑、事件等待触发器及只读复盘用法，请直接参考 [多 Agent 模拟使用指南（方案 A）](../../docs/multi-agent-guide.md)：
 
 ```bash
-# 从锁定的 baseline.json 启动默认剧本运行时（默认端口 4140）
+# 快速离线冒烟（DE+GB 两国、1 季度、含活动轮与混合协议测试）
+npm run scenario:default:pilot -- \
+  --mock-llm \
+  --countries DE,GB \
+  --quarters 1 \
+  --profiles scenarios/default/pilot-profiles.example.json \
+  --include-political-seats major \
+  --max-political-per-country 1 \
+  --dir .local/pilot-smoke
+```
+
+### 2. 基础运行、复建、基线审计与全量验收
+
+```bash
+# 仅启动 default 剧本静态开局运行时与 MCP 服务（默认端口 4140）
 npm run scenario:default
 
 # 重新生成并写入 baseline.json（纯离线可复建）
 npm run scenario:default:generate
 
-# 全量校验：来源哈希、7 国人口/兵力/产能/议会/state_economy 对账、
-# GM MCP fixed-v1 两季推演与确定性重放 + dynamic-market-v2 守恒与财政报告
+# 全量校验：来源哈希、16 国人口/兵力/产能/议会/state_economy 对账、
+# GM MCP fixed-v1 两季推演与确定性重放 + dynamic-market-v2 守恒与 48 份财政报告
 npm run scenario:default:verify
+
+# 16 国 12 个自然月动态基线压力审计（验证零异常与严格 SFC 守恒）
+npm run scenario:default:baseline
 ```
 
-配合工作台观战/推演：
+配合工作台只读观战或事后查验 `pilot-runner` 产物（见 [多 Agent 指南第 5 节](../../docs/multi-agent-guide.md#5-工作台联调与事后复盘)）：
 
 ```bash
+npm run scenario:default:pilot -- --serve-only --dir .local/pilot-1936 --port 4140
 npm run build
 WORLDSIM_RUNTIME_URL=http://127.0.0.1:4140 WORLDSIM_MAP_DIR=local_maps/compiled/europe \
   npm run preview -w @worldsim/workbench -- --port 5175
 ```
 
-## 后续补齐底图其余国家的接入规范
+## 后续扩展其余国家的接入规范
 
-`default` 剧本采用按国家键（ISO-2）驱动的声明式结构，新增任意底图国家只需补齐以下 4 处数据并重新执行 `npm run scenario:default:generate && npm run scenario:default:verify`：
+`default` 剧本采用按 ISO-2 国家键驱动的声明式结构，新增任意国家只需补齐以下 4 处并重新执行 `npm run scenario:default:generate && npm run scenario:default:verify && npm run scenario:default:baseline`：
 
 1. [evidence.json](./evidence.json)：按同一 schema 登记该国 1936-01-01 人口、本币与 1935 兑美元汇率、元首/内阁/议会席额、煤/铁/钢/粮/原油年产、军事人力总表及出处。
 2. [geography.json](./geography.json)：追加该国底图省份及其所属市场区，按底板重算 `neighbors`。
 3. [calibration.mjs](./calibration.mjs)：在 `zoneCalibration`、`capitals`、`hubs`、`ports`、`currencyNames`、`stateEconomyCalibration` 登记市场区与政经制度参数。
 4. [politics.mjs](./politics.mjs) 与 [scenario.mjs](./scenario.mjs)：登记宪制机关/政党/地方政府与对外交通走廊。
-
-待按优先级陆续并入的主要欧洲与地中海国家：意大利 (IT)、苏联 (SU)、波兰 (PL)、捷克斯洛伐克 (CS)、西班牙 (ES)、奥地利 (AT)、匈牙利 (HU)、罗马尼亚 (RO)、瑞典 (SE)、瑞士 (CH)、南斯拉夫 (YU)、土耳其 (TR)、丹麦/挪威/芬兰、爱尔兰、葡萄牙、希腊、保加利亚、波罗的海三国等。

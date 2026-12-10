@@ -3,10 +3,14 @@ import { isEffective } from "./authority.js";
 import { applyProvinceMarkets, changeController } from "./control.js";
 import { SKILL_ORDER, type Amounts, type Id, type SkillTier } from "./domain.js";
 import { spendableMoney, spendableMoneyInCurrency, transferMoney } from "./finance.js";
-import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
+import { releaseFreightReservation } from "./freight-reservations.js";
+import { inventoryAtNode, receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
-import type { SeasonLogistics } from "./logistics.js";
+import { hasFreightPassage, type SeasonLogistics } from "./logistics.js";
+import { supplyStock, takeSupply, type UnitSupplyAssignment } from "./military-supply.js";
 import { applyRecruitment, planRecruitment, requirePop } from "./manpower.js";
+import { adjustForcePersonnel } from "./military-formation.js";
+import { freightLocation, usesNodeFreight } from "./node-freight.js";
 import { marketUnitCurrency, resolveMarketDecree, type MarketDecree } from "./market-decree.js";
 import { sameCurrency } from "./monetary.js";
 import type { FxPressure } from "./portfolio-exchange.js";
@@ -16,6 +20,9 @@ import { canonicalizeJson, type JsonObject, type WorldState } from "./snapshot.j
 import type { MapTopology } from "./spatial.js";
 import { addAmount, amount, economicTick, finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
 import { beginExpansion, convertReclaimedFund, splitPop, type ExpansionRequest, type ReclaimedFundRequest } from "./transitions.js";
+import { cancelVoyage, commitVoyages, firstFreightDay } from "./waterborne.js";
+
+import { DependencyError, dependencyOrder } from "./dependency-order.js";
 
 export type ApplyPhase = "pre_stage1" | "stage4_logistics" | "post_stage6";
 
@@ -26,7 +33,13 @@ type Payloads = {
   MoveForce: { readonly province_id: number };
   OccupyProvince: { readonly force_id: Id; readonly market_zone_id: Id | null };
   TransferInventory: { readonly recipient: Id; readonly good: Id; readonly qty: number;
-    readonly from_reserve?: boolean; readonly to_reserve?: boolean };
+    readonly from_reserve?: boolean; readonly to_reserve?: boolean; readonly from_node_id?: Id; readonly to_node_id?: Id;
+    readonly earliest_departure_month?: number; readonly latest_arrival_month?: number;
+    readonly purpose?: "civilian" | "military"; readonly from_force_id?: Id; readonly to_force_id?: Id };
+  CancelFreightReservation: { readonly reservation_id: Id };
+  RedirectUnitSupply: { readonly batch_id: Id; readonly to_node_id: Id; readonly latest_arrival_month: number };
+  CommitEmptyVoyage: { readonly voyage_id: Id };
+  CancelVoyage: { readonly voyage_id: Id };
   ReleaseReserve: { readonly recipient: Id; readonly good: Id; readonly qty: number };
   StoreReserve: { readonly good: Id; readonly qty: number };
   TransferMoney: { readonly recipient: Id; readonly qty: number };
@@ -60,6 +73,9 @@ type Payloads = {
     readonly good_id?: Id;
     readonly qty?: number;
     readonly max_price?: number;
+    readonly pay_per_personnel?: number;
+    readonly wage_share?: number;
+    readonly contractor_id?: Id;
   };
   InjectBankCapital: { readonly qty: number };
   SetMarketDecree: Partial<MarketDecree>;
@@ -73,6 +89,7 @@ interface CommandBase {
   readonly source_type: "seat_item" | "scenario_event" | "gm_override";
   readonly apply_phase: ApplyPhase;
   readonly economic_substep?: 1 | 2 | 3;
+  readonly requires_commands?: readonly Id[];
   readonly authority_claim: {
     readonly seat_id: Id | null;
     readonly operator_id: Id;
@@ -122,7 +139,10 @@ export interface CommandReceipt {
 const actions = {
   AdjustClimate: "adjust_climate", SetMandateActive: "manage_mandate", SetController: "set_controller",
   MoveForce: "move_force", OccupyProvince: "occupy_province",
-  TransferInventory: "transfer_inventory", ReleaseReserve: "reserve_release", StoreReserve: "reserve_store",
+  TransferInventory: "transfer_inventory", RedirectUnitSupply: "transfer_inventory",
+  CancelFreightReservation: "cancel_freight_reservation",
+  CommitEmptyVoyage: "operate_voyage", CancelVoyage: "operate_voyage",
+  ReleaseReserve: "reserve_release", StoreReserve: "reserve_store",
   TransferMoney: "transfer_money", SwitchRecipe: "switch_recipe", TransferFundRight: "transfer_fund_right",
   Recruit: "conscript", CancelProject: "cancel_project", BeginExpansion: "begin_expansion",
   ConvertReclaimedFund: "convert_reclaimed_fund", SplitPop: "split_pop", SetParticipation: "set_participation",
@@ -139,6 +159,27 @@ export class CommandRejection extends Error {
   ) {
     super(`${commandId} ${message}`);
     this.name = "CommandRejection";
+  }
+}
+
+export function orderWorldCommands(commands: readonly WorldCommand[]): WorldCommand[] {
+  const stages = { pre_stage1: 1, stage4_logistics: 2, post_stage6: 3 } as const;
+  const position = (command: WorldCommand) => (command.economic_substep ?? 1) * 4 + stages[command.apply_phase];
+  const byId = new Map(commands.map(command => [command.cmd_id, command]));
+  for (const command of commands) {
+    for (const id of command.requires_commands ?? []) {
+      const prior = byId.get(id);
+      if (prior && position(prior) > position(command)) {
+        throw new CommandRejection(command.cmd_id, "invalid_input", "前置命令不能晚于后项生效");
+      }
+    }
+  }
+  try {
+    return dependencyOrder(commands, row => row.cmd_id, row => row.requires_commands)
+      .sort((a, b) => position(a) - position(b));
+  } catch (error) {
+    if (error instanceof DependencyError) throw new CommandRejection(error.itemId, "invalid_input", error.message);
+    throw error;
   }
 }
 
@@ -159,6 +200,10 @@ const requiredFields = {
   MoveForce: { province_id: "number" },
   OccupyProvince: { force_id: "string", market_zone_id: "nullable_id" },
   TransferInventory: { recipient: "string", good: "string", qty: "number" },
+  RedirectUnitSupply: { batch_id: "string", to_node_id: "string", latest_arrival_month: "number" },
+  CancelFreightReservation: { reservation_id: "string" },
+  CommitEmptyVoyage: { voyage_id: "string" },
+  CancelVoyage: { voyage_id: "string" },
   ReleaseReserve: { recipient: "string", good: "string", qty: "number" },
   StoreReserve: { good: "string", qty: "number" },
   TransferMoney: { recipient: "string", qty: "number" },
@@ -204,7 +249,9 @@ function validatePayload(command: WorldCommand): void {
   }
   const required: Readonly<Record<Id, string>> = requiredFields[command.op_type];
   const optional: Readonly<Record<Id, string>> = command.op_type === "TransferInventory"
-    ? { from_reserve: "boolean", to_reserve: "boolean" }
+    ? { from_reserve: "boolean", to_reserve: "boolean", from_node_id: "string", to_node_id: "string",
+      earliest_departure_month: "number", latest_arrival_month: "number", purpose: "string",
+      from_force_id: "string", to_force_id: "string" }
     : command.op_type === "SetPolicyRate"
       ? { min_reserve_ratio: "number" }
       : command.op_type === "SetTariff"
@@ -215,7 +262,8 @@ function validatePayload(command: WorldCommand): void {
             sales_tax_by_good: "amounts", sales_tax_by_tier: "amounts",
           }
           : command.op_type === "UpdateBudgetLine"
-            ? { max_l1_satisfaction: "number", per_capita_amount: "number", good_id: "string", qty: "number", max_price: "number" }
+            ? { max_l1_satisfaction: "number", per_capita_amount: "number", good_id: "string", qty: "number", max_price: "number",
+              pay_per_personnel: "number", wage_share: "number", contractor_id: "string" }
             : {};
   const values = data as Readonly<Record<Id, unknown>>;
   for (const key of Object.keys(values)) {
@@ -293,7 +341,7 @@ export class CommandGate {
 
 export function executeCommand(
   world: WorldState, command: WorldCommand, context: CommandContext, journal: Journal,
-  substrate?: MapTopology, logistics?: SeasonLogistics, fxPressures?: FxPressure[],
+  substrate?: MapTopology, logistics?: SeasonLogistics, fxPressures?: FxPressure[], fiscalCommandVersion?: 2,
 ): CommandReceipt {
   CommandGate.validate(world, command, context);
   const target = command.authority_claim.target_id;
@@ -370,7 +418,32 @@ export function executeCommand(
       const to = command.op_type === "StoreReserve" || ("to_reserve" in args && args.to_reserve)
         ? "isolated_reserves" : "inventory";
       const commodity = requireEntry(world.commodities, args.good, "调拨商品");
-      if (commodity.kind !== "flow" || (sender.id === receiver.id && from === to)) {
+      const sourceNode = "from_node_id" in args ? args.from_node_id ?? sender.node_id : sender.node_id;
+      const targetNode = "to_node_id" in args ? args.to_node_id ?? receiver.node_id : receiver.node_id;
+      const originZone = requireEntry(world.nodes, sourceNode, "起运节点").market_zone_id;
+      const destinationZone = requireEntry(world.nodes, targetNode, "收货节点").market_zone_id;
+      const fromForce = command.op_type === "TransferInventory" ? command.payload.from_force_id : undefined;
+      const toForce = command.op_type === "TransferInventory" ? command.payload.to_force_id : undefined;
+      const purpose = command.op_type === "TransferInventory" ? command.payload.purpose : undefined;
+      if (purpose !== undefined && purpose !== "civilian" && purpose !== "military") reject(command, "invalid_input", "货运用途无效");
+      const supply: UnitSupplyAssignment | undefined = fromForce || toForce ? {
+        from_force_id: fromForce ?? null, to_force_id: toForce ?? null,
+      } : undefined;
+      if (supply) {
+        if (!logistics?.supplyEnabled || command.apply_phase !== "stage4_logistics" || from !== "inventory" || to !== "inventory" ||
+            purpose === "civilian" || (fromForce && world.military_forces[fromForce]?.owner_org_id !== sender.id)) {
+          reject(command, "unauthorized", "部队分仓调拨未获许可");
+        }
+        const force = toForce && lookup(world.military_forces, toForce);
+        if (toForce && (!force || force.owner_org_id !== receiver.id || force.province_id === null ||
+          world.nodes[targetNode]!.province_id !== force.province_id)) reject(command, "unauthorized", "收货部队或驻地无效");
+        if (logistics.networkSupply && ((!world.freight_network && sourceNode !== targetNode) ||
+          !freightLocation(world, sourceNode) || !freightLocation(world, targetNode) ||
+          (force && !lookup(force.supply_requirements ?? {}, args.good)))) {
+          reject(command, "invalid_input", "网络配送需要登记货源、驻地收货点及该部队的货种需求");
+        }
+      }
+      if (commodity.kind !== "flow" || (sender.id === receiver.id && from === to && sourceNode === targetNode && fromForce === toForce)) {
         reject(command, "invalid_input", "调拨账户或商品无效");
       }
       const quota = command.authority_claim.mandate_id ? world.mandates[command.authority_claim.mandate_id]?.params.quarterly_max : undefined;
@@ -381,28 +454,103 @@ export function executeCommand(
           op.op_type === command.op_type).reduce((sum, op) => sum + Number(op.payload.applied_qty), 0);
         available = Math.min(available, Math.max(0, quota - used));
       }
-      if (sender.market_zone_id !== receiver.market_zone_id) {
+      const explicit = "from_node_id" in args || "to_node_id" in args;
+      if (explicit && !world.freight_network) reject(command, "invalid_input", "具名仓位调拨需要启用实体运输网络");
+      const inPhysicalMarket = usesNodeFreight(world, args.good, originZone, destinationZone);
+      const networkSupply = Boolean(supply && logistics?.networkSupply);
+      const physical = explicit || inPhysicalMarket || networkSupply;
+      if (supply && sourceNode !== targetNode && !physical) reject(command, "invalid_input", "异地部队补给须使用实体运输");
+      const month = economicTick(world);
+      let booking: { earliest: number; latest: number; mandate_id: Id | null } | undefined;
+      if (command.op_type === "TransferInventory" &&
+        (command.payload.earliest_departure_month !== undefined || command.payload.latest_arrival_month !== undefined)) {
+        if ((!inPhysicalMarket && !networkSupply) || sourceNode === targetNode) {
+          reject(command, "invalid_input", "跨期预约需要启用异地实体运输");
+        }
+        const earliest = command.payload.earliest_departure_month ?? month;
+        const latest = command.payload.latest_arrival_month ?? month + world.freight_network!.max_months;
+        if (!Number.isSafeInteger(earliest) || !Number.isSafeInteger(latest) || earliest < month || latest < earliest ||
+          earliest > month + world.freight_network!.max_months) reject(command, "invalid_input", "货运预约时窗无效或超出计划视窗");
+        booking = { earliest, latest, mandate_id: command.authority_claim.mandate_id };
+      }
+      if (physical && (!freightLocation(world, sourceNode) || !freightLocation(world, targetNode))) {
+        reject(command, "invalid_input", "实体调拨缺少有锚点的发货或收货节点");
+      }
+      if (targetNode !== receiver.node_id && !lookup(receiver.location_inventory_qty ?? {}, targetNode) && !toForce) {
+        reject(command, "unauthorized", "目标仓位未向收货账户登记");
+      }
+      if (physical ? sourceNode !== targetNode : sender.market_zone_id !== receiver.market_zone_id) {
         if (!logistics || command.apply_phase !== "stage4_logistics") {
           reject(command, "invalid_input", "跨区调拨须通过当期物流");
         }
         const prior = logistics.result.dispatches.length;
-        applied = logistics.transferStock(sender, receiver, args.good, available, from, to);
+        const previousBookings = logistics.result.reservations?.length ?? 0;
+        applied = logistics.transferStock(sender, receiver, args.good, available, from, to,
+          physical ? { from: sourceNode, to: targetNode } : undefined, booking,
+          supply ? { purpose: "military", source: "supply_order", reference: command.cmd_id } :
+            purpose ? { purpose, source: "authorized_transfer", reference: command.cmd_id } : undefined, supply);
         details.shipments = logistics.result.dispatches.slice(prior).map(batch => ({
           batch_id: batch.batch_id, owner_id: batch.owner_id, consignee_id: batch.consignee_id,
           qty: batch.qty, eta_tick: batch.eta_tick,
         }));
+        const reservations = logistics.result.reservations?.slice(previousBookings);
+        if (reservations?.length) details.reservations = reservations;
       } else {
-        applied = Math.min(available, Math.max(0, amount(sender[from], args.good)));
+        const atNode = fromForce ? supplyStock(sender, fromForce, sourceNode, args.good) :
+          physical ? inventoryAtNode(sender, sourceNode, args.good, from) : amount(sender[from], args.good);
+        applied = Math.min(available, Math.max(0, atNode));
         if (applied > 0) {
-          const basis = withdrawInventoryCost(world, sender, args.good, applied, from);
-          addAmount(sender[from], args.good, -applied);
-          receiveInventory(world, receiver, args.good, applied, to, basis);
+          const basis = fromForce ? takeSupply(sender, fromForce, sourceNode, args.good, applied) :
+            withdrawInventoryCost(world, sender, args.good, applied, from, physical ? sourceNode : undefined);
+          if (!fromForce) addAmount(sender[from], args.good, -applied);
+          if (toForce) logistics!.receiveSupply(receiver, toForce, targetNode, args.good, applied, basis, command.cmd_id);
+          else receiveInventory(world, receiver, args.good, applied, to, basis, physical ? targetNode : undefined);
           journal.push({
-            type: "flow", category: "transfer", good: args.good, from_zone: sender.market_zone_id,
-            to_zone: receiver.market_zone_id, qty: applied, reference: command.cmd_id,
+            type: "flow", category: "transfer", good: args.good, from_zone: physical ? originZone : sender.market_zone_id,
+            to_zone: physical ? destinationZone : receiver.market_zone_id, qty: applied, reference: command.cmd_id,
           });
         }
       }
+      break;
+    }
+    case "RedirectUnitSupply": {
+      if (!logistics?.supplyEnabled || command.apply_phase !== "stage4_logistics") {
+        reject(command, "invalid_input", "改址须在启用部队补给的货运阶段执行");
+      }
+      const { batch_id, to_node_id, latest_arrival_month } = command.payload;
+      const payer = requireEntry(world.actors, target, "改址付款账户");
+      const amended = logistics.redirectUnitSupply(payer, batch_id, to_node_id, latest_arrival_month);
+      if (!amended) reject(command, "invalid_input", "当前不能按要求改址");
+      details.batch_id = batch_id;
+      details.from_node_id = amended.from;
+      details.previous_destination_id = amended.previous;
+      details.to_node_id = to_node_id;
+      break;
+    }
+    case "CancelFreightReservation": {
+      if (command.apply_phase !== "pre_stage1") reject(command, "invalid_input", "货运撤销须在本月发运前执行");
+      const reservation = lookup(world.freight_reservations ?? {}, command.payload.reservation_id);
+      if (!reservation) reject(command, "invalid_input", "货运预约不存在或已经发运");
+      if (reservation.batch.payer_id !== target) reject(command, "unauthorized", "货运预约付款账户不属于当前授权标的");
+      releaseFreightReservation(world, reservation, journal);
+      details.reservation_id = reservation.id;
+      details.released_qty = reservation.batch.qty;
+      break;
+    }
+    case "CommitEmptyVoyage":
+    case "CancelVoyage": {
+      const fleet = world.waterborne;
+      const voyage = lookup(fleet?.voyages ?? {}, command.payload.voyage_id);
+      if (!fleet || !voyage || command.apply_phase !== "pre_stage1") reject(command, "invalid_input", "航次操作须在月初接续前执行");
+      const link = requireEntry(world.transport_links, voyage.link_id, "水运通道");
+      if (target !== link.carrier_org_id) reject(command, "unauthorized", "航次不属于当前授权承运账户");
+      const day = firstFreightDay(fleet.epoch_day, economicTick(world));
+      if (command.op_type === "CancelVoyage") {
+        if (voyage.stage !== "candidate" && voyage.stage !== "committed") reject(command, "invalid_input", "航次已发船、到港或取消");
+        details.event = { ...cancelVoyage(world, voyage, day, journal, "cancelled") };
+      } else if (voyage.stage !== "candidate" || voyage.departure_day < day || !hasFreightPassage(world, link) ||
+        !commitVoyages(world, [voyage.id], journal, true)) reject(command, "invalid_input", "空驶航次缺少有效窗口或启航资源");
+      details.voyage_id = voyage.id;
       break;
     }
     case "TransferMoney": {
@@ -515,7 +663,7 @@ export function executeCommand(
       const tier = force.skill_tier;
       applied = Math.min(requested, force.headcount);
       if (applied <= 0) break;
-      force.headcount -= applied;
+      adjustForcePersonnel(force, -applied);
       source.alloc_military[tier] -= applied;
       if (command.op_type === "Demobilize") {
         source.alloc_idle_domestic[tier] += applied;
@@ -627,20 +775,55 @@ export function executeCommand(
       const actor = requireEntry(world.actors, command.authority_claim.actor_id, "财政预算主体");
       const regime = world.state_economy?.[target];
       if (!regime || target !== actor.country_id || !regime.budget) reject(command, "unauthorized", "只能调整本国常设预算");
+      if (regime.budget.legislative_matter_id) reject(command, "unauthorized", "法定预算科目应经预算修订程序生效");
       const p = command.payload;
+      const expanded = fiscalCommandVersion === 2 || p.pay_per_personnel !== undefined ||
+        p.wage_share !== undefined || p.contractor_id !== undefined;
       const capLimit = Math.max(regime.budget.debt_ceiling * 2, spendableMoney(actor, world) * 10);
       if (p.monthly_cap > capLimit) reject(command, "invalid_input", "预算月度上限超出合法融资与财政规模边界");
-      const existing = regime.budget.lines.find(line =>
-        line.kind === p.kind && (!p.good_id || !("good_id" in line) || line.good_id === p.good_id));
+      if ((p.pay_per_personnel !== undefined && p.kind !== "military_upkeep") ||
+        (p.wage_share !== undefined && (p.kind !== "public_works" || p.wage_share > 1)) ||
+        (p.contractor_id !== undefined && p.kind !== "public_works") ||
+        ((p.good_id !== undefined || p.qty !== undefined || p.max_price !== undefined) &&
+          p.kind !== "public_works" && p.kind !== "procurement") ||
+        ((p.per_capita_amount !== undefined || p.max_l1_satisfaction !== undefined) && p.kind !== "social_transfer")) {
+        reject(command, "invalid_input", "财政科目与参数不匹配");
+      }
+      if (p.good_id && !lookup(world.commodities, p.good_id)) reject(command, "invalid_input", "财政科目商品未知");
+      if (p.contractor_id) {
+        const contractor = lookup(world.actors, p.contractor_id);
+        if (!contractor || contractor.actor_type !== "organization" || contractor.country_id !== target ||
+          !sameCurrency(world, contractor, actor)) reject(command, "unauthorized", "承包方与预算国及币种不匹配");
+      }
+      const matched = regime.budget.lines.filter(line => line.kind === p.kind);
+      const existing = !expanded ? matched.find(line => !p.good_id || !("good_id" in line) || line.good_id === p.good_id)
+        : p.good_id ? matched.find(line => "good_id" in line && line.good_id === p.good_id) ??
+        (p.kind === "public_works" && matched.length === 1 && !("good_id" in matched[0]!) ? matched[0] : undefined)
+        : matched.length === 1 ? matched[0] : undefined;
+      if (expanded && !p.good_id && matched.length > 1) reject(command, "invalid_input", "同类科目有多条，必须指定商品");
       if (existing) {
         details.before_cap = existing.monthly_cap;
         existing.monthly_cap = p.monthly_cap;
         if (existing.kind === "social_transfer") {
           if (p.max_l1_satisfaction !== undefined) existing.max_l1_satisfaction = Math.min(1, p.max_l1_satisfaction);
           if (p.per_capita_amount !== undefined) existing.per_capita_amount = p.per_capita_amount;
+        } else if (existing.kind === "military_upkeep" && p.pay_per_personnel !== undefined) {
+          details.before_pay_per_personnel = existing.pay_per_personnel;
+          existing.pay_per_personnel = p.pay_per_personnel;
         } else if (existing.kind === "procurement" || existing.kind === "public_works") {
+          if (expanded && existing.qty !== undefined) details.before_qty = existing.qty;
+          if (expanded && existing.max_price !== undefined) details.before_max_price = existing.max_price;
           if (p.qty !== undefined) existing.qty = p.qty;
           if (p.max_price !== undefined) existing.max_price = p.max_price;
+          if (existing.kind === "public_works") {
+            if (expanded && p.good_id !== undefined) existing.good_id = p.good_id;
+            if (p.contractor_id !== undefined) existing.contractor_id = p.contractor_id;
+            if (p.wage_share !== undefined) {
+              if (!existing.wage_transfer_pop_id) reject(command, "invalid_input", "公共工程科目未配置工资受款住户");
+              details.before_wage_share = existing.wage_share ?? 0;
+              existing.wage_share = p.wage_share;
+            }
+          }
         }
       } else if (p.kind === "social_transfer") {
         regime.budget.lines.push({
@@ -649,18 +832,28 @@ export function executeCommand(
           per_capita_amount: p.per_capita_amount ?? 0.5,
         });
       } else if (p.kind === "public_works") {
+        if (p.wage_share !== undefined) reject(command, "invalid_input", "新增公共工程科目需先配置工资受款住户");
         const defaultZone = orderedValues(world.market_zones).find(z => z.country_id === target);
-        const contractor = (defaultZone ? world.actors[defaultZone.id + "/manufactures-operator"]?.id : undefined) ?? actor.id;
+        const contractor = p.contractor_id ?? (defaultZone ? world.actors[defaultZone.id + "/manufactures-operator"]?.id : undefined) ?? actor.id;
         regime.budget.lines.push({
           kind: "public_works", priority: 3, monthly_cap: p.monthly_cap,
           contractor_id: contractor,
           ...(p.good_id && lookup(world.commodities, p.good_id) ? { good_id: p.good_id, qty: p.qty ?? 1, max_price: p.max_price ?? 100 } : {}),
         });
+      } else if (expanded && p.kind === "procurement" && p.good_id && p.qty !== undefined && p.max_price !== undefined) {
+        regime.budget.lines.push({ kind: p.kind, priority: 2, monthly_cap: p.monthly_cap,
+          good_id: p.good_id, qty: p.qty, max_price: p.max_price, delivery_months: 1 });
       } else {
         reject(command, "invalid_input", `当前预算未配置 ${p.kind} 科目`);
       }
       details.kind = p.kind;
       details.after_cap = p.monthly_cap;
+      if (expanded && actor.currency) details.currency = actor.currency;
+      if (expanded) {
+        details.budget_id = regime.budget.budget_id;
+        details.budget_line_index = existing ? regime.budget.lines.indexOf(existing) : regime.budget.lines.length - 1;
+        details.treasury_id = regime.budget.treasury_id;
+      }
       break;
     }
     case "SetPolicyRate": {

@@ -373,8 +373,11 @@ export function auditMapTopology(world: CanonicalWorldSnapshot, index: MapIndex,
       const link = lookup(world.transport_links, id);
       const binding = lookup(world.overlay.transport_link_bindings, id);
       const provinces = binding ? bindingProvinces(index, binding) : [];
-      const markets = link ? [link.from_zone_id, link.to_zone_id] : [];
-      const countries = markets.flatMap(zone => lookup(world.market_zones, zone)?.country_id ?? []);
+      const endpoints = link ? [link.from_zone_id, link.to_zone_id] : [];
+      const controls = provinces.flatMap(province => controlAt(world, province) ?? []);
+      const markets = [...new Set([...endpoints, ...controls.map(control => control.market_zone_id)])].sort(compareIds);
+      const countries = [...endpoints.flatMap(zone => lookup(world.market_zones, zone)?.country_id ?? []),
+        ...controls.flatMap(countryIds)];
       for (const reason of linkPathIssues(world, index, id)) findings.push({
         kind: "link_path_integrity", severity: "error", key: id + "/" + reason, reason, province_ids: provinces,
         country_ids: [...new Set(countries)].sort(compareIds), market_zone_ids: markets, entity_ids: [id],

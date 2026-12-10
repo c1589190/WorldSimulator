@@ -1,4 +1,5 @@
 import {
+  activeFacilityRevision, facilityCapacity, infrastructureMonth,
   auditMapTopology, bindingProvinces, canonicalizeJson, compareIds, connectedProvinces, controlAt, createMapIndex, findMapPath,
   intersectsBounds, mapDefectKinds, MapEditError, neighborControls, previewMapEdit, replayMapPatch, sortedProvinces,
   type Id, type MapEditBlocker, type MapEditChange, type MapEditSummary, type MapFinding, type MapIndex, type MapTopology,
@@ -6,7 +7,7 @@ import {
 } from "@worldsim/core";
 import type { z } from "zod";
 import type { TimelineNode } from "./contracts.js";
-import { mapChangeSchema, type mapAuditSchema, type mapPathSchema, type mapRegionSchema, type mapSummarySchema } from "./map-schema.js";
+import { mapChangeSchema, type mapAuditSchema, type mapInfrastructureSchema, type mapPathSchema, type mapRegionSchema, type mapSummarySchema } from "./map-schema.js";
 import type { MountedMapSubstrate } from "./map-substrate.js";
 import { CampaignStore, digest, newToken, type Row } from "./store.js";
 import { RuntimeError } from "./visibility.js";
@@ -221,6 +222,36 @@ export class MapWorkspace {
       ...findMapPath(node.snapshot, index, position.from, position.to, position.mode, position.prefer_rail, position.controlled_land_only) };
   }
 
+  infrastructure(position: z.output<typeof mapInfrastructureSchema>) {
+    const node = this.at(position);
+    const { infrastructure } = this.#overlay(node);
+    const month = infrastructureMonth(node.snapshot);
+    const matches = (feature: { readonly id: Id; readonly province_ids: readonly number[] }) =>
+      (position.id === undefined || feature.id === position.id) &&
+      (position.province_id === undefined || feature.province_ids.includes(position.province_id));
+    const rivers = position.entity === "facility" || position.facility_kind ? [] :
+      Object.values(infrastructure?.rivers ?? {}).filter(matches).map(({ line, ...river }) => ({
+        ...river, entity: "river" as const, ...(position.detail && line ? { line } : {}),
+      }));
+    const facilities = position.entity === "river" ? [] : Object.values(infrastructure?.facilities ?? {})
+      .filter(facility => matches(facility) && (!position.facility_kind || position.facility_kind === facility.kind))
+      .map(({ revisions, ...facility }) => {
+        const short = { ...facility, revisions };
+        const active = activeFacilityRevision(short, month) ?? null;
+        return {
+          ...facility, entity: "facility" as const, active, effective_capacity: facilityCapacity(short, month),
+          ...(position.detail ? { revisions } : {}),
+        };
+      });
+    const key = ({ entity, id }: { entity: string; id: Id }) => entity + "/" + id;
+    const rows = [...rivers, ...facilities]
+      .filter(row => position.cursor === undefined || compareIds(key(row), position.cursor) > 0)
+      .sort((a, b) => compareIds(key(a), key(b)));
+    const page = rows.slice(0, position.limit);
+    return { node_hash: node.node_hash, effective_month: month, rows: page,
+      next_cursor: rows.length > page.length ? key(page.at(-1)!) : null };
+  }
+
   get(reference: DraftLookup): MapDraft {
     const row = reference.version === undefined
       ? this.store.row("SELECT * FROM map_drafts WHERE draft_id=? ORDER BY version DESC LIMIT 1", reference.draft_id)
@@ -340,8 +371,19 @@ export class MapWorkspace {
         owner_id: control.owner_id, controller_id: control.controller_id, stat_region_id: control.stat_region_id,
         neighbors: (shape?.neighbor_ids ?? []).filter(neighbor => covered.has(neighbor)) };
     });
+    const infrastructure = overlay.infrastructure;
+    const selectedFacilities = Object.values(infrastructure?.facilities ?? {}).filter(facility =>
+      !position.country_ids?.length || facility.province_ids.some(id => provinceIds.has(id)));
+    const connectedRivers = new Set(selectedFacilities.map(facility => facility.river_segment_id));
+    const selectedRivers = Object.values(infrastructure?.rivers ?? {}).filter(river =>
+      !position.country_ids?.length || connectedRivers.has(river.id) || river.province_ids.some(id => provinceIds.has(id)));
     return { substrate_id: overlay.substrate_id, node_hash: node.node_hash, state_hash: node.state_hash, sim_date: node.sim_date,
       province_controls: objectFor(selected), territory, stat_regions: objectFor(regions), transport_link_bindings: objectFor(bindings),
+      ...(infrastructure ? { infrastructure: { schema_version: infrastructure.schema_version,
+        rivers: objectFor(selectedRivers.map(river => [river.id, river])),
+        facilities: objectFor(selectedFacilities.map(facility => [facility.id, facility])),
+      } } : {}),
+      ...(!position.country_ids?.length && node.snapshot.waterborne ? { waterborne: node.snapshot.waterborne } : {}),
       ...(position.country_ids?.length ? {} : { topology: topology ?? null }) };
   }
 }

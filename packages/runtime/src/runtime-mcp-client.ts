@@ -1,12 +1,31 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { CallToolResultSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 export class RuntimeMcpError extends Error {
   constructor(readonly tool: string, readonly code: string) {
     super(`${tool} ${code}`);
   }
 }
+
+const networkCodes = new Set(["UND_ERR_SOCKET", "ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+export function isTransportDisconnect(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const cause = error.cause instanceof Error ? error.cause : error;
+  const code = (cause as NodeJS.ErrnoException).code;
+  return Boolean(code && networkCodes.has(code)) || error instanceof TypeError && error.message === "fetch failed" ||
+    error instanceof StreamableHTTPError && [408, 502, 503, 504].includes(error.code ?? 0) ||
+    error instanceof McpError && error.code === ErrorCode.ConnectionClosed;
+}
+
+const retryableCalls = new Set([
+  "gm_wait_seat_letters", "gm_announce_mail_cutoff", "round_status", "seat_activity_status", "seat_context",
+  "seat_get_briefing", "seat_get_receipt", "seat_get_submission", "seat_letter_status", "seat_list_letters",
+  "seat_list_gm_questions", "seat_list_messages", "seat_list_offers", "seat_preflight_decision", "seat_query_capabilities",
+  "seat_send_letter", "seat_ask_gm", "seat_submit_decision", "seat_submit_activity", "seat_submit_political",
+]);
 
 export function runtimeMcpUrl(input: string): URL {
   const url = new URL(input);
@@ -34,6 +53,7 @@ export class RuntimeMcpClient {
       await this.#client.connect(this.#transport, signal ? { signal } : undefined);
     } catch (error) {
       signal?.throwIfAborted();
+      if (isTransportDisconnect(error)) throw new RuntimeMcpError("connect", "ERR_TRANSPORT_DISCONNECT");
       throw error;
     }
   }
@@ -43,6 +63,15 @@ export class RuntimeMcpClient {
   }
 
   async call<T>(tool: string, args: Record<string, unknown> = {}, signal?: AbortSignal, timeout?: number): Promise<T> {
+    try {
+      return await this.#call<T>(tool, args, signal, timeout);
+    } catch (error) {
+      if (!(error instanceof RuntimeMcpError) || error.code !== "ERR_TRANSPORT_DISCONNECT" || !retryableCalls.has(tool)) throw error;
+      return this.#call<T>(tool, args, signal, timeout);
+    }
+  }
+
+  async #call<T>(tool: string, args: Record<string, unknown>, signal?: AbortSignal, timeout?: number): Promise<T> {
     try {
       const effectiveTimeout = timeout ?? (
         typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms) && args.timeout_ms >= 0
@@ -64,6 +93,7 @@ export class RuntimeMcpClient {
       return value;
     } catch (error) {
       signal?.throwIfAborted();
+      if (isTransportDisconnect(error)) throw new RuntimeMcpError(tool, "ERR_TRANSPORT_DISCONNECT");
       if (error instanceof McpError) throw new RuntimeMcpError(tool, "MCP_" + error.code);
       if (error instanceof SyntaxError) throw new RuntimeMcpError(tool, "ERR_MCP_RESPONSE");
       throw error;

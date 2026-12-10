@@ -4,7 +4,7 @@ export type MoneyCategory =
   | "wage" | "claim" | "property_income" | "readiness_subsidy" | "tax" | "market_trade" | "freight" | "tariff"
   | "fx" | "loan_origination" | "loan_interest" | "loan_repayment" | "deposit_interest"
   | "deposit_haircut" | "deposit_placement" | "deposit_withdrawal" | "transfer" | "tuition" | "capital_spending"
-  | "maintenance" | "procurement" | "dividend"
+  | "maintenance" | "procurement" | "dividend" | "freight_reserve"
   | "bond_purchase" | "bond_interest" | "bond_redemption" | "lolr_advance" | "lolr_repayment"
   | "social_transfer" | "public_payroll";
 

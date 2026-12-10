@@ -6,8 +6,9 @@ import type {
   ActivitySubmission,
   DecisionModelSource,
   SeatMessage,
+  SeatAttemptFailure,
 } from "@worldsim/runtime";
-import { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "@worldsim/runtime/seat-client";
+import { RuntimeMcpClient, runtimeMcpUrl } from "@worldsim/runtime/seat-client";
 import {
   AgentError,
   buildPromptCacheKey,
@@ -20,10 +21,12 @@ import {
   type LlmMessage,
 } from "./llm-client.js";
 import type { DecisionAgentSeat } from "./decision-agents.js";
+import { describeAttemptFailure } from "./attempt-failure.js";
 import { DecisionMemory, type ModelUsage } from "./memory.js";
 import type { WebResearchTool } from "./search/service.js";
-import { AgentToolkit } from "./tools.js";
+import { AgentToolkit, findDeliveredBriefing } from "./tools.js";
 import { summarizeWorkspace, type WorkspaceLimits, WorkspaceManager } from "./workspace.js";
+import { sharedDecisionGuide, withLetterReminder, type SeatMailCoordinator } from "./seat-mail.js";
 
 export interface ActivityAgentSeat extends DecisionAgentSeat {
   readonly maxToolSteps?: number | undefined;
@@ -47,11 +50,12 @@ export interface ActivityRoundOptions {
   readonly workspaceBaseDir?: string | undefined;
   readonly workspaceLimits?: WorkspaceLimits | undefined;
   readonly webResearch?: WebResearchTool | undefined;
+  readonly mail?: SeatMailCoordinator | undefined;
 }
 
 export type ActivityAgentResult = { readonly model_usage?: readonly ModelUsage[] } & (
   | { readonly seat: string; readonly status: "skipped"; readonly reason: "closed" | "submitted" | "not_invited" }
-  | { readonly seat: string; readonly status: "failed"; readonly reason: string }
+  | { readonly seat: string; readonly status: "failed"; readonly reason: string; readonly failure: SeatAttemptFailure }
   | {
     readonly seat: string;
     readonly status: "draft" | "submitted" | "quiet";
@@ -177,9 +181,12 @@ export async function runActivityRound(
     const creds = resolvedCreds.get(seat.id)!;
     const client = new RuntimeMcpClient(runtime, seat.token, "worldsim-activity-seat");
     const usage: ModelUsage[] = [];
+    let failureStage: SeatAttemptFailure["stage"] = "setup";
     let key: string | undefined;
     let roundId: string | undefined;
+    let reportFeedback: ReturnType<SeatMailCoordinator["reporter"]>;
     try {
+      const modelDeadlineMs = Date.now() + options.timeoutMs;
       const timeout = AbortSignal.timeout(options.timeoutMs);
       let signal = timeout;
       await client.connect(signal);
@@ -189,6 +196,7 @@ export async function runActivityRound(
       if (identity.seat_id !== seat.id || identity.branch !== options.branch || identity.operator_type === "human") {
         throw new AgentError("席位凭证与模型配置不符");
       }
+      reportFeedback = options.mail?.reporter(seat, identity, "activity");
       key = version([identity.campaign_id, identity.participant_id]);
       if (identity.memory_owner_id) memory.associateOwner(key, version([identity.campaign_id, identity.memory_owner_id]));
 
@@ -202,6 +210,7 @@ export async function runActivityRound(
           country: seat.country,
           office: seat.office,
         });
+        if (options.mail) seatWorkspace.syncSharedGuide(sharedDecisionGuide);
       }
 
       const incoming = await call<SeatMessage[]>("seat_list_messages", { after: memory.cursor(key) });
@@ -233,6 +242,10 @@ export async function runActivityRound(
         AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Date.parse(briefing.deadline) - Date.now()))),
       ]);
       const workspaceSummary = seatWorkspace ? summarizeWorkspace(seatWorkspace) : undefined;
+      const seatMaxSteps = Math.max(0, Math.min(seat.maxToolSteps ?? defaultMaxSteps, 20));
+      const useTools = toolsEnabled && seatMaxSteps > 0;
+      const deliveredBriefing = useTools && briefing.seat_kind !== "political_actor"
+        ? await findDeliveredBriefing(call) : undefined;
       const profile = JSON.stringify({
         role: seat.role,
         objective: seat.objective,
@@ -243,11 +256,11 @@ export async function runActivityRound(
         prior: memory.prior(key),
         standing: memory.standing(key),
         activity_briefing: briefing,
+        ...(deliveredBriefing ? { detail_query_anchor: { node_hash: deliveredBriefing.base_node_hash, sim_date: deliveredBriefing.sim_date } } : {}),
+        ...(deliveredBriefing === null ? { economy_query_source: "当前阶段可直接使用活动简报的 public_overview。详细经济查询在行动简报实发后可用。" } : {}),
         ...(workspaceSummary ? { workspace: workspaceSummary } : {}),
       });
 
-      const seatMaxSteps = Math.max(0, Math.min(seat.maxToolSteps ?? defaultMaxSteps, 20));
-      const useTools = toolsEnabled && seatMaxSteps > 0;
       const toolkit = useTools
         ? new AgentToolkit({
           branch: options.branch,
@@ -257,32 +270,40 @@ export async function runActivityRound(
           dryRun: Boolean(options.dryRun),
           mode: "activity",
           restrictToActivityPublic: briefing.seat_kind === "political_actor",
+          hasDeliveredBriefing: deliveredBriefing === undefined ? undefined : Boolean(deliveredBriefing),
           callMcp: call,
+          mailEnabled: Boolean(options.mail),
+          reportFeedback,
           workspace: seatWorkspace,
           webResearch: options.webResearch,
         })
         : undefined;
 
+      const prompt = options.mail ? ACTIVITY_SYSTEM_PROMPT + "\n请阅读共用手册 01-shared-guide.md。实时对话使用席间通信工具。\n" + sharedDecisionGuide : ACTIVITY_SYSTEM_PROMPT;
       const conversation: ChatMessage[] = [
-        { role: "system", content: ACTIVITY_SYSTEM_PROMPT },
+        { role: "system", content: prompt },
         { role: "user", content: profile },
         { role: "user", content: context },
       ];
-      const toolDefs = toolkit?.definitions() ?? [];
-      const promptHash = version([ACTIVITY_SYSTEM_PROMPT, "activity-context-v1"]);
+      const promptHash = version([prompt, "activity-context-v1"]);
       const cacheKey = creds.promptCacheKey ?? buildPromptCacheKey(["ws-act", key, creds.model]);
       let toolCallCount = 0;
       let formatRetried = false;
 
       for (let step = 0; step <= seatMaxSteps + 1; step++) {
+        if (toolkit) await toolkit.refreshCapabilities(call);
+        const toolDefs = toolkit?.definitions() ?? [];
         const allowToolsNow = useTools && toolDefs.length > 0 && step < seatMaxSteps && !formatRetried;
+        failureStage = "model";
         const response = await callModel({
           baseUrl: creds.baseUrl,
           apiKey: creds.apiKey,
           signal,
+          task: "activity",
+          deadlineMs: Math.min(modelDeadlineMs, Date.parse(status.round.deadline)),
           request: {
             model: creds.model,
-            messages: conversation,
+            messages: options.mail ? await withLetterReminder(conversation, call) : conversation,
             tools: useTools && toolDefs.length > 0 ? toolDefs : undefined,
             toolChoice: allowToolsNow ? "auto" : "none",
             apiFormat: creds.apiFormat,
@@ -310,6 +331,8 @@ export async function runActivityRound(
           });
           for (const tc of parsedCalls.data) {
             const exec = await toolkit.execute(tc.function.name, tc.function.arguments, signal);
+            if (!exec.ok) reportFeedback?.("tool/" + tc.id, { category: "tool_or_ux_friction", severity: "minor",
+              title: "活动工具调用失败", detail: exec.error ?? "工具调用未成功", evidence: tc.function.name });
             toolCallCount += 1;
             conversation.push({ role: "tool", tool_call_id: tc.id, content: exec.output });
           }
@@ -363,6 +386,7 @@ export async function runActivityRound(
             };
           }
 
+          failureStage = "submit";
           const { content_hash } = await call<{ content_hash: string }>("seat_submit_activity", { activity: submission });
           return {
             seat: seat.id,
@@ -388,20 +412,17 @@ export async function runActivityRound(
           });
           continue;
         }
-        throw new AgentError("模型回复两次未通过常规活动单校验");
+        throw new AgentError("模型回复两次未通过常规活动单校验", "schema_invalid");
       }
 
-      throw new AgentError("模型未在限定步数内返回有效常规活动单");
+      throw new AgentError("模型未在限定步数内返回有效常规活动单", "step_exhausted");
     } catch (error) {
-      const reason = error instanceof AgentError || error instanceof RuntimeMcpError
-        ? error.message
-        : error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
-          ? "超过模型调用或常规活动时限"
-          : "常规活动连接失败或响应格式无效";
+      const { reason, ...failure } = describeAttemptFailure(error, failureStage);
       if (key) memory.fail(key, roundId, reason);
-      return { seat: seat.id, status: "failed", reason, ...(usage.length ? { model_usage: usage } : {}) };
+      reportFeedback?.("runner-failure", { category: "tool_or_ux_friction", severity: "major", title: "活动流程中断", detail: reason });
+      return { seat: seat.id, status: "failed", reason, failure, ...(usage.length ? { model_usage: usage } : {}) };
     } finally {
-      await client.close();
+      await client.close().catch(() => {});
     }
   }
 
@@ -410,7 +431,8 @@ export async function runActivityRound(
   async function worker() {
     while (next < seats.length) {
       const index = next++;
-      results[index] = await runSeat(seats[index]!);
+      const seat = seats[index]!;
+      results[index] = await (options.mail ? options.mail.runSeat(seat.id, () => runSeat(seat)) : runSeat(seat));
     }
   }
   try {

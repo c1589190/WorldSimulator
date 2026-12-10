@@ -14,7 +14,7 @@ const provincesById = new Map(substrate.provinces.map(p => [p.id, p]));
 const statesById = new Map(substrate.states.map(s => [s.id, s]));
 const regionsById = new Map(substrate.strategic_regions.map(r => [r.id, r]));
 
-// Preserve all existing 7-country province assignments verbatim.
+// Preserve existing assignments for the original seven countries, including reviewed revisions.
 const assigned = new Map();
 for (const tile of currentGeo.territory) {
   if (!assigned.has(tile.id) && !["IT", "SU", "PL", "CS", "ES", "AT", "HU", "RO", "SE"].includes(tile.zone.slice(0, 2))) {
@@ -151,9 +151,7 @@ for (const tile of territory) {
 }
 
 const output = {
-  substrate_id: currentGeo.substrate_id,
-  source: "1936 欧洲十六国本土及核心区领土底册（保留原 7 国 3,013 省并扩展 意/苏/波/捷/西/奥/匈/罗/瑞 9 国，按欧洲底板重算邻接关系）",
-  map_land_provinces_total: currentGeo.map_land_provinces_total,
+  ...currentGeo,
   covered_countries: coveredCountries,
   territory,
 };

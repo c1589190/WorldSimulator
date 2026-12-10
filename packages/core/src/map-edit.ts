@@ -1,6 +1,7 @@
 import { takeBalances, verifyTurn, ConservationError } from "./audit.js";
 import { applyProvinceMarkets, bindRailwayPaths } from "./control.js";
 import type { Amounts, Id, MarketZone, TransportLink } from "./domain.js";
+import { facilityCapacity, infrastructureMonth, transportLinkCapacity } from "./infrastructure.js";
 import type { Journal, LedgerEntry } from "./ledger.js";
 import { passageBlocker, type PassageBlocker } from "./logistics.js";
 import {
@@ -9,9 +10,11 @@ import {
   type MapEndpoint, type MapFinding, type MapIndex, type RouteMode, type TopologyDelta,
 } from "./map-topology.js";
 import { canonicalizeJson, compareIds, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
-import type { Bounds, MapTopology, ProvinceControl, StatRegion, TransportLinkBinding } from "./spatial.js";
-import { copyWorld, lookup, orderedValues } from "./state.js";
+import type { Bounds, FacilityRevision, MapTopology, ProvinceControl, RiverSegment, StatRegion, TransportFacility, TransportLinkBinding } from "./spatial.js";
+import { copyWorld, economicTick, lookup, orderedValues } from "./state.js";
+import { transportCommitments } from "./transport-records.js";
 import { validateOpening } from "./validate.js";
+import { firstFreightDay, type Vessel, type Voyage, type WaterborneNetwork, type Waterway } from "./waterborne.js";
 
 export * from "./map-topology.js";
 
@@ -40,6 +43,15 @@ export type MapEditOperation =
   | { kind: "upsert_stat_region"; stat_region_id: Id; name: string; evidence_level: StatRegion["evidence_level"]; source: string;
     selector?: ProvinceSelector | undefined; max_provinces?: number | undefined }
   | { kind: "delete_stat_region"; stat_region_id: Id }
+  | { kind: "upsert_river_segment"; river: RiverSegment }
+  | { kind: "upsert_transport_facility"; facility: Omit<TransportFacility, "revisions">; revision: FacilityRevision }
+  | { kind: "configure_waterborne"; epoch_day: number }
+  | { kind: "set_waterborne_port"; port_id: Id; berths: number; storage_limit?: number | undefined }
+  | { kind: "upsert_waterway"; waterway: Waterway }
+  | { kind: "upsert_vessel"; vessel: Vessel }
+  | { kind: "set_vessel_service"; vessel_id: Id; out_of_service: boolean }
+  | { kind: "upsert_voyage_candidate"; voyage: Pick<Voyage, "id" | "vessel_id" | "link_id" | "departure_day" |
+    "expected_load" | "minimum_load" | "markup" | "use_cost" | "expenses"> & { public_service?: boolean | undefined } }
   | { kind: "bind_transport_link"; link_id: Id; province_chain?: readonly number[] | undefined; railway_ids?: readonly Id[] | undefined;
     auto_route?: { mode: RouteMode; prefer_rail?: boolean | undefined; from?: MapEndpoint | undefined; to?: MapEndpoint | undefined } | undefined;
     through_province_ids?: readonly number[] | undefined; allowed_controller_ids?: readonly Id[] | undefined;
@@ -86,6 +98,11 @@ export interface ResolvedMapPatch {
   readonly forces: readonly (readonly [Id, number | null])[];
   readonly invoices?: NonNullable<WorldState["monetary"]>["invoices"];
   readonly regulation: Updates<NonNullable<WorldState["state_economy"]>[Id]["regulation"]>;
+  readonly infrastructure?: NonNullable<NonNullable<WorldState["overlay"]>["infrastructure"]>;
+  readonly waterborne?: WaterborneNetwork;
+  readonly infrastructure_delta?: { readonly rivers?: Updates<RiverSegment>; readonly facilities?: Updates<TransportFacility> };
+  readonly waterborne_delta?: { readonly epoch_day?: number; readonly waterways: Updates<Waterway>; readonly vessels: Updates<Vessel>;
+    readonly voyages: Updates<Voyage>; readonly berths: Updates<number>; readonly storage?: Updates<number> };
 }
 
 type Transfer = Extract<LedgerEntry, { type: "flow" }>;
@@ -98,6 +115,16 @@ export interface MapEditSummary {
     resolved: MapFinding[]; introduced: MapFinding[];
   };
   passages: { link_id: Id; before: PassageStatus; after: PassageStatus }[];
+  infrastructure?: {
+    rivers: Id[];
+    facilities: Id[];
+    capacity_changes: { link_id: Id; before: number; after: number }[];
+    resource_changes: { facility_id: Id; month: number; before: number | null; after: number | null }[];
+    cargo: Id[];
+  };
+  waterborne?: { ports: Id[]; waterways: Id[]; vessels: Id[]; voyages: Id[]; cargo: Id[];
+    berth_changes: { port_id: Id; before: number | null; after: number | null }[];
+    storage_changes: { port_id: Id; before: number | null; after: number | null }[] };
   inventory_transfers: Transfer[];
   conservation: Amounts;
 }
@@ -184,6 +211,23 @@ function finalWorld(snapshot: CanonicalWorldSnapshot, patch: ResolvedMapPatch, t
   applyUpdates(world.overlay.province_controls, patch.controls);
   applyUpdates(world.overlay.stat_regions, patch.regions);
   applyUpdates(world.overlay.transport_link_bindings, patch.bindings);
+  if (patch.infrastructure) world.overlay.infrastructure = structuredClone(patch.infrastructure);
+  if (patch.waterborne) world.waterborne = structuredClone(patch.waterborne);
+  if (patch.infrastructure_delta) {
+    const delta = patch.infrastructure_delta;
+    const register = world.overlay.infrastructure ??= { schema_version: 1 };
+    if (delta.rivers) applyUpdates(register.rivers ??= {}, delta.rivers);
+    if (delta.facilities) applyUpdates(register.facilities ??= {}, delta.facilities);
+  }
+  if (patch.waterborne_delta) {
+    const delta = patch.waterborne_delta;
+    const fleet = world.waterborne ??= { schema_version: 1, epoch_day: delta.epoch_day!, waterways: {}, vessels: {}, voyages: {}, berths: {} };
+    applyUpdates(fleet.waterways, delta.waterways);
+    applyUpdates(fleet.vessels, delta.vessels);
+    applyUpdates(fleet.voyages, delta.voyages);
+    applyUpdates(fleet.berths, delta.berths);
+    if (delta.storage) applyUpdates(fleet.storage ??= {}, delta.storage);
+  }
   applyUpdates(world.market_zones, patch.zones);
   applyUpdates(world.transport_links, patch.links);
   for (const [id, province, market] of patch.nodes) {
@@ -221,6 +265,8 @@ function makePatch(before: CanonicalWorldSnapshot, draft: WorldState): ResolvedM
   const opening = copyWorld(before);
   const a = opening.overlay!;
   const b = draft.overlay!;
+  const oldFleet = opening.waterborne;
+  const fleet = draft.waterborne;
   return {
     substrate_id: a.substrate_id,
     controls: changes(a.province_controls, b.province_controls).sort(([a], [b]) => Number(a) - Number(b)),
@@ -228,6 +274,18 @@ function makePatch(before: CanonicalWorldSnapshot, draft: WorldState): ResolvedM
     zones: changes(opening.market_zones, draft.market_zones),
     links: changes(opening.transport_links, draft.transport_links),
     bindings: changes(a.transport_link_bindings, b.transport_link_bindings),
+    ...(b.infrastructure && different(a.infrastructure, b.infrastructure) ? { infrastructure_delta: {
+      ...(b.infrastructure.rivers ? { rivers: changes(a.infrastructure?.rivers ?? {}, b.infrastructure.rivers) } : {}),
+      ...(b.infrastructure.facilities ? { facilities: changes(a.infrastructure?.facilities ?? {}, b.infrastructure.facilities) } : {}),
+    } } : {}),
+    ...(fleet && different(oldFleet, fleet) ? { waterborne_delta: {
+      ...(!oldFleet ? { epoch_day: fleet.epoch_day } : {}),
+      waterways: changes(oldFleet?.waterways ?? {}, fleet.waterways),
+      vessels: changes(oldFleet?.vessels ?? {}, fleet.vessels),
+      voyages: changes(oldFleet?.voyages ?? {}, fleet.voyages),
+      berths: changes(oldFleet?.berths ?? {}, fleet.berths),
+      ...(fleet.storage ? { storage: changes(oldFleet?.storage ?? {}, fleet.storage) } : {}),
+    } } : {}),
     nodes: orderedValues(draft.nodes).flatMap(node => {
       const old = opening.nodes[node.id]!;
       return old.province_id !== node.province_id || old.market_zone_id !== node.market_zone_id
@@ -263,6 +321,87 @@ function summarize(before: CanonicalWorldSnapshot, result: ReturnType<typeof fin
   };
   const touched = new Set(patch.controls.map(([id]) => Number(id)));
   const editedLinks = new Set([...patch.bindings, ...patch.links].map(([id]) => id));
+  let infrastructure: MapEditSummary["infrastructure"];
+  if (patch.infrastructure || patch.infrastructure_delta) {
+    const old = before.overlay!.infrastructure;
+    const next = after.overlay!.infrastructure;
+    const rivers = changes(old?.rivers ?? {}, next?.rivers ?? {}).map(([id]) => id);
+    const facilities = changes(old?.facilities ?? {}, next?.facilities ?? {}).map(([id]) => id);
+    const affectedLinks = new Set(facilities.flatMap(id => [
+      ...old?.facilities?.[id]?.link_ids ?? [], ...next?.facilities?.[id]?.link_ids ?? [],
+    ]));
+    for (const id of affectedLinks) editedLinks.add(id);
+    const month = infrastructureMonth(after);
+    const promises = transportCommitments(before, month);
+    const resource_changes = facilities.flatMap(facility_id => {
+      const previous = old?.facilities?.[facility_id];
+      const current = next?.facilities?.[facility_id];
+      const months = new Set([month, ...[...previous?.revisions ?? [], ...current?.revisions ?? []]
+        .map(row => row.effective_from_month).filter(period => period >= month),
+      ...promises.filter(row => row.resource === "facility" && row.resource_id === facility_id).map(row => row.month)]);
+      return [...months].sort((left, right) => left - right).flatMap(period => {
+        const was = previous ? facilityCapacity(previous, period) : null;
+        const becomes = current ? facilityCapacity(current, period) : null;
+        return was === becomes ? [] : [{ facility_id, month: period, before: was, after: becomes }];
+      });
+    });
+    const changed = new Set(resource_changes.map(row => JSON.stringify([row.facility_id, row.month])));
+    const cargo = [...new Set(promises.filter(row => row.resource === "facility" && changed.has(JSON.stringify([row.resource_id, row.month])))
+      .map(row => row.batch_id))].sort(compareIds);
+    infrastructure = { rivers, facilities, resource_changes, cargo, capacity_changes: [...affectedLinks].sort(compareIds).map(link_id => ({
+      link_id, before: transportLinkCapacity(before, link_id), after: transportLinkCapacity(after, link_id),
+    })) };
+  }
+  let waterborne: MapEditSummary["waterborne"];
+  const oldFleet = before.waterborne;
+  const fleet = after.waterborne;
+  if (fleet && (patch.waterborne || patch.waterborne_delta || infrastructure || editedLinks.size || touched.size)) {
+    const ports = new Set<Id>([...Object.keys(fleet.berths).filter(id =>
+      fleet.berths[id] !== oldFleet?.berths[id] || fleet.storage?.[id] !== oldFleet?.storage?.[id]),
+      ...infrastructure?.facilities.filter(id => lookup(fleet.berths, id) !== undefined) ?? []]);
+    const waterways = new Set<Id>(Object.keys(fleet.waterways).filter(id => {
+      const link = after.transport_links[id]!;
+      return different(fleet.waterways[id], oldFleet?.waterways[id]) || editedLinks.has(id) ||
+        ports.has(link.load_facility_id!) || ports.has(link.unload_facility_id!) ||
+        after.overlay?.transport_link_bindings[id]?.province_chain.some(province => touched.has(province));
+    }));
+    const vessels = new Set<Id>(Object.keys(fleet.vessels).filter(id => different(fleet.vessels[id], oldFleet?.vessels[id])));
+    const voyages = new Set<Id>(Object.values(fleet.voyages).filter(row =>
+      different(row, oldFleet?.voyages[row.id]) || (["candidate", "committed", "sailing"].includes(row.stage) &&
+      (vessels.has(row.vessel_id) || waterways.has(row.link_id)))).map(row => row.id));
+    for (const id of voyages) {
+      const voyage = fleet.voyages[id]!;
+      vessels.add(voyage.vessel_id);
+      waterways.add(voyage.link_id);
+    }
+    for (const id of waterways) {
+      const link = after.transport_links[id]!;
+      ports.add(link.load_facility_id!);
+      ports.add(link.unload_facility_id!);
+      editedLinks.add(id);
+    }
+    const cargo = new Set<Id>();
+    for (const batch of [...Object.values(after.freight_reservations ?? {}).map(item => item.batch),
+      ...Object.values(after.transport_links).flatMap(link => link.in_transit)]) {
+      const journey = batch.journey;
+      if (!journey) continue;
+      const owedUnload = journey.current_holding_location.kind === "link" ? journey.legs[journey.next_leg - 1] : undefined;
+      const activeLegs = [...(owedUnload ? [owedUnload] : []), ...journey.legs.slice(journey.next_leg)];
+      if (activeLegs.some(leg => leg.voyage_id && (voyages.has(leg.voyage_id) || waterways.has(leg.link_id)))) cargo.add(batch.batch_id);
+    }
+    if (ports.size || waterways.size || vessels.size || voyages.size || patch.waterborne || patch.waterborne_delta) waterborne = {
+      ports: [...ports].sort(compareIds), waterways: [...waterways].sort(compareIds), vessels: [...vessels].sort(compareIds),
+      voyages: [...voyages].sort(compareIds), cargo: [...cargo].sort(compareIds),
+      berth_changes: [...ports].sort(compareIds).flatMap(port_id => {
+        const before = oldFleet?.berths[port_id] ?? null, after = fleet.berths[port_id] ?? null;
+        return before === after ? [] : [{ port_id, before, after }];
+      }),
+      storage_changes: [...ports].sort(compareIds).flatMap(port_id => {
+        const before = oldFleet?.storage?.[port_id] ?? null, after = fleet.storage?.[port_id] ?? null;
+        return before === after ? [] : [{ port_id, before, after }];
+      }),
+    };
+  }
   const legacyPaths = Object.fromEntries(Object.entries(before.overlay!.transport_link_bindings).map(([id, binding]) =>
     [id, binding.railway_scope === "segments" ? binding : { ...binding, province_chain: [...new Set([
       ...binding.province_chain, ...binding.railway_ids.flatMap(rail => index.railways.get(rail)?.province_ids ?? []),
@@ -288,6 +427,8 @@ function summarize(before: CanonicalWorldSnapshot, result: ReturnType<typeof fin
     defects: { before: counts(was), after: counts(now),
       resolved: was.filter(row => !newKeys.has(key(row))), introduced: now.filter(row => !oldKeys.has(key(row))) },
     inventory_transfers: result.inventory_transfers, conservation: result.conservation,
+    ...(infrastructure ? { infrastructure } : {}),
+    ...(waterborne ? { waterborne } : {}),
   };
 }
 
@@ -298,6 +439,7 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
   const pending = new Map<number, PendingAnchor>();
   const bindingsEdited = new Map<Id, number>();
   const relocated = new Map<string, number>();
+  const infrastructureProvinces = new Set<number>();
   const explicitlyRemoved = new Map<number, number>();
   const countries = new Set([...Object.values(draft.market_zones).map(zone => zone.country_id),
     ...Object.values(overlay.province_controls).flatMap(control => [control.owner_id, control.controller_id])]);
@@ -325,6 +467,15 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
   function zone(id: Id, op: number) {
     return lookup(draft.market_zones, id) ?? fail("ERR_MAP_UNKNOWN_REFERENCE", "未知市场区 " + id,
       "指定已有市场区，或先新增该市场区。", op, withEntities([id]));
+  }
+
+  function recordLocations(provinces: readonly number[], op: number) {
+    requireSubstrate(index, op, false);
+    for (const province of provinces) {
+      if (!index.provinces.has(province)) fail("ERR_MAP_UNKNOWN_REFERENCE", "设施或河段所在省份未见于底图",
+        "核对底图省份编号。", op, withProvinces([province]));
+      infrastructureProvinces.add(province);
+    }
   }
 
   function changeControl(id: number, control: ProvinceControl, op: number, policy?: EntityPolicy) {
@@ -490,6 +641,72 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
           if (control.stat_region_id === operation.stat_region_id) control.stat_region_id = null;
         }
         break;
+      case "upsert_river_segment": {
+        const { river } = operation;
+        recordLocations(river.province_ids, i);
+        const infrastructure = overlay.infrastructure ??= { schema_version: 1 };
+        const rivers = infrastructure.rivers ??= {};
+        const prior = lookup(rivers, river.id);
+        if (prior && river.version <= prior.version) fail("ERR_MAP_VALIDATION", "河段修订须使用更高版本",
+          "读取现有河段版本后重新提交草稿。", i, withEntities([river.id]));
+        write(rivers, river.id, structuredClone(river));
+        break;
+      }
+      case "upsert_transport_facility": {
+        const { facility, revision } = operation;
+        recordLocations(facility.province_ids, i);
+        const infrastructure = overlay.infrastructure ??= { schema_version: 1 };
+        const facilities = infrastructure.facilities ??= {};
+        const old = lookup(facilities, facility.id);
+        if (revision.effective_from_month < infrastructureMonth(draft)) fail("ERR_MAP_VALIDATION",
+          "设施的新修订须在当前或未来月份生效", "从更早的节点分支，或指定当前及未来的月份。", i, withEntities([facility.id]));
+        write(facilities, facility.id, { ...structuredClone(facility),
+          revisions: [...old?.revisions ?? [], structuredClone(revision)] });
+        break;
+      }
+      case "configure_waterborne": {
+        if (!draft.freight_network || (draft.waterborne && draft.waterborne.epoch_day !== operation.epoch_day)) fail("ERR_MAP_VALIDATION",
+          "须启用实体运输，并沿用已登记的水运日历", "选用实体履约剧本并核对开局日期。", i);
+        draft.waterborne ??= { schema_version: 1, epoch_day: operation.epoch_day, waterways: {}, vessels: {}, voyages: {}, berths: {} };
+        break;
+      }
+      case "set_waterborne_port":
+      case "upsert_waterway":
+      case "upsert_vessel":
+      case "set_vessel_service":
+      case "upsert_voyage_candidate": {
+        const fleet = draft.waterborne;
+        if (!fleet) fail("ERR_MAP_VALIDATION", "当前剧本尚未登记水运日历", "在同一草稿先登记水运日历。", i);
+        if (operation.kind === "set_waterborne_port") {
+          write(fleet.berths, operation.port_id, operation.berths);
+          if (operation.storage_limit !== undefined) write(fleet.storage ??= {}, operation.port_id, operation.storage_limit);
+        } else if (operation.kind === "upsert_waterway") {
+          const route = operation.waterway;
+          if (different(route, lookup(fleet.waterways, route.id)) && Object.values(fleet.voyages).some(voyage =>
+            voyage.link_id === route.id && voyage.stage !== "candidate" && voyage.stage !== "cancelled")) fail("ERR_MAP_VALIDATION",
+            "航段已有承诺或履约记录", "登记新航段以保留历史通道。", i, withEntities([route.id]));
+          write(fleet.waterways, route.id, structuredClone(route));
+        } else if (operation.kind === "upsert_vessel") {
+          const ship = operation.vessel;
+          if (different(ship, lookup(fleet.vessels, ship.id)) && Object.values(fleet.voyages).some(voyage =>
+            voyage.vessel_id === ship.id && voyage.stage !== "candidate" && voyage.stage !== "cancelled")) fail("ERR_MAP_VALIDATION",
+            "船舶已有承诺或履约记录", "使用船舶工况操作，船位沿航次更新。", i, withEntities([ship.id]));
+          write(fleet.vessels, ship.id, structuredClone(ship));
+        } else if (operation.kind === "set_vessel_service") {
+          const ship = lookup(fleet.vessels, operation.vessel_id);
+          if (!ship) fail("ERR_MAP_UNKNOWN_REFERENCE", "船舶未登记", "查询船舶台账。", i, withEntities([operation.vessel_id]));
+          ship.out_of_service = operation.out_of_service;
+        } else {
+          const { public_service, ...data } = operation.voyage;
+          const previous = lookup(fleet.voyages, data.id);
+          const nextDay = firstFreightDay(fleet.epoch_day, economicTick(draft) + 1);
+          if ((previous && previous.stage !== "candidate") || data.departure_day < nextDay) fail("ERR_MAP_VALIDATION",
+            "仅可修改尚未承诺且未过期的候选班次", "已承诺航次通过运营命令取消。", i, withEntities([data.id]));
+          write(fleet.voyages, data.id, { ...structuredClone(data), stage: "candidate",
+            ...(public_service === undefined ? {} : { public_service }) });
+        }
+        break;
+      }
       case "bind_transport_link": {
         requireSubstrate(index, i, false);
         const id = operation.link_id;
@@ -569,7 +786,7 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
     memberships.set(control.stat_region_id, group);
   }
   for (const region of Object.values(overlay.stat_regions)) region.province_ids = sortedProvinces(memberships.get(region.id) ?? []);
-  const referenced = new Set(Object.keys(overlay.province_controls).map(Number));
+  const referenced = new Set([...Object.keys(overlay.province_controls).map(Number), ...infrastructureProvinces]);
   const rails = new Set<Id>();
   for (const [id, binding] of Object.entries(overlay.transport_link_bindings)) {
     const provinces = bindingProvinces(index, binding);
@@ -592,7 +809,7 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
   const topology = delta.provinces.length || delta.railways.length ? mergeMapTopology(base, delta) : base;
   const patch = makePatch(snapshot, draft);
   if (![patch.controls, patch.regions, patch.zones, patch.links, patch.bindings, patch.nodes, patch.forces, patch.regulation]
-    .some(updates => updates.length) && !patch.invoices) fail("ERR_MAP_NO_CHANGE", "草稿没有产生地图变更",
+    .some(updates => updates.length) && !patch.invoices && !patch.infrastructure_delta && !patch.waterborne_delta) fail("ERR_MAP_NO_CHANGE", "草稿没有产生地图变更",
     "核对当前叠层或调整操作。", null);
   const final = finalWorld(snapshot, patch, topology);
   const summary = summarize(snapshot, final, patch, index.provinces.size ? index : createMapIndex(topology));

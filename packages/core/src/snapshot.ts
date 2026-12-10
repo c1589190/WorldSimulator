@@ -8,6 +8,8 @@ import type { MonetarySystem } from "./monetary.js";
 import type { ScenarioOverlay } from "./spatial.js";
 import type { CountryEconomicRegime } from "./state-economy.js";
 import type { MarketMonthlyReport } from "./market-decree.js";
+import type { FreightNetwork, FreightReservation } from "./node-freight.js";
+import type { WaterborneNetwork } from "./waterborne.js";
 
 export type JsonValue = null | boolean | string | number | JsonValue[] | JsonObject;
 export interface JsonObject { [key: string]: JsonValue }
@@ -29,6 +31,9 @@ export interface WorldState {
   nodes: Record<Id, Node>;
   market_zones: Record<Id, MarketZone>;
   transport_links: Record<Id, TransportLink>;
+  freight_network?: FreightNetwork;
+  freight_reservations?: Record<Id, FreightReservation>;
+  waterborne?: WaterborneNetwork;
   commodities: Record<Id, Commodity>;
   funds: Record<Id, FundAsset>;
   recipes: Record<Id, Recipe>;
@@ -45,6 +50,7 @@ export interface WorldState {
   government?: GovernmentRegister;
   politics?: PoliticalRegister;
   state_economy?: Record<Id, CountryEconomicRegime>;
+  trade_agreements?: import("./trade-agreement.js").EffectiveTradeAgreement[];
   fiscal_reports?: JsonObject[];
   market_reports?: MarketMonthlyReport[];
   op_log: StateOp[];

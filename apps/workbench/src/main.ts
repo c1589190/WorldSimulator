@@ -12,6 +12,8 @@ import { isMarketTab, mountMarketInspector, type MarketTab } from "./market-insp
 import { mountDecisionPanel } from "./decision-panel.js";
 import { mountDashboard } from "./dashboard.js";
 import { mountGovernmentEditor } from "./government-editor.js";
+import { mountFreightWorkbench } from "./freight-workbench.js";
+import { mountTransportMap } from "./transport-map.js";
 import { mountPolitics } from "./politics-workbench.js";
 import { MapView, type Mode, type Selection, type Surface } from "./map-view.js";
 import { mapModes } from "./map-modes.js";
@@ -76,6 +78,11 @@ function attach(map: MapSubstrate) {
   const mapButton = byId<HTMLButtonElement>("open-map");
   const countryButton = byId<HTMLButtonElement>("open-country");
   const decisionButton = byId<HTMLButtonElement>("open-decisions");
+  const freightButton = byId<HTMLButtonElement>("open-freight");
+  const freightWindow = byId("freight-window");
+  const transportWindow = byId("transport-map-window");
+  const riverMarker = byId<HTMLInputElement>("river-layer");
+  const freightMarker = byId<HTMLInputElement>("freight-layer");
   const countryWindow = byId("country-window");
   const marketWindow = byId("market-window");
   const hover = byId("map-hover");
@@ -110,6 +117,9 @@ function attach(map: MapSubstrate) {
   let live: SceneSession | null = null;
   let framed = false;
   let observerAvailable = false;
+  const freightWorkbench = mountFreightWorkbench(byId("freight-workbench"), ids => {
+    view.frameProvinces(ids);
+  });
 
   const placeName = (id: number) => geographicName(provinces.get(String(id))?.name ?? String(id));
   const marketName = (id: string) => scene?.map.markets[id]?.name ?? id;
@@ -183,12 +193,14 @@ function attach(map: MapSubstrate) {
     windows.hide("adjudication-window");
     windows.hide("details-window");
     windows.hide("market-window");
+    closeTransport();
     mapButton.setAttribute("aria-pressed", "true");
     rememberCountry();
   }
 
   function openCountry(country?: string, tab: CountryTab = "overview", force?: string, province?: number) {
     if (!live || !scene) return;
+    closeTransport();
     const id = country || countrySelection?.id || countries.keys().next().value;
     if (!id) return;
     const same = countrySelection?.id === id;
@@ -232,6 +244,7 @@ function attach(map: MapSubstrate) {
 
   function openMarket(id: string, province?: number, tab: MarketTab = "prices", record = true) {
     if (!live || !scene || !scene.map.markets[id]) return;
+    closeTransport();
     if (record && countrySelection && !countryWindow.hidden && marketWindow.hidden) {
       navigation.push({ view: "country", context: countrySelection, section: countrySection, entity: countryEntity });
     }
@@ -399,6 +412,7 @@ function attach(map: MapSubstrate) {
     const session = live;
     const role = session?.status?.audience;
     if (!session || !role) return;
+    closeTransport();
     windows.hide("country-window");
     windows.hide("details-window");
     windows.hide("market-window");
@@ -437,7 +451,8 @@ function attach(map: MapSubstrate) {
           showFields(details, force.name, [["所属国", countryName(force.country_id)], ["兵种", forceNames[force.branch] ?? force.branch],
             ["驻地", placeName(force.province_id)], ["兵力", count.format(force.headcount) + " 人"],
             ...Object.entries(force.equipment_stock).map(([goodId, qty]) => [goodName(goodId), amount.format(qty)] as const)],
-          [{ label: "本国军事", run: () => openCountry(force.country_id, "military", force.id) }]);
+          [{ label: "本国军事", run: () => openCountry(force.country_id, "military", force.id) },
+            ...(!freightButton.hidden ? [{ label: "查看部队运输", run: () => inspectTransport({ section: "forces", id }) }] : [])]);
           return;
         }
       } else if (kind === "link") {
@@ -445,13 +460,14 @@ function attach(map: MapSubstrate) {
         if (link) {
           const fields: Field[] = [["通行状态", routeStatus(link)], ["观察期", `T${link.as_of_turn}`]];
           const loadUnit = scene?.map.transport_load_unit ?? "载荷单位";
-          if (link.capacity !== undefined) fields.push(["当期运力上限", `${amount.format(link.capacity)} ${loadUnit}/季`]);
+          if (link.capacity !== undefined) fields.push(["当期运力上限", `${amount.format(link.capacity)} ${loadUnit}/期`]);
           if (link.blocker) {
             const blocker = link.blocker;
             const labels = { no_capacity: "无有效运力", missing_permit: "缺少生效的通行授权",
               required_permit: "指定通行授权失效", veto: "通行权被否决" };
-            fields.push(["阻断原因", blocker.reason === "province"
-              ? `${placeName(blocker.province_id)}的实控状态不满足通行条件` : labels[blocker.reason]]);
+            const reason = blocker.reason === "province" ? `${placeName(blocker.province_id)}的实控状态不满足通行条件`
+              : blocker.reason === "facility" ? `设施 ${blocker.facility_id} 停运` : labels[blocker.reason];
+            fields.push(["阻断原因", reason]);
           }
           if (link.source) fields.push(["情报来源", link.source]);
           if (link.confidence !== undefined) fields.push(["置信度", amount.format(link.confidence)]);
@@ -468,7 +484,8 @@ function attach(map: MapSubstrate) {
           }
           if (backlog.size || link.activity) fields.push(["期末滞留", quantities(Object.fromEntries(backlog), "无滞留")]);
           showFields(details, marketName(link.from_zone_id) + " → " + marketName(link.to_zone_id), fields,
-            [{ label: "定位通道", run: () => locate("link", id) }],
+            [{ label: "定位通道", run: () => locate("link", id) },
+              ...(!freightButton.hidden ? [{ label: "查看运输", run: () => inspectTransport({ section: "corridors", id }) }] : [])],
             [{ title: "待运抵货单", entries: link.batches.map(batch => {
               const when = batch.status === "in_transit" ? `预计 T${batch.eta_tick}` :
                 `原计划 T${batch.eta_tick} · 当前到货时间待定`;
@@ -528,6 +545,7 @@ function attach(map: MapSubstrate) {
 
   const view = new MapView(canvas, map, selection => {
     if (!selection) return;
+    if (transportMap.active()) { transportMap.pick(selection); return; }
     if (selection.mode === "country") { openCountry(selection.id, "overview", undefined, selection.province); return; }
     if (selection.mode === "market") { openMarket(selection.id, selection.province); return; }
     if (selection.mode === "force" && !focusMapDetail) {
@@ -575,6 +593,10 @@ function attach(map: MapSubstrate) {
     hover.style.left = Math.max(6, Math.min(event.clientX - bounds.left + 13, bounds.width - hover.offsetWidth - 6)) + "px";
     hover.style.top = Math.max(6, event.clientY - bounds.top - hover.offsetHeight - 12) + "px";
   });
+
+  const transportMap = mountTransportMap(byId("transport-map-content"), view, inspectTransport, placeName);
+  windows.onClose("transport-map-window", closeTransport);
+  windows.onClose("freight-window", () => { windows.hide("freight-window"); freightWorkbench.close(); });
 
   function clearSearch() {
     searchResult.hidden = searchStatus.hidden = true;
@@ -687,6 +709,15 @@ function attach(map: MapSubstrate) {
   });
 
   routeFilter.addEventListener("change", () => view.setRouteFilter(routeFilter.value as RouteFilter));
+  for (const marker of [riverMarker, freightMarker]) marker.addEventListener("change", () =>
+    view.setWaterLayers(riverMarker.checked, freightMarker.checked));
+  freightButton.addEventListener("click", () => {
+    if (!transportWindow.hidden) { closeTransport(); return; }
+    openTransport();
+  });
+  byId("market-transport").addEventListener("click", () => {
+    if (marketSelection) openTransport({ market_id: marketSelection.id });
+  });
   mapButton.addEventListener("click", showMap);
   countryButton.addEventListener("click", () => {
     if (countryWindow.hidden) openCountry(undefined, countrySelection?.tab);
@@ -709,8 +740,12 @@ function attach(map: MapSubstrate) {
     const ids = Object.keys(projection?.provinces ?? {});
     const hasLinks = Boolean(projection?.links.length);
     const hasForces = Boolean(projection?.forces.length);
+    const hasRivers = Boolean(Object.keys(projection?.rivers ?? {}).length);
+    const hasWater = Boolean(projection?.freight?.routes.length || projection?.freight?.ports.length);
     focus.hidden = !ids.length;
-    byId("map-layers").hidden = !ids.length && !hasLinks && !hasForces;
+    byId("map-layers").hidden = !ids.length && !hasLinks && !hasForces && !hasRivers && !hasWater;
+    byId("river-layer-field").hidden = !hasRivers;
+    byId("freight-layer-field").hidden = !hasWater;
     routeMarker.disabled = !hasLinks;
     byId("route-filter-field").hidden = !hasLinks || !routeMarker.checked;
     forceMarker.disabled = !hasForces;
@@ -727,11 +762,51 @@ function attach(map: MapSubstrate) {
     countryButton.disabled = !next || countries.size === 0;
     decisionButton.disabled = !role;
     adjudication.hidden = role !== "host";
+    freightButton.hidden = !(role === "host" || role === "spectator" || live?.status?.transport_available);
+    byId("market-transport").hidden = freightButton.hidden;
+    if (freightButton.hidden) closeTransport();
+    else {
+      const context = transportContext();
+      if (context && !transportWindow.hidden) transportMap.show(context);
+      if (!freightWindow.hidden) renderFreight();
+    }
     if (next && !framed && ids.length) {
       view.frameProvinces(ids.map(Number));
       framed = true;
     }
     drawDetail();
+  }
+
+  function transportContext() {
+    if (!live) return;
+    const hash = live.selected ?? live.status?.transport_node_hash ?? scene?.node.node_hash ?? live.status?.node_hash;
+    if (hash) return { client: live.client, hash, map: scene?.map.freight, access: live.status?.transport_access };
+  }
+
+  function renderFreight(target?: Parameters<typeof freightWorkbench.focus>[0]) {
+    const context = transportContext();
+    if (context) freightWorkbench.show(context, target);
+  }
+
+  function inspectTransport(target: Parameters<typeof freightWorkbench.focus>[0]) {
+    if (!live || freightButton.hidden) return;
+    windows.show("freight-window");
+    renderFreight(target);
+  }
+
+  function closeTransport() {
+    if (!transportWindow.hidden) transportMap.close();
+    windows.hide("transport-map-window");
+    windows.hide("freight-window");
+    freightWorkbench.close();
+  }
+
+  function openTransport(target?: { market_id?: string }) {
+    const context = transportContext();
+    if (!context || freightButton.hidden) return;
+    for (const id of ["country-window", "market-window", "details-window", "decisions-window"]) windows.hide(id);
+    windows.show("transport-map-window");
+    transportMap.show(context, target?.market_id);
   }
 
   function chooseTimelineNode(hash?: string) {
@@ -777,9 +852,11 @@ function attach(map: MapSubstrate) {
     session?.decisions?.close();
     session?.ledger?.close();
     session?.market?.close();
+    freightWorkbench.close();
     navigation.length = 0;
     marketSelection = undefined;
     detailReturnMarket = false;
+    closeTransport();
     for (const id of ["country-window", "details-window", "market-window", "adjudication-window", "decisions-window"]) windows.hide(id);
     selected = null;
     view.clearSelection();
@@ -815,12 +892,18 @@ function attach(map: MapSubstrate) {
     connStatus.textContent = `${audiences[picture.map.audience]} · ${picture.node.sim_date} · T${picture.node.tick}`;
   }
 
-  const revision = (status: RoundStatus) => JSON.stringify([status.node_hash, status.map_available, status.inbox_sequence, status.round?.round_id, status.round?.frozen, status.round?.states]);
+  const atlasRevision = (status: RoundStatus) => JSON.stringify([status.node_hash, status.map_available, status.transport_access,
+    status.inbox_sequence, status.round?.round_id, status.round?.deadline, status.round?.frozen, status.round?.states]);
   async function readLatest(session: SceneSession, status: RoundStatus) {
-    if (live !== session || session.status && revision(session.status) === revision(status)) return;
+    if (live !== session) return;
+    const atlasChanged = !session.status || atlasRevision(session.status) !== atlasRevision(status);
+    if (!atlasChanged && session.status?.question_revision === status.question_revision &&
+      JSON.stringify(session.status?.communication_window) === JSON.stringify(status.communication_window)) return;
     const lineChanged = session.status?.node_hash !== status.node_hash || session.status?.round?.turn !== status.round?.turn;
+    const accessChanged = session.status?.transport_access !== status.transport_access;
     session.status = status;
     session.panels?.update(status);
+    if (!atlasChanged) return;
     if (lineChanged) {
       const ancestry = await session.client.call<AtlasTimeline>("query_atlas_timeline");
       if (live !== session || session.status !== status) return;
@@ -828,7 +911,7 @@ function attach(map: MapSubstrate) {
       if (session.selected && !ancestry.nodes.some(node => node.node_hash === session.selected)) delete session.selected;
       timeline(ancestry, session.selected);
     }
-    if (!session.selected) await refresh(session);
+    if (!session.selected || accessChanged) await refresh(session);
   }
 
   async function connect(client: RuntimeClient) {

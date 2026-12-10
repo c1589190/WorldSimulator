@@ -536,10 +536,19 @@ export class SeatWorkspace {
     charter: SeatCharterInput,
     meta?: { readonly roundId?: string | undefined },
   ): { readonly changed: boolean; readonly sha256: string } {
+    return this.syncReadOnly("00-charter.md", formatCharterMarkdown(charter), "sync_charter", meta?.roundId);
+  }
+
+  syncSharedGuide(markdown: string) {
+    return this.syncReadOnly("01-shared-guide.md", markdown, "sync_guide");
+  }
+
+  private syncReadOnly(rel: string, markdown: string, operation: string, roundId?: string) {
     this.ensureInitialized();
-    const rel = "00-charter.md";
     const full = join(this.rootDir, rel);
-    const buf = Buffer.from(formatCharterMarkdown(charter), "utf8");
+    this.assertNoSymlinkEscape(full, rel);
+    if (lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) throw new WorkspaceError("WORKSPACE_ESCAPE", "只读文件不可使用符号链接");
+    const buf = Buffer.from(markdown, "utf8");
     const nextHash = sha256Hex(buf);
     if (existsSync(full) && lstatSync(full).isFile()) {
       const currentHash = sha256Hex(readFileSync(full));
@@ -549,7 +558,7 @@ export class SeatWorkspace {
     }
     writeFileSync(full, buf, { mode: 0o600 });
     chmodSync(full, 0o600);
-    this.recordAudit("host", "sync_charter", rel, buf.byteLength, nextHash, meta?.roundId);
+    this.recordAudit("host", operation, rel, buf.byteLength, nextHash, roundId);
     return { changed: true, sha256: nextHash };
   }
 

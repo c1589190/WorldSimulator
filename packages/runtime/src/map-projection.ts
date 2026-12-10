@@ -1,4 +1,4 @@
-import { passageBlocker, type CanonicalWorldSnapshot, type Id } from "@worldsim/core";
+import { passageBlocker, transportLinkCapacity, type CanonicalWorldSnapshot, type Id } from "@worldsim/core";
 import { currenciesAt } from "./currency-view.js";
 import type { IntelEntry, MapBatch, MapLink, TimelineNode, VisibilityScope, WorkbenchMap } from "./contracts.js";
 
@@ -8,9 +8,9 @@ function ownsBatch(owners: ReadonlySet<Id>, batch: CanonicalWorldSnapshot["trans
   return owners.has(batch.owner_id) || owners.has(batch.consignee_id) || owners.has(batch.shipper_id) || owners.has(batch.payer_id);
 }
 
-function batches(world: CanonicalWorldSnapshot, id: Id, owners?: ReadonlySet<Id>): MapBatch[] {
+function batches(world: CanonicalWorldSnapshot, id: Id, owners?: ReadonlySet<Id>, includeWaterborne = true): MapBatch[] {
   return world.transport_links[id]?.in_transit
-    .filter(batch => !owners || ownsBatch(owners, batch))
+    .filter(batch => (!owners || ownsBatch(owners, batch)) && (includeWaterborne || !batch.journey?.legs.some(leg => leg.voyage_id)))
     .map(batch => ({ id: batch.batch_id, good_id: batch.good_id, qty: batch.qty, eta_tick: batch.eta_tick,
       status: owners && batch.status === "stranded" ? "unavailable" : batch.status })) ?? [];
 }
@@ -20,31 +20,56 @@ function linkGeometry(world: CanonicalWorldSnapshot, id: Id) {
   const link = binding && Object.hasOwn(world.transport_links, id) ? world.transport_links[id] : undefined;
   if (!binding || !link) return;
   return { id, province_chain: binding.province_chain, railway_ids: binding.railway_ids,
-    through_province_ids: binding.through_province_ids, from_zone_id: link.from_zone_id, to_zone_id: link.to_zone_id };
+    through_province_ids: binding.through_province_ids, from_zone_id: link.from_zone_id, to_zone_id: link.to_zone_id,
+    ...(link.from_node_id && link.to_node_id ? { freight: { from_node_id: link.from_node_id, to_node_id: link.to_node_id,
+      transit_months: link.transit_delay, water: Object.hasOwn(world.waterborne?.waterways ?? {}, id),
+      facility_ids: Object.values(world.overlay?.infrastructure?.facilities ?? {}).filter(item => item.link_ids.includes(id)).map(item => item.id),
+    } } : {}) };
 }
 
-function restrictedLinks(world: CanonicalWorldSnapshot, seat: SeatMap, owners: ReadonlySet<Id>): MapLink[] {
+function restrictedLinks(world: CanonicalWorldSnapshot, seat: SeatMap, owners: ReadonlySet<Id>, id?: Id,
+  includeBatches = true, showGeometry = true): MapLink[] {
   const visible = new Map<Id, MapLink>();
-  const showsShipments = seat.scope.allowed_query_views.includes("logistics");
+  const showsShipments = includeBatches && seat.scope.allowed_query_views.includes("logistics");
   for (const info of seat.intel) {
     if (info.target.kind !== "passage") continue;
     const { link_id } = info.target;
+    if (id !== undefined && id !== link_id) continue;
     const prior = visible.get(link_id);
     if (prior && (prior.as_of_turn > info.as_of_turn ||
       (prior.as_of_turn === info.as_of_turn && (prior.confidence ?? 0) >= info.confidence))) continue;
     const observed = seat.ancestors.find(item => item.snapshot.tick === info.as_of_turn);
-    const geometry = observed && linkGeometry(observed.snapshot, link_id);
-    if (!geometry) continue;
+    const link = observed?.snapshot.transport_links[link_id];
+    const geometry = showGeometry && observed && linkGeometry(observed.snapshot, link_id);
+    const evidence = geometry || (link && { id: link_id, from_zone_id: link.from_zone_id, to_zone_id: link.to_zone_id,
+      province_chain: [], railway_ids: [], through_province_ids: [] });
+    if (!evidence) continue;
     visible.set(link_id, {
-      ...geometry, as_of_turn: info.as_of_turn, passable: info.value === true || info.value === "present",
+      ...evidence, as_of_turn: info.as_of_turn, passable: info.value === true || info.value === "present",
       source: info.source, confidence: info.confidence, batches: showsShipments ? batches(world, link_id, owners) : [],
     });
   }
   return [...visible.values()];
 }
 
+export function projectTransportLinks(node: TimelineNode, audience: WorkbenchMap["audience"], seat?: SeatMap, id?: Id,
+  includeBatches = false, showGeometry = true): MapLink[] {
+  const world = node.snapshot;
+  if (seat) return restrictedLinks(world, seat, new Set(seat.scope.owned_actor_ids), id, includeBatches, showGeometry);
+  if (audience === "seat") return [];
+  return (id === undefined ? Object.keys(world.overlay?.transport_link_bindings ?? {}) : [id]).flatMap(linkId => {
+    if (audience === "spectator" && Object.hasOwn(world.waterborne?.waterways ?? {}, linkId)) return [];
+    const geometry = linkGeometry(world, linkId);
+    if (!geometry) return [];
+    const blocker = passageBlocker(world, linkId);
+    return [{ ...geometry, as_of_turn: world.tick, passable: blocker === undefined,
+      ...(blocker ? { blocker } : {}), capacity: blocker ? 0 : transportLinkCapacity(world, linkId),
+      batches: includeBatches ? batches(world, linkId, undefined, audience === "host") : [] }];
+  });
+}
+
 export function createMapProjection(
-  node: TimelineNode, audience: WorkbenchMap["audience"], seat?: SeatMap,
+  node: TimelineNode, audience: WorkbenchMap["audience"], seat?: SeatMap, transportLinks?: readonly MapLink[],
 ): WorkbenchMap {
   const world = node.snapshot;
   const owners = new Set(seat?.scope.owned_actor_ids);
@@ -83,18 +108,16 @@ export function createMapProjection(
     } : {}) }]];
   }));
 
-  const links = seat ? restrictedLinks(world, seat, owners) : Object.keys(world.overlay?.transport_link_bindings ?? {}).flatMap(id => {
-    const geometry = linkGeometry(world, id);
-    if (!geometry) return [];
-    const blocker = passageBlocker(world, id);
-    return [{ ...geometry, as_of_turn: world.tick, passable: blocker === undefined,
-      ...(blocker ? { blocker } : {}), capacity: blocker ? 0 : world.transport_links[id]!.phys_capacity, batches: batches(world, id) }];
-  });
+  const links = transportLinks ?? projectTransportLinks(node, audience, seat, undefined, true);
   for (const link of links) for (const batch of link.batches) goods.add(batch.good_id);
+  const rivers = world.overlay?.infrastructure?.rivers;
+  const visibleRivers = rivers && Object.fromEntries(Object.entries(rivers).filter(([, river]) =>
+    !seat || river.province_ids.every(id => visibleProvinces.has(String(id)))));
   return {
     ...(world.monetary && !seat ? { monetary: currenciesAt(world)! } : {}),
     audience, sim_date: node.sim_date, as_of_turn: world.tick, substrate_id: world.overlay?.substrate_id ?? null,
     provinces, regions, markets, forces, links,
+    ...(visibleRivers ? { rivers: visibleRivers } : {}),
     goods: Object.fromEntries([...goods].sort().map(id => [id, world.commodities[id]?.name ?? id])),
   };
 }

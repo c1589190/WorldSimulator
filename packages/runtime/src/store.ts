@@ -68,6 +68,10 @@ export class CampaignStore {
         decision_json TEXT NOT NULL, content_hash TEXT NOT NULL, frozen_at TEXT,
         PRIMARY KEY(round_id, seat)
       );
+      CREATE TABLE IF NOT EXISTS seat_attempt_failures (
+        round_id TEXT NOT NULL REFERENCES rounds(round_id), seat TEXT NOT NULL, failure_json TEXT NOT NULL,
+        PRIMARY KEY(round_id, seat)
+      );
       CREATE TABLE IF NOT EXISTS formal_responses (
         round_id TEXT NOT NULL REFERENCES rounds(round_id), offer_id TEXT NOT NULL,
         sender TEXT NOT NULL, recipient TEXT NOT NULL, proposal TEXT NOT NULL,
@@ -121,6 +125,73 @@ export class CampaignStore {
         FOREIGN KEY(draft_id,version) REFERENCES delivery_drafts(draft_id,version)
       );
       CREATE INDEX IF NOT EXISTS delivery_audience ON delivery_drafts(branch, seat, participant);
+      CREATE TABLE IF NOT EXISTS seat_letters (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id TEXT NOT NULL UNIQUE,
+        branch TEXT NOT NULL REFERENCES branches(branch),
+        sender_seat TEXT NOT NULL,
+        sender_participant TEXT NOT NULL,
+        recipient_seat TEXT NOT NULL,
+        recipient_participant TEXT NOT NULL,
+        content_digest TEXT NOT NULL,
+        body TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK(phase IN ('activity','decision')),
+        phase_id TEXT NOT NULL,
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
+        reply_to TEXT REFERENCES seat_letters(message_id),
+        sent_at TEXT NOT NULL,
+        read_at TEXT,
+        handled_at TEXT,
+        handling TEXT CHECK(handling IN ('confirmed','replied'))
+      );
+      CREATE INDEX IF NOT EXISTS seat_letters_inbox ON seat_letters(branch,recipient_seat,recipient_participant,sequence);
+      CREATE INDEX IF NOT EXISTS seat_letters_pending ON seat_letters(branch,sequence) WHERE handled_at IS NULL;
+      CREATE TABLE IF NOT EXISTS phase_cutoffs (
+        phase_id TEXT PRIMARY KEY,
+        branch TEXT NOT NULL REFERENCES branches(branch),
+        announced_at TEXT NOT NULL,
+        previous_deadline TEXT NOT NULL,
+        deadline TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS gm_questions (
+        question_id TEXT PRIMARY KEY,
+        branch TEXT NOT NULL REFERENCES branches(branch),
+        phase_id TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK(phase IN ('activity','decision')),
+        seat TEXT NOT NULL,
+        participant TEXT NOT NULL,
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
+        content TEXT NOT NULL,
+        opened_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS gm_questions_audience ON gm_questions(branch,seat,participant,opened_at);
+      CREATE TABLE IF NOT EXISTS trade_agreements (
+        agreement_id TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch), phase_id TEXT NOT NULL,
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), parties TEXT NOT NULL, terms TEXT NOT NULL,
+        approvals TEXT NOT NULL, signed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS trade_agreements_branch ON trade_agreements(branch);
+      CREATE TABLE IF NOT EXISTS gm_question_answers (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        question_id TEXT NOT NULL REFERENCES gm_questions(question_id),
+        request_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        answered_at TEXT NOT NULL,
+        UNIQUE(question_id,request_id)
+      );
+      CREATE TABLE IF NOT EXISTS transport_publications (
+        message_id TEXT PRIMARY KEY REFERENCES deliveries(message_id),
+        scope_json TEXT NOT NULL,
+        projection_version INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS transport_read_overrides (
+        branch TEXT NOT NULL REFERENCES branches(branch), seat TEXT NOT NULL, scope_json TEXT NOT NULL,
+        PRIMARY KEY(branch,seat)
+      );
+      CREATE TRIGGER IF NOT EXISTS transport_publication_no_update BEFORE UPDATE ON transport_publications
+        BEGIN SELECT RAISE(ABORT, 'transport publication is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS transport_publication_no_delete BEFORE DELETE ON transport_publications
+        BEGIN SELECT RAISE(ABORT, 'transport publication is immutable'); END;
       CREATE TABLE IF NOT EXISTS participant_inbox_credentials (
         token_hash TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch),
         seat TEXT NOT NULL, participant TEXT NOT NULL
@@ -241,6 +312,11 @@ export class CampaignStore {
   settings(at?: Id | TimelineNode): CampaignSettings {
     const configured = parse<CampaignSettings>(this.row("SELECT config_json FROM campaign WHERE singleton = 1")?.config_json);
     return useGovernmentSeats(configured, typeof at === "string" ? this.head(at) : at);
+  }
+
+  transportOverride(branch: Id, seat: Id) {
+    const row = this.row("SELECT scope_json FROM transport_read_overrides WHERE branch=? AND seat=?", branch, seat);
+    return row ? parse<Pick<import("./contracts.js").VisibilityScope, "owned_actor_ids" | "transport_dispatch">>(row.scope_json) : undefined;
   }
 
   initialize(config: CampaignSettings, opening: CanonicalWorldSnapshot, date: string, now: string): string {

@@ -1,4 +1,4 @@
-import { mapDefectKinds, type MapEditChange } from "@worldsim/core";
+import { facilityKinds, mapDefectKinds, type MapEditChange } from "@worldsim/core";
 import { z } from "zod";
 
 const id = z.string().trim().min(1).max(160);
@@ -28,6 +28,15 @@ const selector = z.discriminatedUnion("kind", [
     max_same_neighbors: neighborCount.optional(), min_other_neighbors: neighborCount.optional() }),
 ]);
 const selection = { selector, max_provinces: z.number().int().min(1).max(25000).optional() };
+const feature = { id, name: id, province_ids: provinceList };
+const revision = { version: z.number().int().positive(), effective_from_month: z.number().int().nonnegative(), source: evidence };
+const facilityKind = z.enum(facilityKinds);
+const waterKind = z.enum(["river", "coastal", "ocean"]);
+const day = z.number().int().min(-99_999_000).max(99_999_000);
+const voyageExpenses = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("port"), recipient_id: id, qty: z.number().nonnegative() }),
+  z.strictObject({ kind: z.literal("crew"), recipient_id: id, qty: z.number().nonnegative(), crew_hours: z.number().positive() }),
+]);
 const operation = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("assign_provinces"), ...selection, owner_id: id.optional(), controller_id: id.optional(),
     market_zone_id: id.optional(), stat_region_id: id.nullable().optional(), infer_from_neighbors: z.boolean().optional(),
@@ -41,6 +50,28 @@ const operation = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("upsert_stat_region"), ...selection, selector: selector.optional(), stat_region_id: id,
     name: id, evidence_level: z.enum(["verified", "estimated", "stylized"]), source: evidence }),
   z.strictObject({ kind: z.literal("delete_stat_region"), stat_region_id: id }),
+  z.strictObject({ kind: z.literal("upsert_river_segment"),
+    river: z.strictObject({ ...feature, source: evidence, version: z.number().int().positive(),
+      line: z.array(z.tuple([z.number(), z.number()])).min(2).max(10000).optional() }) }),
+  z.strictObject({ kind: z.literal("upsert_transport_facility"),
+    facility: z.strictObject({ ...feature, kind: facilityKind, link_ids: idList, river_segment_id: id.optional(), fund_id: id.optional() }),
+    revision: z.union([
+      z.strictObject({ ...revision, evidence: z.literal("location_only") }),
+      z.strictObject({ ...revision, evidence: z.enum(["estimated", "confirmed"]), rated_capacity: z.number().nonnegative(),
+        condition: ratio, maintenance_materials: z.record(id, z.number().nonnegative()).optional() }),
+    ]) }),
+  z.strictObject({ kind: z.literal("configure_waterborne"), epoch_day: day }),
+  z.strictObject({ kind: z.literal("set_waterborne_port"), port_id: id, berths: z.number().int().positive(),
+    storage_limit: z.number().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal("upsert_waterway"), waterway: z.strictObject({ id, waters: waterKind, source: evidence,
+    sailing_days: z.number().int().min(1).max(366), turnaround_days: z.number().int().min(1).max(366),
+    fuel_good_id: id, fuel_qty: z.number().nonnegative() }) }),
+  z.strictObject({ kind: z.literal("upsert_vessel"), vessel: z.strictObject({ id, fund_id: id, port_node_id: id,
+    available_day: day, waters: z.array(waterKind).min(1).max(3), out_of_service: z.boolean() }) }),
+  z.strictObject({ kind: z.literal("set_vessel_service"), vessel_id: id, out_of_service: z.boolean() }),
+  z.strictObject({ kind: z.literal("upsert_voyage_candidate"), voyage: z.strictObject({ id, vessel_id: id, link_id: id,
+    departure_day: day, expected_load: z.number().positive(), minimum_load: z.number().nonnegative(), markup: z.number().nonnegative(),
+    use_cost: z.number().nonnegative(), expenses: z.array(voyageExpenses).max(100), public_service: z.boolean().optional() }) }),
   z.strictObject({ kind: z.literal("bind_transport_link"), link_id: id, province_chain: provinceList.optional(), railway_ids: idList.optional(),
     auto_route: z.strictObject({ mode: routeMode, prefer_rail: z.boolean().optional(), from: endpoint.optional(), to: endpoint.optional() }).optional(),
     through_province_ids: z.array(province).max(1000).optional(), allowed_controller_ids: idList.optional(),
@@ -68,6 +99,11 @@ export const mapAuditSchema = mapSummarySchema.extend({
 export const mapPathSchema = mapPositionSchema.extend({
   from: endpoint, to: endpoint, mode: routeMode.default("land"), prefer_rail: z.boolean().default(false),
   controlled_land_only: z.boolean().default(false),
+});
+export const mapInfrastructureSchema = mapPositionSchema.extend({
+  entity: z.enum(["river", "facility"]).optional(),
+  facility_kind: facilityKind.optional(), id: id.optional(), province_id: province.optional(),
+  detail: z.boolean().default(false), cursor: z.string().max(180).optional(), limit: page,
 });
 export const mapDraftRefSchema = z.strictObject({ draft_id: id, version: z.number().int().positive() });
 export const mapCommitSchema = mapDraftRefSchema.extend({ digest: hash });

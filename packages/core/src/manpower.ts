@@ -1,5 +1,6 @@
 import { effectiveMandates } from "./authority.js";
 import { SKILL_ORDER, type Id, type Pop, type SkillTier } from "./domain.js";
+import { adjustForcePersonnel } from "./military-formation.js";
 import type { WorldState } from "./snapshot.js";
 import { compareIds } from "./snapshot.js";
 import { finiteQuantity, lookup, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
@@ -79,7 +80,7 @@ export function applyRecruitment(
     pop.alloc_military[request.skill_tier] += source.headcount;
     const id = "FORCE/" + [owner, branch, pop.id, request.skill_tier].map(encodeURIComponent).join("/");
     const force = lookup(world.military_forces, id);
-    if (force) force.headcount += source.headcount;
+    if (force) adjustForcePersonnel(force, source.headcount);
     else {
       world.military_forces[id] = {
         id, name: `${pop.name} ${branch}`, country_id: request.country_id, owner_org_id: owner, branch,

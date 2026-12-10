@@ -25,12 +25,13 @@ function buildGmTestRuntime(t) {
     rates: { ITL: { rate: 1, version: "0", effective_date: "1936-01-01", source: "t" }, USD: { rate: 1, version: "0", effective_date: "1936-01-01", source: "t" } },
     reserves: { ITL: "IT/fx", USD: "AT/fx" },
   };
-  world.market_zones["AT-DANUBE"] = { ...zone("AT-DANUBE", { grain: 2, steel: 10 }, "AT"), currency: "USD" };
-  world.market_zones["IT-NORTH"] = { ...zone("IT-NORTH", { grain: 2, steel: 10 }, "IT"), currency: "ITL" };
+  world.market_zones["AT-DANUBE"] = { ...zone("AT-DANUBE", { grain: 2, steel: 10, crude: 5 }, "AT"), currency: "USD" };
+  world.market_zones["IT-NORTH"] = { ...zone("IT-NORTH", { grain: 2, steel: 10, crude: 5 }, "IT"), currency: "ITL" };
   world.nodes["AT-DANUBE"] = node("AT-DANUBE", "AT", "AT-DANUBE");
   world.nodes["IT-NORTH"] = node("IT-NORTH", "IT", "IT-NORTH");
   commodity(world, "grain", 2, "L1");
   commodity(world, "steel", 10, "industrial");
+  commodity(world, "crude", 5, "industrial");
 
   world.actors["IT-NORTH/treasury"] = actor("IT-NORTH/treasury", "IT-NORTH", { country_id: "IT", org_kind: "state", currency: "ITL", cash: 500 });
   world.actors["IT/fx"] = actor("IT/fx", "IT-NORTH", { country_id: "IT", org_kind: "fx_reserve", currency: "ITL", cash: 500 });
@@ -142,7 +143,7 @@ test("GM LLM 转译支持 SetTariff(从价/分商品)/SetTaxRates/UpdateBudgetLi
     seat_id: "it-econ",
     submission_status: "submitted",
     items: [
-      { item_id: "i-tariff", raw_order: "对 AT-DANUBE->IT-NORTH 实施 5% 基准从价关税，其中 steel 为 12%" },
+      { item_id: "i-tariff", raw_order: "对 AT-DANUBE->IT-NORTH 实施 5% 基准从价关税，其中粗钢为 12%、原油为 2%" },
       { item_id: "i-tax", raw_order: "将企业所得税上调至 22%" },
       { item_id: "i-budget", raw_order: "暂停社会转移预算科目以节约财政支出" },
       { item_id: "i-hold", raw_order: "维持当前黄金与外汇平价政策不变" },
@@ -170,7 +171,7 @@ test("GM LLM 转译支持 SetTariff(从价/分商品)/SetTaxRates/UpdateBudgetLi
                   op_type: "SetTariff",
                   mandate_id: "m-tariff",
                   target_id: "AT-DANUBE->IT-NORTH",
-                  payload: { ad_valorem_rate: "5%", goods: { steel: "12%" } },
+                  payload: { ad_valorem_rate: "5%", goods: { steel: "12%", crude_oil: "2%" } },
                 },
               },
               {
@@ -231,7 +232,7 @@ test("GM LLM 转译支持 SetTariff(从价/分商品)/SetTaxRates/UpdateBudgetLi
   });
 
   assert.equal(gmRes.bundle.commands.length, 3);
-  assert.deepEqual(gmRes.bundle.commands[0].payload, { ad_valorem_rate: 0.05, goods: { steel: 0.12 } });
+  assert.deepEqual(gmRes.bundle.commands[0].payload, { ad_valorem_rate: 0.05, goods: { steel: 0.12, crude: 0.02 } });
   assert.deepEqual(gmRes.bundle.commands[1].payload, { corporate_profit_tax: 0.22 });
   assert.deepEqual(gmRes.bundle.commands[2].payload, { kind: "social_transfer", monthly_cap: 0 });
 
@@ -265,6 +266,7 @@ test("GM LLM 转译支持 SetTariff(从价/分商品)/SetTaxRates/UpdateBudgetLi
   });
   assert.equal(sim.snapshot.transport_links["AT-DANUBE->IT-NORTH"].unit_tariff, 0);
   assert.equal(sim.snapshot.transport_links["AT-DANUBE->IT-NORTH"].ad_valorem_tariff, 0.05);
+  assert.equal(sim.snapshot.transport_links["AT-DANUBE->IT-NORTH"].good_ad_valorem_tariffs.crude, 0.02);
   assert.equal(sim.snapshot.state_economy.IT.tax_code.corporate_profit_tax, 0.22);
   assert.equal(sim.snapshot.state_economy.IT.budget.lines[0].monthly_cap, 0);
 });

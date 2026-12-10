@@ -209,7 +209,8 @@ function enactMatter(world: WorldState, state: PoliticalRegister, matter: Politi
   }
   if (matter.kind === "budget") {
     const accepted = matter.offers.filter(item => item.status === "accepted");
-    require(accepted.length && accepted.reduce((total, item) => total + item.amount, 0) <= (matter.budget ?? 0),
+    require((accepted.length > 0 || matter.budget_authority === "standing_budget") &&
+      accepted.reduce((total, item) => total + item.amount, 0) <= (matter.budget ?? 0),
       field, "获准报价超出预算总额或未取得地方承诺");
     for (const offer of accepted) {
       const id = "allocation/" + matter.id + "/" + offer.id;

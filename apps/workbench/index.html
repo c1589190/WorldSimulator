@@ -15,6 +15,7 @@
         <button type="button" id="open-map">地图</button>
         <button type="button" id="open-country" aria-expanded="false" aria-controls="country-window" disabled>国家</button>
         <button type="button" id="open-decisions" aria-expanded="false" aria-controls="decisions-window" disabled>决策人</button>
+        <button type="button" id="open-freight" aria-expanded="false" aria-controls="transport-map-window" hidden>运输</button>
       </nav>
       <div class="command-session">
         <output id="connection-status" aria-live="polite"></output>
@@ -54,6 +55,8 @@
           <label><input id="terrain-borders" type="checkbox" checked>地形国界</label>
           <label><input id="routes-layer" type="checkbox" checked>通道</label>
           <label><input id="forces-layer" type="checkbox" checked>兵牌</label>
+          <label id="river-layer-field" hidden><input id="river-layer" type="checkbox" checked>河流</label>
+          <label id="freight-layer-field" hidden><input id="freight-layer" type="checkbox" checked>水运航线</label>
         </div>
         <span id="border-legend" class="layer-legend" hidden><span class="known-border">边界</span><span class="coast-border">水岸</span><span class="coverage-border">覆盖边缘</span></span>
         <label id="route-filter-field" hidden>通道
@@ -129,8 +132,16 @@
         </div>
       </aside>
       <aside class="map-window market-window" id="market-window" aria-labelledby="market-title" data-layer="inspector" data-fixed hidden>
-        <header class="window-bar"><h2 id="market-title">市场区</h2><button type="button" data-close-window aria-label="关闭市场区">×</button></header>
+        <header class="window-bar"><h2 id="market-title">市场区</h2><button type="button" id="market-transport">查看运输</button><button type="button" data-close-window aria-label="关闭市场区">×</button></header>
         <div class="window-body market-body" id="market-inspector"></div>
+      </aside>
+      <aside class="map-window transport-map-window" id="transport-map-window" aria-labelledby="transport-map-title" data-layer="inspector" data-fixed hidden>
+        <header class="window-bar"><h2 id="transport-map-title">运输</h2><button type="button" data-close-window aria-label="退出运输地图">×</button></header>
+        <div class="window-body" id="transport-map-content"></div>
+      </aside>
+      <aside class="map-window work-window freight-window" id="freight-window" aria-labelledby="freight-title" data-layer="dialog" hidden>
+        <header class="window-bar"><h2 id="freight-title">运输记录</h2><button type="button" data-close-window aria-label="关闭运输记录">×</button></header>
+        <div class="window-body" id="freight-workbench"></div>
       </aside>
       <aside class="map-window details-window" id="details-window" aria-labelledby="inspection-label" data-layer="inspector" hidden>
         <header class="window-bar"><h2 id="inspection-label">详情</h2><button type="button" data-close-window aria-label="关闭详情">×</button></header>

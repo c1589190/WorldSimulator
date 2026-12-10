@@ -12,6 +12,7 @@ import { CampaignRuntime, createRuntimeServer } from "@worldsim/runtime";
 import {
   buildPromptCacheKey,
   callModel,
+  configureModelConcurrency,
   modelUsage,
   requestModel,
   resolveApiFormat,
@@ -19,6 +20,7 @@ import {
 } from "../dist/llm-client.js";
 import { runDecisionAgents } from "../dist/decision-agents.js";
 import { adjudicateFrozenRound } from "../dist/gm-translator.js";
+import { AgentToolkit } from "../dist/tools.js";
 
 const tempDirs = [];
 function makeTempDir(prefix) {
@@ -44,6 +46,72 @@ function sse(res, events) {
   res.write("data: [DONE]\n\n");
   res.end();
 }
+
+test("共享模型配额跨别名持有到 SSE 读完，主任务优先且排队可取消", async t => {
+  configureModelConcurrency([{ models: ["test-main", "test-alias"], max_in_flight: 1 }]);
+  t.after(() => configureModelConcurrency());
+  const started = [];
+  let firstStream;
+  let opened;
+  const open = new Promise(resolve => { opened = resolve; });
+  const fetchImpl = async (_url, init) => {
+    const { messages } = JSON.parse(init.body);
+    const task = messages[0].content;
+    started.push(task);
+    if (task === "stream") {
+      return new Response(new ReadableStream({ start(controller) {
+        firstStream = controller;
+        opened();
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
+    return Response.json({ choices: [{ message: { content: task } }] });
+  };
+  const invoke = (model, task, priority, signal = AbortSignal.timeout(3000)) => callModel({
+    baseUrl: "https://relay.example.invalid", apiKey: "fixture-key",
+    signal, priority, fetchImpl, request: { model, messages: [{ role: "user", content: task }] },
+  });
+
+  const first = invoke("test-main", "stream");
+  await open;
+  const background = invoke("test-alias", "mail", "background");
+  const controller = new AbortController();
+  const cancelled = invoke("test-alias", "cancelled", "foreground", controller.signal);
+  const main = invoke("test-alias", "decision");
+  const nextMain = invoke("test-main", "gm");
+  assert.equal((await invoke("unlimited-model", "other")).content, "other");
+  assert.deepEqual(started, ["stream", "other"]);
+  controller.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  firstStream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]\n\n'));
+  firstStream.close();
+  const results = await Promise.all([first, main, nextMain, background]);
+  assert.deepEqual(results.map(result => result.content), ["done", "decision", "gm", "mail"]);
+  assert.deepEqual(started, ["stream", "other", "decision", "gm", "mail"]);
+});
+
+test("工具按实发简报选择，历史哈希和发信可选字段给出可修正的参数反馈", async () => {
+  const calls = [];
+  const options = { branch: "main", seatId: "demo", roundId: "round", dryRun: false,
+    mailEnabled: true, mode: "communication", callMcp: async (name, args) => { calls.push({ name, args }); return {}; } };
+  const withoutBriefing = new AgentToolkit({ ...options, hasDeliveredBriefing: false });
+  const names = withoutBriefing.definitions().map(tool => tool.function.name);
+  assert.ok(!names.includes("world_query_country_economy"));
+  assert.ok(!names.includes("world_query_scoped"));
+  assert.ok(!names.includes("diplomacy_make_offer"));
+  assert.ok(names.includes("world_query_transport_map"));
+
+  const withBriefing = new AgentToolkit({ ...options, hasDeliveredBriefing: true });
+  const query = withBriefing.definitions().find(tool => tool.function.name === "world_query_country_economy");
+  assert.match(query.function.parameters.properties.node_hash.pattern, /sha256/u);
+  const invalid = await withBriefing.execute("world_query_country_economy", '{"country_id":"DE","node_hash":"latest"}');
+  assert.deepEqual(JSON.parse(invalid.output).fields, ["node_hash"]);
+  assert.equal(calls.length, 0);
+  await withBriefing.execute("world_query_country_economy", '{"country_id":"DE","node_hash":""}');
+  assert.deepEqual(calls[0], { name: "query_country_economy", args: { branch: "main", country_id: "DE", limit_ticks: 6 } });
+  const send = await withBriefing.execute("world_send_letter", '{"request_id":"one","recipient":"other","text":"hi","reply_to":""}');
+  assert.equal(send.ok, true);
+  assert.equal(calls[1].args.reply_to, undefined);
+});
 
 test("resolveApiFormat、resolveStream、buildPromptCacheKey 与 modelUsage 兼容多种协议", () => {
   assert.equal(resolveApiFormat("gpt-6.1-terra"), "chat_completions");
@@ -439,4 +507,25 @@ test("runDecisionAgents 与 adjudicateFrozenRound 在 responses 模式下保持 
   assert.equal(gmRes.usage[0].cached_tokens, 768);
   assert.equal(capturedBodies[2].url, "/v1/responses");
   assert.equal(capturedBodies[2].body.text.format.type, "json_object");
+});
+
+test("503 长退避尊重任务截止，半开 SSE 超时并释放模型槽", async t => {
+  let attempts = 0;
+  const args = { baseUrl: "https://model.invalid", apiKey: "test-key", signal: new AbortController().signal,
+    request: { model: "timeout-model", messages: [], apiFormat: "chat_completions", stream: true } };
+  configureModelConcurrency([{ models: ["timeout-model"], max_in_flight: 1 }]);
+  t.after(() => configureModelConcurrency());
+  await assert.rejects(callModel({ ...args, deadlineMs: Date.now() + 500,
+    fetchImpl: async () => { attempts++; return new Response(null, { status: 503, headers: { "Retry-After": "60" } }); } }),
+  /重试的时间已超出任务截止/u);
+  assert.equal(attempts, 1);
+  let cancelled = false;
+  await assert.rejects(callModel({ ...args, idleMs: 10, fetchImpl: async () =>
+    new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode("data: {\"choices\":[]}\n\n"));
+    }, cancel() { cancelled = true; } }), { headers: { "Content-Type": "text/event-stream" } }) }), /停止响应/u);
+  assert.equal(cancelled, true);
+  const next = await callModel({ ...args, fetchImpl: async () =>
+    Response.json({ choices: [{ message: { content: "ok" } }] }) });
+  assert.equal(next.content, "ok");
 });

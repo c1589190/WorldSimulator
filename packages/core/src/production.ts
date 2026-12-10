@@ -11,6 +11,7 @@ import { requirePop, resetAllocations } from "./manpower.js";
 import { exchange, liveParityPrice, quantizeMoney } from "./monetary.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import { countryCollectiveBargaining } from "./state-economy.js";
+import { scheduledCrewHours } from "./waterborne.js";
 import {
   addAmount, amount, comparePriority, finiteQuantity, lookup, orderedKeys, orderedValues, QUANTITY_EPSILON,
   population, requireEntry, setAmount, sumAmounts, zeroSkills,
@@ -231,6 +232,15 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
     if (actor.actor_type !== "pop") continue;
     const available = zeroSkills();
     for (const tier of SKILL_ORDER) available[tier] = actor.alloc_idle_domestic[tier] * actor.participation_rate;
+    let crew = actor.hours_per_worker > 0 ? scheduledCrewHours(world, actor.id) / actor.hours_per_worker : 0;
+    for (const tier of SKILL_ORDER) {
+      if (crew <= QUANTITY_EPSILON) break;
+      const assigned = Math.min(crew, available[tier]);
+      available[tier] -= assigned;
+      actor.alloc_idle_domestic[tier] -= assigned;
+      actor.alloc_active_labor[tier] += assigned;
+      crew -= assigned;
+    }
     employable.set(actor.id, available);
   }
 

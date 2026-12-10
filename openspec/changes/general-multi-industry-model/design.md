@@ -2,7 +2,7 @@
 
 ## Context
 
-本项目当前处于 WorldSimulator 底层世界模型的规则与数据架构设计阶段，尚未选定最终生产开发语言。重构动机与统一范围见 [proposal.md](./proposal.md)；历史调研与两条核心公理见 [WorldSimulator-探索记录.md](../../../WorldSimulator-探索记录.md) 与 [WorldSimulator-分配与变迁.md](../../../WorldSimulator-分配与变迁.md)。
+本项目当前处于 WorldSimulator 底层世界模型的规则与数据架构设计阶段，尚未选定最终生产开发语言。重构动机与统一范围见 [proposal.md](./proposal.md)；历史调研与两条核心公理见 [WorldSimulator-探索记录.md](../../../docs/archive/exploration-notes.md) 与 [WorldSimulator-分配与变迁.md](../../../docs/archive/distribution-and-transition-draft.md)。
 
 本设计遵循**“设计统一（三大支柱一次打通接口与守恒口径）、进度分期（M1 → M2 → M3 谨慎渐进落地）”**原则，用同一套语言无关的严格存量-流量一致（SFC）内核，完整承载：（1）通用多行业经济、市场池、信贷池、社会再生产与权力契约底座；（2）战略储备、部件到总装多级制造与长周期离散建造项目；（3）三桶守恒人口、四级技能人力与受约束的教育/军训流水线。
 

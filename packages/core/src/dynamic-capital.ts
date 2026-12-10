@@ -4,6 +4,7 @@ import { depositCash, lendingCapacity, originateLoan, spendableMoney, transferMo
 import type { Journal } from "./ledger.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { cheapestRoutes, type SeasonLogistics } from "./logistics.js";
+import { FreightCapacity } from "./infrastructure.js";
 import { offerLimit, type BuyIntent, type SellOffer } from "./market.js";
 import { resolveMarketDecree } from "./market-decree.js";
 import { currencyAuthority, currencyScale, exchange, sameCurrency } from "./monetary.js";
@@ -207,8 +208,8 @@ function startInvestment(
   const publicPipeline = disclosure ? orderedValues(world.expansion_orders).filter(order => order.operator_id === enterprise.id &&
     (order.started_month ?? -Infinity) + visibleAfter <= economicTick(world))
     .reduce((sum, order) => sum + order.delta_capacity / recipe.fund_per_scale, 0) : 0;
-  const popDecree = world.market_zones[pop.market_zone_id]?.decree;
-  const banFx = policies.ban_portfolio_exchange ?? popDecree?.ban_portfolio_exchange ?? false;
+  const popDecree = resolveMarketDecree(world, pop.market_zone_id);
+  const banFx = policies.ban_portfolio_exchange ?? popDecree.ban_portfolio_exchange;
   const same = sameCurrency(world, enterprise, pop);
   const rate = same ? 1 : exchange(world, 1, pop.currency!, enterprise.currency!);
   if (!rate || (!same && (banFx || !reserveWindow(world, pop.currency!, enterprise.currency!)))) return false;
@@ -301,7 +302,7 @@ export function allocateHouseholdCapital(world: WorldState, policies: EconomyPol
     const totalWealth = residents.reduce((sum, pop) => sum + (wealthByPop.get(pop.id)?.total ?? 0), 0);
     zoneMeanWealth.set(zone.id, { mean: totalPeople > 0 ? totalWealth / totalPeople : 0, count: residents.length });
   }
-  const linkCapacity = new Map(orderedValues(world.transport_links).map(link => [link.id, link.phys_capacity]));
+  const linkCapacity = new FreightCapacity(world).remaining;
   const routeCache = new Map<string, ReturnType<typeof cheapestRoutes>>();
   const zoneSellable = new Map<string, number>();
   const zoneDemand = new Map<string, number>();
@@ -526,6 +527,12 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
     entry.paid += fill.seller_received;
     sales.set(key, entry);
   }
+  for (const receipt of logistics.deferredSaleReceipts) {
+    const key = JSON.stringify([receipt.seller_id, receipt.good_id]);
+    const entry = sales.get(key) ?? { qty: 0, paid: 0 };
+    entry.paid += receipt.seller_received;
+    sales.set(key, entry);
+  }
   const outputByOperator = new Map<string, number>();
   const capacityByOperator = new Map<string, number>();
   const zoneCapacityByGood = new Map<string, number>();
@@ -558,7 +565,7 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
       const zoneCap = zoneCapacityByGood.get(JSON.stringify([unit.market_zone_id, good])) ?? 0;
       const zoneCapShare = zoneCap > QUANTITY_EPSILON ? (row.installed_scale * coefficient) / zoneCap : 0;
       const unmetDemand = stock <= QUANTITY_EPSILON ? zoneShortfall * zoneCapShare : 0;
-      const baseDemand = sold ? sold.qty * share : row.scale * coefficient * (stock > 0 ? 0.75 : 1.15);
+      const baseDemand = sold?.qty ? sold.qty * share : row.scale * coefficient * (stock > 0 ? 0.75 : 1.15);
       const demand = baseDemand + unmetDemand;
       scales.push(Math.max(0, demand * 1.1 - stock * share * 0.3) / coefficient);
     }

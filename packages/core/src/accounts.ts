@@ -90,6 +90,12 @@ export function recordAccounts(
     for (const good of orderedKeys(original?.isolated_reserves ?? {})) {
       addAmount(openingStocks, good, amount(original!.isolated_reserves, good));
     }
+    for (const byNode of Object.values(actor.unit_supply_stock ?? {})) for (const stock of Object.values(byNode)) {
+      for (const [good, qty] of Object.entries(stock.quantities)) addAmount(stocks, good, qty);
+    }
+    for (const byNode of Object.values(original?.unit_supply_stock ?? {})) for (const stock of Object.values(byNode)) {
+      for (const [good, qty] of Object.entries(stock.quantities)) addAmount(openingStocks, good, qty);
+    }
     const openingValue = original ? inventoryValue(world, original, openingStocks, opening) : 0;
     const closingAtOpening = orderedKeys(stocks).reduce((sum, good) => sum +
       amount(stocks, good) * referencePrice(opening, original?.market_zone_id ?? actor.market_zone_id, good), 0);
@@ -135,12 +141,17 @@ export function recordAccounts(
       loans_receivable: loanAssets, deposits_payable: depositLiabilities,
       inventory_qty: stocks, inventory_value: closingValue, inventory_volume_change: closingAtOpening - openingValue,
       ...(world.economy_month === undefined ? {} : (() => {
-        const onHandCost = Object.values(actor.inventory_costs ?? {}).reduce((total, book) => total + sumAmounts(book), 0);
+        let onHandCost = Object.values(actor.inventory_costs ?? {}).reduce((total, book) => total + sumAmounts(book), 0);
         const inTransitCost = inTransitCostByOwner.get(actor.id) ?? 0;
         const byLocation: Amounts = {};
         for (const [node, buckets] of Object.entries(actor.location_inventory_costs ?? {})) {
           const total = Object.values(buckets).reduce((sum, book) => sum + sumAmounts(book ?? {}), 0);
           if (total > 0) byLocation[node] = total;
+        }
+        for (const stores of Object.values(actor.unit_supply_stock ?? {})) for (const [node, stock] of Object.entries(stores)) {
+          const total = sumAmounts(stock.costs);
+          onHandCost += total;
+          if (total > 0) addAmount(byLocation, node, total);
         }
         return {
           inventory_cost: onHandCost,

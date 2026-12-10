@@ -1,11 +1,13 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
-import type { CanonicalWorldSnapshot, Id, Mandate, WorldCommand } from "@worldsim/core";
+import { decisionEffectiveMonth } from "@worldsim/runtime/decision-intent";
+import { dependencyOrder, type CanonicalWorldSnapshot, type Id, type Mandate, type WorldCommand } from "@worldsim/core";
 
 type CommandKind = WorldCommand["op_type"];
 import {
   resolveCondition,
+  structuredCommandAction,
   type AdjudicationInput,
   type AdjudicationRuling,
   type BriefingPacket,
@@ -116,6 +118,10 @@ const OP_TO_MANDATE_ACTION: Partial<Readonly<Record<CommandKind, string>>> = {
   MoveForce: "move_force",
   OccupyProvince: "occupy_province",
   TransferInventory: "transfer_inventory",
+  RedirectUnitSupply: "transfer_inventory",
+  CancelFreightReservation: "cancel_freight_reservation",
+  CommitEmptyVoyage: "operate_voyage",
+  CancelVoyage: "operate_voyage",
   ReleaseReserve: "reserve_release",
   StoreReserve: "reserve_store",
   TransferMoney: "transfer_money",
@@ -138,6 +144,10 @@ const OP_TO_MANDATE_ACTION: Partial<Readonly<Record<CommandKind, string>>> = {
   InjectBankCapital: "inject_bank_capital",
   SetMarketDecree: "set_market_decree",
   ExchangeCurrency: "exchange_currency",
+};
+
+const DEFAULT_APPLY_PHASE: Partial<Record<CommandKind, WorldCommand["apply_phase"]>> = {
+  TransferInventory: "stage4_logistics", RedirectUnitSupply: "stage4_logistics",
 };
 
 const deterministicJsonCmdSchema = z.strictObject({
@@ -175,7 +185,7 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
    - payload: { "recipient": "<收款方 actor_id，如 ES-CENTRAL/workers>", "qty": <正数金额> }
 3. SetTariff（调整入境贸易通道关税；支持从价税率、分商品从价税率或从量关税）：
    - target_id: <入境运输通道 ID，如 "FR-SOUTH->ES-NORTH">（对应 action="set_tariff" 的 mandate.target_ref；A->B 表示由 B 所在国对从 A 进入 B 的进口货物征税）
-   - payload: 若原文为百分比关税（如 5% / 从价 5%），优先使用 { "ad_valorem_rate": 0.05 }（小数 0..2，可附带 "goods": { "steel": 0.1 }）；仅在原文明确给出单位从量金额时使用 { "unit_tariff": <非负实数> }（可与 ad_valorem_rate/goods 并存，未指定 unit_tariff 时会自动清零旧从量关税）
+   - payload: 若原文为百分比关税（如 5% / 从价 5%），优先使用 { "ad_valorem_rate": 0.05 }（小数 0..2，可附带 "goods": { "steel": 0.1 }）；仅在原文明确给出单位从量金额时使用 { "unit_tariff": <非负实数> }（可与 ad_valorem_rate/goods 并存，未指定 unit_tariff 时会自动清零旧从量关税）。分商品税率的键必须使用 commodity_catalog 内的商品编号。
 4. InjectBankCapital（向本国同币商业银行信用池注资）：
    - target_id: <受助信用池 actor_id，如 "ES-CENTRAL/bank">
    - payload: { "qty": <正数金额> }
@@ -190,13 +200,20 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
    - payload: { "corporate_profit_tax"?: <0..0.8>, "wealth_tax_rate"?: <0..0.25>, "inventory_tax_rate"?: <0..0.25>, "sales_tax_by_good"?: { "<good_id>": <0..0.8> }, "sales_tax_by_tier"?: { "L1"|"L2"|"industrial"|"strategic": <0..0.8> } }
 8. UpdateBudgetLine（调整常设财政预算科目上限或参数；对应 action="update_budget_line" 的授权）：
    - target_id: <国家代码，如 "ES">
-   - payload: { "kind": "public_service"|"military_upkeep"|"public_works"|"social_transfer"|"procurement", "monthly_cap": <非负上限，0 表示停用>, "good_id"?: "<good>", "qty"?: <数量>, "max_price"?: <上限价>, "per_capita_amount"?: <人均金额>, "max_l1_satisfaction"?: <0..1> }
+   - payload: { "kind": "public_service"|"military_upkeep"|"public_works"|"social_transfer"|"procurement", "monthly_cap": <非负上限，0 表示停用>, "good_id"?: "<good>", "qty"?: <数量>, "max_price"?: <上限价>, "pay_per_personnel"?: <每名人员每月本币金额>, "wage_share"?: <工资份额 0..1>, "contractor_id"?: "<同国承包方>", "per_capita_amount"?: <人均金额>, "max_l1_satisfaction"?: <0..1> }
+9. TransferInventory（实物调拨及跨期预约；对应 action="transfer_inventory" 的授权）：
+   - target_id 为发货账户，apply_phase 使用 "stage4_logistics"。
+   - payload 包含 recipient、good、qty。仅在已启用实体履约、资料明确时填写 from_node_id、to_node_id、earliest_departure_month 和 latest_arrival_month。月份采用剧本自开局起的经济月编号。
+10. CancelFreightReservation（撤销待发预约；对应 action="cancel_freight_reservation" 的授权）：
+   - target_id 为预约付款账户，apply_phase 使用 "pre_stage1"。payload 包含 reservation_id，使用席位回执中的预约编号。
+11. CommitEmptyVoyage / CancelVoyage（确认空驶或取消未发航次；对应 action="operate_voyage" 的授权）：
+   - target_id 为承运账户，apply_phase 使用 "pre_stage1"，payload 包含已知的 voyage_id。
 
 规则：
 - 你会收到本席在简报中获准的委托清单（mandates，含 id、action、target_ref、agent_id、principal_id）与待转译条款（items）。
 - 若单条条款包含多项独立且均已获权的可执行操作（例如同时向两个地区转账），可返回 "commands": [cmd1, cmd2, ...]（最多 6 条）；单个操作返回 "command" 即可。
 - 若某条款明确是“维持现状 / 暂不调整 / 保持当前参数 / 否决提案”等无需改动世界状态的合规决策，设 mapped=true, outcome="approved"，不要输出 command/commands，并在 authority_basis 中写明确认维持现状的依据。
-- 若某条款请求超出授权或目标/参数无法确定且引擎不支持（例如公共工程采购、战略储备无授权、双边条约/清算协议、跨部门检查任务），设 mapped=false，outcome="deferred" 或 "rejected_unauthorized"，明确填写 unmapped_reason 与 suggested_capability。
+- 如果需要尚未完成的议事或双边条款审签，或者缺少相应权源、目标或量纲，设 mapped=false，outcome="deferred" 或 "rejected_unauthorized"，明确填写 unmapped_reason 与 suggested_capability。预算额度和采购数量是上限，实际支出与成交由结算给出。
 
 只返回单个 JSON 对象，示例：
 {
@@ -276,6 +293,11 @@ function validateCommandPayload(opType: CommandKind, payload: Record<string, unk
     case "TransferMoney":
       return typeof payload.recipient === "string" && payload.recipient.length > 0 &&
         typeof payload.qty === "number" && Number.isFinite(payload.qty) && payload.qty > 0;
+    case "CancelFreightReservation":
+      return typeof payload.reservation_id === "string" && payload.reservation_id.length > 0;
+    case "CommitEmptyVoyage":
+    case "CancelVoyage":
+      return typeof payload.voyage_id === "string" && payload.voyage_id.length > 0;
     case "SetMarketDecree":
       return Object.keys(payload).length > 0;
     default:
@@ -406,6 +428,9 @@ function normalizeRateRecord(raw: unknown): Record<string, number> | undefined {
       const goodId = asTrimmedString(rawPayload.good_id);
       const qty = asNonNegativeNumber(rawPayload.qty);
       const maxPrice = asNonNegativeNumber(rawPayload.max_price);
+      const pay = asNonNegativeNumber(rawPayload.pay_per_personnel);
+      const wageShare = asRateDecimal(rawPayload.wage_share);
+      const contractor = asTrimmedString(rawPayload.contractor_id);
       return {
         ...(kind !== undefined ? { kind } : {}),
         ...(monthlyCap !== undefined ? { monthly_cap: monthlyCap } : {}),
@@ -414,6 +439,9 @@ function normalizeRateRecord(raw: unknown): Record<string, number> | undefined {
         ...(goodId !== undefined ? { good_id: goodId } : {}),
         ...(qty !== undefined ? { qty } : {}),
         ...(maxPrice !== undefined ? { max_price: maxPrice } : {}),
+        ...(pay !== undefined ? { pay_per_personnel: pay } : {}),
+        ...(wageShare !== undefined ? { wage_share: wageShare } : {}),
+        ...(contractor !== undefined ? { contractor_id: contractor } : {}),
       };
     }
     case "SetPolicyRate": {
@@ -477,6 +505,15 @@ function tryDeterministicTranslation(
   mode: "hybrid" | "llm" | "deterministic",
 ): { readonly commandSpec: z.output<typeof deterministicJsonCmdSchema>; readonly mandate: Mandate; readonly basis: string } | undefined {
   const raw = item.raw_order.trim();
+  if (item.structured) {
+    const { op_type, target_id, mandate_id, payload } = item.structured;
+    const requiredAction = structuredCommandAction(item.structured);
+    const mandate = seatMandates.find(grant => grant.active && grant.action === requiredAction &&
+      grant.target_ref === target_id && (!mandate_id || grant.id === mandate_id));
+    if (!mandate) return undefined;
+    return { commandSpec: { op_type, target_id, mandate_id: mandate.id, payload },
+      mandate, basis: `结构化条款匹配委托 ${mandate.id}` };
+  }
 
   // 1. Explicit structured directive embedded by agent or test harness: CMD_JSON:{...}
   const cmdMarker = raw.match(/CMD_JSON:\s*(\{[\s\S]*\})/u);
@@ -615,6 +652,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
   const roundId = input.anchor.round_id ?? `${bundleId}-round`;
   const simDate = params.simDate ?? input.briefings[0]?.sim_date ?? `tick-${input.anchor.turn}`;
   const llmConcurrency = Math.max(1, params.concurrency ?? 4);
+  const commodityCatalog = Object.fromEntries(Object.entries(world.commodities).map(([id, good]) => [id, good.name]));
 
   const rulings: AdjudicationRuling[] = [];
   const commands: WorldCommand[] = [];
@@ -644,6 +682,8 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     readonly condRes?: AdjudicationRuling["condition_resolution"] | undefined;
     readonly status: "deferred_condition" | "deterministic" | "needs_llm" | "unmapped_deterministic";
     readonly deterministic?: NonNullable<ReturnType<typeof tryDeterministicTranslation>> | undefined;
+    readonly substep?: 1 | 2 | 3 | undefined;
+    readonly hold?: string | undefined;
   }
 
   interface PreparedSeatPlan {
@@ -666,7 +706,17 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     const resolvedItems: PreResolvedItem[] = [];
     const pendingForLlm: DecisionSubmission["items"][number][] = [];
 
-    for (const item of decision.items) {
+    for (const item of dependencyOrder(decision.items, row => row.item_id, row => row.depends_on)) {
+      const month = decisionEffectiveMonth(item);
+      const offset = month ? (Number(month.slice(0, 4)) - Number(simDate.slice(0, 4))) * 12 +
+        Number(month.slice(5)) - Number(simDate.slice(5, 7)) : 0;
+      const beforeEnd = briefing?.settlement_date === undefined ? offset < 3 : !month || month < briefing.settlement_date.slice(0, 7);
+      if (month && (!beforeEnd || offset < 0 || offset > 2 || !Number.isFinite(offset) ||
+        (offset !== 0 && input.economy_rules_version !== "dynamic-market-v2"))) {
+        resolvedItems.push({ item, status: "deferred_condition", hold: `计划生效月份 ${month} 不在本次结算内，请在适用轮次重新确认` });
+        continue;
+      }
+      const substep = month && input.economy_rules_version === "dynamic-market-v2" ? (offset + 1) as 1 | 2 | 3 : undefined;
       let condRes: AdjudicationRuling["condition_resolution"] | undefined;
       if (item.conditional) {
         if (!briefing) {
@@ -680,16 +730,20 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         }
       }
 
-      if (mode !== "llm") {
+      if (mode !== "llm" || item.structured) {
         const matched = tryDeterministicTranslation(item, seatMandates, mode);
         if (matched) {
-          resolvedItems.push({ item, condRes, status: "deterministic", deterministic: matched });
+          resolvedItems.push({ item, condRes, status: "deterministic", deterministic: matched, substep });
           continue;
         }
       }
+      if (item.structured) {
+        resolvedItems.push({ item, condRes, status: "deferred_condition", hold: "结构化条款缺少同客体的已发授权" });
+        continue;
+      }
 
       if ((mode === "hybrid" || mode === "llm") && params.llm) {
-        resolvedItems.push({ item, condRes, status: "needs_llm" });
+        resolvedItems.push({ item, condRes, status: "needs_llm", substep });
         pendingForLlm.push(item);
         continue;
       }
@@ -715,6 +769,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
           mandates: seatPlan.seatMandates,
           items: seatPlan.pendingForLlm,
           simDate,
+          commodityCatalog,
         });
         llmOutcomes.set(seatPlan.seatId, outcome);
       }
@@ -729,6 +784,19 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     for (const entry of seatPlan.items) {
       const { item, condRes } = entry;
       const rulingId = `${seatId}/${item.item_id}`;
+      const needed = (item.depends_on ?? []).map(id => rulings.find(ruling => ruling.source_seat_id === seatId &&
+        ruling.source_ref === id)?.command_ids ?? []);
+      const dependencies = [...new Set(needed.flat())];
+      const holdReason = entry.hold ?? (needed.some(ids => !ids.length) ? "前置条款尚未获准执行" : undefined);
+      if (holdReason) {
+        recordUnmapped(seatId, item, holdReason);
+        rulings.push({
+          ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId, outcome: "deferred",
+          authority_basis: holdReason, evidence: item.raw_order.slice(0, 160), command_ids: [],
+          ...(item.conditional && briefing ? { condition_resolution: condRes ?? resolveCondition(item.conditional, seatId, briefing, input.offers, []) } : {}),
+        });
+        continue;
+      }
 
       if (entry.status === "deferred_condition") {
         if (!condRes) {
@@ -760,23 +828,25 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
 
       if (entry.status === "deterministic" && entry.deterministic) {
         const matched = entry.deterministic;
+        const opType = matched.commandSpec.op_type as CommandKind;
         cmdSeq += 1;
         const cmdId = `cmd/${input.anchor.turn}/${cmdSeq}`;
         const applyPhase = item.conditional?.eval_point === "post_stage4"
           ? "post_stage6"
-          : (matched.commandSpec.apply_phase ?? "pre_stage1");
+          : (matched.commandSpec.apply_phase ?? DEFAULT_APPLY_PHASE[opType] ?? "pre_stage1");
         commands.push(buildWorldCommand({
           cmdId,
           rulingId,
           seatId,
           operatorId,
           effectiveTick: input.anchor.turn,
-          quantityPolicy: item.mode_hint ?? "best_effort",
+          quantityPolicy: item.execution === "atomic" ? "strict" : item.mode_hint ?? "best_effort",
           applyPhase,
-          economicSubstep: matched.commandSpec.economic_substep,
+          economicSubstep: entry.substep ?? matched.commandSpec.economic_substep,
+          dependencies,
           mandate: matched.mandate,
-          opType: matched.commandSpec.op_type as CommandKind,
-          payload: matched.commandSpec.payload,
+          opType,
+          payload: useCommodityIds(opType, matched.commandSpec.payload, commodityCatalog),
         }));
         translatedCount += 1;
         rulings.push({
@@ -812,6 +882,18 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
 
       const t = llmOutcome?.byItemId.get(item.item_id);
       const specList = t?.commands ?? (t?.command ? [t.command] : []);
+      const mixesFundingAndPurchase = specList.some(spec => spec.op_type === "TransferMoney") &&
+        specList.some(spec => spec.op_type === "UpdateBudgetLine" && ["procurement", "public_works", "military_upkeep"]
+          .includes(String(spec.payload.kind)));
+      if (mixesFundingAndPurchase || item.execution === "atomic" && specList.length > 1) {
+        const reason = mixesFundingAndPurchase ? "一条指令同时生成拨款与采购科目，请分别明确资金来源和采购授权，避免重复占用预算" :
+          "整体成立的条款需要一个原子引擎动作，当前转译拆成了多条";
+        recordUnmapped(seatId, item, reason);
+        rulings.push({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
+          outcome: "deferred", authority_basis: reason, evidence: item.raw_order.slice(0, 200), command_ids: [],
+          ...(condRes ? { condition_resolution: condRes } : {}) });
+        continue;
+      }
       if (t?.mapped && specList.length > 0) {
         const builtSpecs: {
           readonly opType: CommandKind;
@@ -846,19 +928,20 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             const cmdId = `cmd/${input.anchor.turn}/${cmdSeq}`;
             const applyPhase = item.conditional?.eval_point === "post_stage4"
               ? "post_stage6"
-              : (built.spec.apply_phase ?? "pre_stage1");
+              : (built.spec.apply_phase ?? DEFAULT_APPLY_PHASE[built.opType] ?? "pre_stage1");
             commands.push(buildWorldCommand({
               cmdId,
               rulingId,
               seatId,
               operatorId,
               effectiveTick: input.anchor.turn,
-              quantityPolicy: item.mode_hint ?? "best_effort",
+              quantityPolicy: item.execution === "atomic" ? "strict" : item.mode_hint ?? "best_effort",
               applyPhase,
-              economicSubstep: built.spec.economic_substep,
+              economicSubstep: entry.substep ?? built.spec.economic_substep,
+              dependencies,
               mandate: built.mandate,
               opType: built.opType,
-              payload: built.payload,
+              payload: useCommodityIds(built.opType, built.payload, commodityCatalog),
             }));
             itemCmdIds.push(cmdId);
             translatedCount += 1;
@@ -942,6 +1025,22 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
   return { bundle, unmapped, translated_count: translatedCount, usage };
 }
 
+const commodityAliases = new Map([["crude_oil", "crude"], ["refined_fuel", "fuel"], ["consumer_goods", "manufactures"]]);
+
+function useCommodityIds(opType: CommandKind, payload: Record<string, unknown>, catalog: Readonly<Record<string, string>>) {
+  const field = opType === "SetTariff" ? "goods" : opType === "SetTaxRates" ? "sales_tax_by_good" : undefined;
+  if (!field || !payload[field]) return payload;
+  const rates = payload[field] as Record<string, number>;
+  const normalized = new Map<string, number>();
+  for (const [id, rate] of Object.entries(rates)) {
+    const alias = commodityAliases.get(id);
+    const key = !Object.hasOwn(catalog, id) && alias && Object.hasOwn(catalog, alias) ? alias : id;
+    if (normalized.has(key) && normalized.get(key) !== rate) return payload;
+    normalized.set(key, rate);
+  }
+  return { ...payload, [field]: Object.fromEntries(normalized) };
+}
+
 function collectSeatMandates(world: CanonicalWorldSnapshot, briefing?: BriefingPacket): readonly Mandate[] {
   const listed = briefing?.views.mandates ?? [];
   const resolved: Mandate[] = [];
@@ -967,6 +1066,7 @@ function buildWorldCommand(args: {
   readonly quantityPolicy: "strict" | "best_effort";
   readonly applyPhase: "pre_stage1" | "stage4_logistics" | "post_stage6";
   readonly economicSubstep?: 1 | 2 | 3 | undefined;
+  readonly dependencies: readonly Id[];
   readonly mandate: Mandate;
   readonly opType: CommandKind;
   readonly payload: Record<string, unknown>;
@@ -977,6 +1077,7 @@ function buildWorldCommand(args: {
     source_type: "seat_item",
     apply_phase: args.applyPhase,
     ...(args.economicSubstep !== undefined ? { economic_substep: args.economicSubstep } : {}),
+    ...(args.dependencies.length ? { requires_commands: args.dependencies } : {}),
     authority_claim: {
       seat_id: args.seatId,
       operator_id: args.operatorId,
@@ -998,6 +1099,7 @@ async function translateWithGmLlm(params: {
   readonly mandates: readonly Mandate[];
   readonly items: readonly DecisionSubmission["items"][number][];
   readonly simDate: string;
+  readonly commodityCatalog: Readonly<Record<string, string>>;
 }): Promise<{
   readonly byItemId: Map<string, z.output<typeof llmGmReplySchema>["translations"][number]>;
   readonly usage?: ModelUsage | undefined;
@@ -1018,6 +1120,7 @@ async function translateWithGmLlm(params: {
           content: JSON.stringify({
             sim_date: params.simDate,
             seat_id: params.seatId,
+            commodity_catalog: params.commodityCatalog,
             mandates: params.mandates.map(m => ({
               id: m.id,
               action: m.action,

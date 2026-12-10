@@ -1,6 +1,7 @@
-import { canonicalizeJson, type Id, type WorldCommand } from "@worldsim/core";
+import { canonicalizeJson, orderWorldCommands, type Id, type WorldCommand } from "@worldsim/core";
 import type { AdjudicationRuling, BriefingPacket, ConditionalClause, FormalOffer, FrozenSubmission, TurnBundle } from "./contracts.js";
 import { RuntimeError } from "./visibility.js";
+import { decisionEffectiveMonth } from "./decision-intent.js";
 
 type FormalReply = Pick<FormalOffer, "offer_id" | "sender" | "recipient" | "response">;
 
@@ -26,7 +27,7 @@ const stageIndex = { pre_stage1: 1, stage4_logistics: 2, post_stage6: 3 } as con
 const cutoffIndex = { on_freeze: 0, pre_stage1: 1, post_stage4: 2 } as const;
 
 function requestedQuantity(command: WorldCommand): number {
-  if ("qty" in command.payload) return command.payload.qty;
+  if ("qty" in command.payload && typeof command.payload.qty === "number") return command.payload.qty;
   return command.op_type === "RecordCasualties" ? command.payload.killed + command.payload.disabled : 1;
 }
 
@@ -92,10 +93,12 @@ export function validateBundle(
 
   const items = submissions.flatMap(item => item.decision.items.map(intent => ({ intent, seat: item.decision.seat_id })));
   for (const command of bundle.commands) {
-    exactKeys(command, ["cmd_id", "source_ruling_id", "source_type", "apply_phase", "economic_substep", "authority_claim",
+    exactKeys(command, ["cmd_id", "source_ruling_id", "source_type", "apply_phase", "economic_substep", "requires_commands", "authority_claim",
       "quantity_policy", "op_type", "payload"]);
     exactKeys(command.authority_claim, ["seat_id", "operator_id", "principal_id", "actor_id", "mandate_id", "target_id", "effective_tick"]);
-    if (!validId(command.cmd_id) || !command.payload || typeof command.payload !== "object") throw new RuntimeError("ERR_INVALID_INPUT");
+    if (!validId(command.cmd_id) || !command.payload || typeof command.payload !== "object" ||
+      (command.requires_commands !== undefined && (!Array.isArray(command.requires_commands) ||
+        command.requires_commands.some((id: unknown) => !validId(id))))) throw new RuntimeError("ERR_INVALID_INPUT");
   }
   const commands = new Map(bundle.commands.map(command => [command.cmd_id, command]));
   if (commands.size !== bundle.commands.length) throw new RuntimeError("ERR_INVALID_INPUT");
@@ -166,6 +169,34 @@ export function validateBundle(
     if (ruling.quantity_cap !== undefined && quantity > ruling.quantity_cap + 1e-9) throw new RuntimeError("ERR_INVALID_INPUT");
   }
   if (assigned.size !== commands.size || coveredItems.size !== items.length) throw new RuntimeError("ERR_INVALID_INPUT");
+  for (const ruling of bundle.rulings) {
+    const source = ruling.source_type === "seat_item" ? items.find(item =>
+      (ruling.source_seat_id === undefined || item.seat === ruling.source_seat_id) && item.intent.item_id === ruling.source_ref) : undefined;
+    const month = source && decisionEffectiveMonth(source.intent);
+    if (source?.intent.execution === "atomic" &&
+      (ruling.command_ids.length > 1 || ruling.command_ids.some((id: Id) => commands.get(id)?.quantity_policy !== "strict"))) {
+      throw new RuntimeError("ERR_WORKFLOW");
+    }
+    const packet = source && briefings.find(item => item.seat_id === source.seat);
+    const expected = source?.intent.depends_on?.map(id => bundle.rulings.find(item => item.source_type === "seat_item" &&
+      (item.source_seat_id === source.seat || (item.source_seat_id === undefined &&
+        items.filter(candidate => candidate.intent.item_id === id).length === 1)) && item.source_ref === id)?.command_ids ?? []) ?? [];
+    const dependencies = [...new Set(expected.flat())].sort();
+    for (const id of ruling.command_ids) {
+      const command = commands.get(id)!;
+      if (expected.some(ids => !ids.length) ||
+        canonicalizeJson([...(command.requires_commands ?? [])].sort()) !== canonicalizeJson(dependencies)) {
+        throw new RuntimeError("ERR_INVALID_INPUT");
+      }
+      if (month && packet) {
+        const elapsed = (Number(month.slice(0, 4)) - Number(packet.sim_date.slice(0, 4))) * 12 +
+          Number(month.slice(5)) - Number(packet.sim_date.slice(5, 7));
+        if (elapsed < 0 || (packet.settlement_date && month >= packet.settlement_date.slice(0, 7)) ||
+          (command.economic_substep ?? 1) !== elapsed + 1) throw new RuntimeError("ERR_WORKFLOW");
+      }
+    }
+  }
+  if (bundle.commands.some(command => command.requires_commands?.length)) orderWorldCommands(bundle.commands);
   return auditOwners;
 }
 

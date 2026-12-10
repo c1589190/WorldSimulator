@@ -4,6 +4,9 @@ import { priceIn } from "./currency-display.js";
 import { geographicName, matchingRoute, type RouteFilter } from "./atlas-windows.js";
 
 import { surfacePick, type Mode, type Selection, type Surface } from "./map-modes.js";
+import type { SupplyMapView, TransportMapEdge, TransportMapView } from "@worldsim/runtime";
+
+type TransportShape = { edge: TransportMapEdge; points: Point[]; path: Path2D };
 export type { Mode, Selection, Surface } from "./map-modes.js";
 
 type ProvinceShape = { readonly province: ProvincePolygon; readonly outline: Path2D };
@@ -105,10 +108,21 @@ export class MapView {
   readonly #supply = new Map<string, number>();
   readonly #marketMembers = new Map<string, number[]>();
   readonly #routeShapes = new Map<string, RouteShape>();
+  #transport: TransportMapView | null = null;
+  #coverage: SupplyMapView | null = null;
+  #supplySettlement = false;
+  #transportShapes: TransportShape[] = [];
+  #transportGrid?: Grid<RailSegment>;
   readonly #forceShapes = new Map<string, ForceShape>();
   readonly #waterArcs = new Set<number>();
   #routeGrid: Grid<RailSegment>;
   #projection: WorkbenchMap | null = null;
+  #riverPath: Path2D | null = null;
+  #serviceRoutes = new Path2D();
+  #inactiveWaterRoutes = new Path2D();
+  #waterPorts: Point[] = [];
+  #riverLayer = true;
+  #freightLayer = true;
   #terrain: HTMLImageElement | null = null;
   #terrainCache: HTMLCanvasElement | null = null;
   #surface: Surface = "terrain";
@@ -196,6 +210,43 @@ export class MapView {
     this.#requestFrame();
   }
 
+  setTransportMaps(transport: TransportMapView | null, coverage: SupplyMapView | null, settlement = false) {
+    this.#transport = transport;
+    this.#coverage = coverage;
+    this.#supplySettlement = settlement;
+    this.#transportShapes = [];
+    const grid = new Grid<RailSegment>(Math.max(8, Math.ceil(Math.max(this.#map.width, this.#map.height) / 40)));
+    this.#transportGrid = grid;
+    const groups = new Map<string, TransportMapEdge[]>();
+    for (const edge of transport?.edges ?? []) {
+      if (edge.evidence === "text" || edge.province_ids.length < 2 || edge.province_ids.some(id => !this.#shapes.has(id))) continue;
+      const forward = edge.province_ids.join("/");
+      const reverse = [...edge.province_ids].reverse().join("/");
+      const key = forward < reverse ? forward : reverse;
+      const group = groups.get(key) ?? [];
+      group.push(edge);
+      groups.set(key, group);
+    }
+    for (const [key, edges] of groups) for (const [index, edge] of edges.entries()) {
+      const centers = edge.province_ids.map(id => this.#anchor(id));
+      const displacement = (index - (edges.length - 1) / 2) * (transport?.market_id ? 3.8 : 2.2) *
+        (edge.province_ids.join("/") === key ? 1 : -1);
+      const points = centers.map(([x, y], i): Point => {
+        const start = centers[Math.max(0, i - 1)]!, end = centers[Math.min(centers.length - 1, i + 1)]!;
+        const dx = end[0] - start[0], dy = end[1] - start[1];
+        const length = Math.hypot(dx, dy) || 1;
+        return [x - dy * displacement / length, y + dx * displacement / length];
+      });
+      this.#transportShapes.push({ edge, points, path: linePath(points) });
+      for (const [position, start] of points.slice(0, -1).entries()) {
+        const end = points[position + 1]!;
+        grid.insert([Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+          Math.max(start[0], end[0]), Math.max(start[1], end[1])], { id: edge.id, start, end });
+      }
+    }
+    this.#requestFrame();
+  }
+
   selectCountry(id: string | null) {
     this.#country = id;
     this.#requestFrame();
@@ -217,6 +268,20 @@ export class MapView {
   setProjection(projection: WorkbenchMap | null) {
     this.#highlightPaths.clear();
     this.#projection = projection;
+    this.#riverPath = projection?.rivers ? new Path2D() : null;
+    for (const river of Object.values(projection?.rivers ?? {})) {
+      if (river.line) this.#riverPath?.addPath(linePath(river.line));
+    }
+    this.#serviceRoutes = new Path2D();
+    this.#inactiveWaterRoutes = new Path2D();
+    this.#waterPorts = (projection?.freight?.ports ?? []).flatMap(port =>
+      port.province_ids.filter(id => this.#shapes.has(id)).map(id => this.#anchor(id)));
+    const waterLinks = new Set((projection?.freight?.routes ?? []).map(route => route.id));
+    for (const route of projection?.freight?.routes ?? []) {
+      const ids = route.province_chain;
+      if (ids.length < 2 || ids.some(id => !this.#shapes.has(id))) continue;
+      (route.available ? this.#serviceRoutes : this.#inactiveWaterRoutes).addPath(linePath(ids.map(id => this.#anchor(id))));
+    }
     this.#marketMembers.clear();
     this.#routeShapes.clear();
     this.#forceShapes.clear();
@@ -229,6 +294,7 @@ export class MapView {
       else this.#marketMembers.set(control.market_zone_id, [province]);
     }
     for (const link of projection?.links ?? []) {
+      if (waterLinks.has(link.id)) continue;
       const provinceIds = link.province_chain.length > 1 ? link.province_chain
         : link.railway_ids.flatMap(id => this.#railways.get(id)?.province_ids ?? []);
       if (provinceIds.length < 2 || provinceIds.some(id => !this.#shapes.has(id))) continue;
@@ -275,6 +341,12 @@ export class MapView {
   setMarkers(routes: boolean, forces: boolean) {
     this.#routeLayer = routes;
     this.#forceLayer = forces;
+    this.#requestFrame();
+  }
+
+  setWaterLayers(rivers: boolean, freight: boolean) {
+    this.#riverLayer = rivers;
+    this.#freightLayer = freight;
     this.#requestFrame();
   }
 
@@ -378,6 +450,14 @@ export class MapView {
     const point = this.#toWorld(screenX, screenY);
     const [x, y] = point;
     const radius = 9 / this.#scale;
+    if (this.#transport && !drill) {
+      let best: { id: string; distance: number } | undefined;
+      for (const segment of this.#transportGrid?.search([x - radius, y - radius, x + radius, y + radius]) ?? []) {
+        const distance = segmentDistance(point, segment);
+        if (distance < (best?.distance ?? radius * .55)) best = { id: segment.id, distance };
+      }
+      if (best) return { mode: "link", id: best.id };
+    }
     if (this.#mode === "supply") {
       let best: { id: string; distance: number } | undefined;
       for (const [id, province] of this.#supply) {
@@ -387,7 +467,7 @@ export class MapView {
       }
       return best ? { mode: "supply", id: best.id } : null;
     }
-    if (!drill && (this.#mode === "force" || (this.#mode === "province" && this.#forceLayer))) {
+    if (!this.#transport && !this.#coverage && !drill && (this.#mode === "force" || (this.#mode === "province" && this.#forceLayer))) {
       for (const { force, anchor, offset } of this.#forceShapes.values()) {
         const dx = x - anchor[0] - offset * 24 / this.#scale;
         const dy = y - anchor[1];
@@ -395,7 +475,7 @@ export class MapView {
       }
       if (this.#mode === "force") return null;
     }
-    if (!drill && (this.#mode === "railway" || this.#mode === "link" || (this.#mode === "province" && this.#routeLayer))) {
+    if (!this.#transport && !this.#coverage && !drill && (this.#mode === "railway" || this.#mode === "link" || (this.#mode === "province" && this.#routeLayer))) {
       let best: { id: string; distance: number } | undefined;
       const grid = this.#mode === "railway" ? this.#railGrid : this.#routeGrid;
       for (const segment of grid.search([x - radius, y - radius, x + radius, y + radius])) {
@@ -411,6 +491,8 @@ export class MapView {
       const [minX, minY, maxX, maxY] = province.bounds;
       if (x < minX || x > maxX || y < minY || y > maxY) continue;
       if (this.#context.isPointInPath(outline, x, y, "evenodd")) {
+        if (this.#transport) return surfacePick("market", province, this.#projection?.provinces[String(province.id)], drill);
+        if (this.#coverage) return { mode: "province", id: String(province.id), province: province.id };
         if (this.#mode === "state") return province.state_id == null ? null : { mode: "state", id: String(province.state_id) };
         return surfacePick(this.#surface, province, this.#projection?.provinces[String(province.id)], drill);
       }
@@ -591,6 +673,11 @@ export class MapView {
       else for (const shape of this.#provinceGrid.search(viewport)) this.#paint(context, shape, .65 / scale);
     }
 
+    if (this.#riverLayer && this.#riverPath) {
+      context.strokeStyle = "#5c9fc6";
+      context.lineWidth = 1.2 / scale;
+      context.stroke(this.#riverPath);
+    }
     if (this.#borders && (this.#surface !== "terrain" || this.#terrainBorders)) this.#drawBorders(this.#borders, false);
     if (this.#country) this.#highlight({ mode: "country", id: this.#country });
 
@@ -610,11 +697,84 @@ export class MapView {
       context.fill(points);
     }
 
-    if (this.#routeLayer || this.#mode === "link") this.#drawRoutes();
-    if (this.#forceLayer || this.#mode === "force") this.#drawForces();
+    if (this.#transport) this.#drawTransport();
+    if (this.#coverage) this.#drawSupply();
+    if (!this.#transport && !this.#coverage && (this.#routeLayer || this.#mode === "link")) this.#drawRoutes();
+    if (!this.#transport && !this.#coverage && this.#freightLayer) {
+      context.strokeStyle = "#82dcd1";
+      context.lineWidth = 2 / scale;
+      context.stroke(this.#serviceRoutes);
+      context.strokeStyle = "#82a6ab";
+      context.setLineDash([4 / scale, 4 / scale]);
+      context.stroke(this.#inactiveWaterRoutes);
+      context.setLineDash([]);
+      context.fillStyle = "#b8eee3";
+      const size = 5 / scale;
+      for (const [x, y] of this.#waterPorts) context.fillRect(x - size / 2, y - size / 2, size, size);
+    }
+    if (!this.#transport && !this.#coverage && (this.#forceLayer || this.#mode === "force")) this.#drawForces();
     this.#drawPlaces(viewport);
     if (this.#selection && this.#selection.mode !== "country") this.#highlight(this.#selection);
     context.resetTransform();
+  }
+
+  #drawTransport() {
+    const context = this.#context, scale = this.#scale;
+    for (const { edge, points, path } of this.#transportShapes) {
+      const water = edge.mode === "river" || edge.mode === "coastal" || edge.mode === "ocean";
+      const color = edge.passable === false ? "#ee8073" : edge.passable === null ? "#adb9bf" :
+        water ? "#63d9df" : edge.mode === "rail" ? "#fed183" : "#c7e9a7";
+      context.strokeStyle = color;
+      context.lineWidth = (edge.traffic ? 3.1 : edge.direction === "transit" ? 1.3 : 1.9) / scale;
+      context.setLineDash(edge.evidence === "schematic" || edge.direction === "transit" ? [5 / scale, 4 / scale] : []);
+      context.stroke(path);
+      context.setLineDash([]);
+      const middle = Math.floor((points.length - 1) / 2);
+      const start = points[middle]!, end = points[middle + 1]!;
+      const angle = Math.atan2(end[1] - start[1], end[0] - start[0]);
+      const x = start[0] * .4 + end[0] * .6, y = start[1] * .4 + end[1] * .6;
+      context.beginPath();
+      context.moveTo(x + Math.cos(angle + 2.5) * 5 / scale, y + Math.sin(angle + 2.5) * 5 / scale);
+      context.lineTo(x, y);
+      context.lineTo(x + Math.cos(angle - 2.5) * 5 / scale, y + Math.sin(angle - 2.5) * 5 / scale);
+      context.stroke();
+    }
+    const size = 5 / scale;
+    for (const facility of this.#transport?.facilities ?? []) for (const province of facility.province_ids) {
+      if (!this.#shapes.has(province)) continue;
+      const [x, y] = this.#anchor(province);
+      context.fillStyle = facility.evidence === "confirmed" ? "#e5ddb9" : "#899ba3";
+      context.fillRect(x - size / 2, y - size / 2, size, size);
+    }
+  }
+
+  #drawSupply() {
+    const context = this.#context;
+    if (this.#supplySettlement) {
+      for (const row of this.#coverage?.settlement.provinces ?? []) {
+        const shape = this.#shapes.get(row.province_id);
+        if (!shape) continue;
+        if (row.demand > 0) {
+          context.fillStyle = row.shortage > 0 ? "#df765bd0" : "#58b89bd0";
+          context.fill(shape.outline, "evenodd");
+        }
+        if (row.received > 0) {
+          const [x, y] = this.#anchor(row.province_id);
+          context.beginPath();
+          context.arc(x, y, 3.5 / this.#scale, 0, Math.PI * 2);
+          context.fillStyle = "#b9e3ff";
+          context.fill();
+        }
+      }
+      return;
+    }
+    const colors = { covered: "#58b89bd0", limited: "#e7bb67c0", disconnected: "#df765bd0", unknown: "#a5acb573" };
+    for (const row of this.#coverage?.coverage ?? []) {
+      const shape = this.#shapes.get(row.province_id);
+      if (!shape) continue;
+      context.fillStyle = colors[row.state];
+      context.fill(shape.outline, "evenodd");
+    }
   }
 
   #drawPlaces(viewport: Bounds) {

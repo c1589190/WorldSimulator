@@ -14,6 +14,34 @@ const { date, settings, world } = baseline;
 const total = (items, get) => items.reduce((sum, item) => sum + get(item), 0);
 const countryCounts = {};
 
+const { province_controls: controls, stat_regions: regions, transport_link_bindings: bindings } = world.overlay;
+const provinces = new Map(settings.topology.provinces.map(province => [province.id, province]));
+for (const state of [495, 567, 1782, 1788, 2714]) {
+  const expectedMarket = state === 2714 ? "DE-NORTH" : "DE-SOUTH";
+  const ids = regions[`DE/state/${state}`].province_ids;
+  assert.ok(ids.length > 1);
+  for (const id of ids) assert.equal(controls[id].market_zone_id, expectedMarket, `德国统计区 ${state} 的省份 ${id} 划区不符`);
+}
+for (const id of [13586, 13620]) {
+  assert.equal(controls[id].stat_region_id, "DE/state/1788");
+  assert.ok(provinces.get(20793).neighbor_ids.includes(id), `贝希特斯加登缺少邻接 ${id}`);
+}
+for (const id of [7715, 8755, 10998, 19617, 19934, 19936, 20101, 20467]) {
+  assert.equal(controls[id], undefined, `开局待考或剧本范围外地块 ${id} 被占用`);
+}
+for (const [market, anchor] of [["DE-SOUTH", 3476], ["DE-WEST", 5650]]) {
+  const forward = bindings[`DE-NORTH->${market}`];
+  const reverse = bindings[`${market}->DE-NORTH`];
+  const chain = forward.province_chain;
+  assert.equal(chain[0], 6184);
+  assert.equal(chain.at(-1), anchor);
+  assert.deepEqual(reverse.province_chain, [...chain].reverse());
+  for (const [offset, id] of chain.entries()) {
+    assert.equal(controls[id].controller_id, "DE", `国内运输线经过其他国家地块 ${id}`);
+    if (offset > 0) assert.ok(provinces.get(chain[offset - 1]).neighbor_ids.includes(id), `国内运输线断开于 ${id}`);
+  }
+}
+
 for (const [country, row] of Object.entries(evidence.countries)) {
   const pops = Object.values(world.actors).filter(actor => actor.country_id === country && actor.actor_type === "pop");
   assert.equal(
@@ -115,11 +143,17 @@ try {
 }
 
 // 2. Verify dynamic-market-v2 (3 monthly steps with persistent state_economy & strict SFC conservation)
-const dynPreview = await simulateTurn(world, {
+const dynamicOptions = {
   economy_version: "dynamic-market-v2",
   start_date: date,
   months: 3,
-});
+};
+const dynPreview = await simulateTurn(world, dynamicOptions);
+const recordedPreview = await simulateTurn(world, { ...dynamicOptions, transport_record_version: 2, recordRouteFlows: true });
+assert.ok(Array.isArray(recordedPreview.logistics.transport_operations));
+assert.deepEqual(recordedPreview.conservation, dynPreview.conservation);
+assert.deepEqual(recordedPreview.accounts, dynPreview.accounts);
+assert.deepEqual(recordedPreview.journal, dynPreview.journal);
 for (const month of dynPreview.months) {
   for (const metric of ["base_cash_err", "flow_err", "contract_err", "net_fin_err", "actor_cf_err", "pool_gap"]) {
     assert.ok(Math.abs(month.conservation[metric] ?? 0) < 1e-5, `dynamic ${month.date} ${metric}=${month.conservation[metric]}`);

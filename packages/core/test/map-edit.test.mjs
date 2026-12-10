@@ -8,19 +8,35 @@ const selected = (...province_ids) => ({ kind: "provinces", province_ids });
 const catches = (code, op_index) => ({ blocker }) => blocker.code === code && blocker.op_index === op_index;
 const reassign = (which, entity_policy) => ({ kind: "reassign_zone", selector: selected(which), market_zone_id: "A-East", entity_policy });
 
-test("default 德国样本能识别闭合空洞、拆州警告、飞地、单边突刺与不连续通道", async () => {
+test("default 德国样本的历史缺陷已修复，重现后审计仍能识别", async () => {
   const { world, settings } = await readBaseline();
-  // 保留样本的实际底图邻接，其他已归属省份使用随剧本提交的基础表。
+  // 保留重点样本的底图邻接，其余省份使用剧本的邻接表。
   const sample = substrateOf([shape(3541, [7846, 17127, 17171, 19906], 252),
     shape(20793, [3577, 13586, 13599, 13620, 13750, 20799, 20823, 20852], 1788),
     shape(5559, [2151, 4395, 7241, 11848], 393)],
-  [{ id: 252, name: "Pillau", province_ids: [3541, 7846] }]);
-  const audit = auditMapTopology(world, createMapIndex(settings.topology, sample), { country_ids: ["DE"] });
-  assert.ok(audit.some(row => row.kind === "enclosed_holes" && row.key === "3541" && row.ratio === 1));
-  assert.ok(audit.some(row => row.kind === "disconnected_zones" && row.key === "DE-SOUTH/20793"));
-  assert.ok(audit.some(row => row.kind === "split_states" && row.state_id === 252 && row.severity === "warning"));
-  assert.ok(audit.some(row => row.kind === "border_protrusions" && row.key === "5559"));
-  assert.ok(audit.some(row => row.kind === "link_path_integrity" && row.key === "DE-NORTH->DE-WEST/noncontiguous_chain"));
+  [{ id: 252, name: "Königsberg", province_ids: [3541, 7846] }]);
+  const index = createMapIndex(settings.topology, sample);
+  const check = snapshot => auditMapTopology(snapshot, index, { country_ids: ["DE"] });
+  const repairedFindings = [
+    row => row.kind === "enclosed_holes" && row.key === "3541" && row.ratio === 1,
+    row => row.kind === "disconnected_zones" && row.key === "DE-SOUTH/20793",
+    row => row.kind === "split_states" && row.state_id === 252 && row.severity === "warning",
+    row => row.kind === "link_path_integrity" && row.key === "DE-NORTH->DE-WEST/noncontiguous_chain",
+  ];
+  const current = check(world);
+  for (const matches of repairedFindings) assert.equal(current.some(matches), false);
+  assert.ok(current.some(row => row.kind === "border_protrusions" && row.key === "5559"));
+
+  // 在测试快照中重现修订前的空洞、孤岛和端点跳接。
+  for (const id of [3541, 13586, 13620]) {
+    const region = world.overlay.stat_regions[world.overlay.province_controls[id].stat_region_id];
+    region.province_ids = region.province_ids.filter(province => province !== id);
+    delete world.overlay.province_controls[id];
+  }
+  const route = world.overlay.transport_link_bindings["DE-NORTH->DE-WEST"];
+  route.province_chain = [route.province_chain[0], route.province_chain.at(-1)];
+  const recreated = check(world);
+  for (const matches of repairedFindings) assert.ok(recreated.some(matches));
 });
 
 test("海路连续且拓扑增量双向，预览使用实控判定，归档补丁脱离完整底图可重放", () => {

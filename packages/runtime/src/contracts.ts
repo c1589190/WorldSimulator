@@ -1,5 +1,6 @@
 import type { CanonicalWorldSnapshot, CommandContext, CommandReceipt, CurrencyPayment, Id, IncomePeriod, MonetarySystem, MapTopology, PassageBlocker, ProvinceControl, StatRegion,
   PoliticalMatter, TurnOptions, TurnPreview, WorldCommand } from "@worldsim/core";
+import type { FreightMap, FreightView } from "./freight-view.js";
 
 export type QueryView = "accounts" | "forces" | "logistics" | "mandates" | "intel" | "sna" | "map" | "capacity";
 export type OperatorType = "human" | "ai_agent" | "caretaker";
@@ -34,13 +35,21 @@ export interface VisibilityScope {
   readonly intel_channels: readonly IntelChannel[];
   readonly allowed_query_views: readonly QueryView[];
   readonly visible_province_ids?: readonly number[];
+  readonly transport_dispatch?: readonly TransportDispatchGrant[];
+}
+
+export interface TransportDispatchGrant {
+  readonly resource: "corridor" | "facility" | "voyage" | "berth";
+  readonly resource_id: Id;
+  readonly from_month: number;
+  readonly through_month: number;
 }
 
 export interface CampaignSettings {
   readonly seats: readonly DecisionSeat[];
   readonly scopes: readonly VisibilityScope[];
   readonly spectators_enabled: boolean;
-  readonly months_per_turn?: 1 | 3;
+  readonly months_per_turn?: NonNullable<TurnOptions["months"]>;
   readonly topology?: MapTopology;
   readonly measurements?: WorkbenchMeasurements;
 }
@@ -176,10 +185,12 @@ export interface BriefingPacket extends RoundAnchor {
   readonly seat_id: Id;
   readonly scope_id: Id;
   readonly sim_date: string;
+  readonly settlement_date?: string;
   readonly deadline: string;
   readonly views: Readonly<Partial<Record<Exclude<QueryView, "intel" | "map" | "capacity">, readonly BriefingEntry[]>>>;
   readonly intel: readonly IntelEntry[];
   readonly map?: WorkbenchMap;
+  readonly freight?: FreightView;
 }
 
 export interface MapMarket {
@@ -214,6 +225,19 @@ export interface MapLink {
   readonly confidence?: number;
   readonly batches: readonly MapBatch[];
   readonly activity?: MapLinkActivity;
+  readonly freight?: {
+    readonly from_node_id: Id;
+    readonly to_node_id: Id;
+    readonly transit_months: number;
+    readonly facility_ids: readonly Id[];
+    readonly water: boolean;
+  };
+}
+
+export interface DisclosedSupplyStock {
+  readonly node_id: Id;
+  readonly province_id: number;
+  readonly goods: Readonly<Record<Id, number>>;
 }
 
 export interface MapLinkActivity {
@@ -239,6 +263,8 @@ export interface WorkbenchMap {
   readonly as_of_turn: number;
   readonly substrate_id: Id | null;
   readonly provinces: Readonly<Record<string, Readonly<ProvinceControl>>>;
+  readonly rivers?: Readonly<NonNullable<NonNullable<NonNullable<CanonicalWorldSnapshot["overlay"]>["infrastructure"]>["rivers"]>>;
+  readonly freight?: FreightMap;
   readonly regions: Readonly<Record<Id, Readonly<Omit<StatRegion, "province_ids">>>>;
   readonly markets: Readonly<Record<Id, MapMarket>>;
   readonly goods: Readonly<Record<Id, string>>;
@@ -260,6 +286,11 @@ export interface SubmissionItem {
   readonly raw_order: string;
   readonly mode_hint?: "strict" | "best_effort";
   readonly conditional?: ConditionalClause;
+  readonly structured?: import("./decision-preflight.js").StructuredDecisionCommand | undefined;
+  readonly effective_month?: string | undefined;
+  readonly depends_on?: readonly Id[] | undefined;
+  readonly execution?: "independent" | "atomic" | undefined;
+  readonly carried_from?: { readonly receipt_node: string; readonly item_id: Id } | undefined;
 }
 
 export interface DecisionSubmission extends RoundAnchor {
@@ -285,6 +316,7 @@ export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" 
 
 export interface PoliticalAgenda {
   readonly id: Id;
+  readonly country?: Id;
   readonly actor: Id;
   readonly jurisdiction: Id;
   readonly title: string;
@@ -302,6 +334,7 @@ export interface PoliticalAgenda {
 }
 
 export interface DeliveryPayload {
+  readonly transport_inherited?: readonly Id[];
   readonly political?: PoliticalAgenda;
   readonly authority?: { readonly actor: Id; readonly date: string; readonly gained: PoliticalAgenda["grants"];
     readonly lost: PoliticalAgenda["grants"] };
@@ -393,11 +426,22 @@ export interface SeatFact {
   readonly status: CommandReceipt["status"];
   readonly applied_qty: number;
   readonly effective_tick: number;
+  readonly economy_month?: number;
+  readonly requested_qty?: number;
+  readonly approved_qty?: number;
+  readonly good_id?: Id;
+  readonly unit?: string;
+  readonly budget?: Readonly<Record<string, number | string>>;
+  readonly procurement?: readonly { readonly month: number; readonly good_id: Id; readonly ordered_qty: number;
+    readonly contracted_qty: number; readonly procurement_payment: number }[];
+  readonly reason?: "dependency_not_fulfilled";
   readonly shipments?: readonly { readonly batch_id: Id; readonly qty: number; readonly eta_tick: number }[];
+  readonly reservations?: readonly { readonly batch_id: Id; readonly qty: number; readonly departure_month: number; readonly arrival_month: number }[];
 }
 
 export type ScenarioEvent = NonNullable<CommandContext["scenario_events"]>[Id];
-export type TurnRules = Omit<TurnOptions, "commands" | "authority" | "recordRouteFlows">;
+export type TurnRules = Omit<TurnOptions, "commands" | "authority" | "recordRouteFlows" | "trade_agreements" |
+  "fiscal_command_version" | "fiscal_accounting_version">;
 export type TurnPreviewResult =
   | { readonly kind: "valid"; readonly bundle_digest: string; readonly preview: TurnPreview }
   | { readonly kind: "validation"; readonly code: string; readonly message: string; readonly command_id?: Id }
@@ -413,10 +457,31 @@ export interface FormalOffer {
 
 export interface SeatReceipt {
   readonly settlements?: readonly TradeSettlement[];
+  readonly summary?: SeatReceiptSummary;
   readonly node_hash: string;
   readonly turn: number;
   readonly submission_status: DecisionSubmission["submission_status"];
   readonly facts: readonly SeatFact[];
+  readonly submission_failure?: SeatAttemptFailure;
+  readonly decisions?: readonly AtlasDecisionItem[];
+  readonly period?: { readonly from: string; readonly through: string; readonly published_at: string; readonly months: readonly string[] };
+}
+
+export interface SeatReceiptSummary {
+  readonly fiscal: readonly { country_id: Id; month: number; currency: Id | null; tax: number; spending: number;
+    balance: number; shortfall: number; debt: number; military_pay: number; relief_paid: number }[];
+  readonly treasury_cash: readonly { country_id: Id; currency: Id | null; opening: number | null; closing: number }[];
+  readonly markets: readonly { market_id: Id; month: number; unemployment_rate?: number }[];
+  readonly inventories: readonly { good_id: Id; opening: number; closing: number }[];
+  readonly trade: readonly { from_country: Id; to_country: Id; currency: Id; invoice_value: number }[];
+  readonly budget_coverage: readonly Omit<NonNullable<TurnPreview["budget_coverage"]>[number], "treasury_id">[];
+}
+
+export interface SeatAttemptFailure {
+  readonly stage: "setup" | "model" | "submit";
+  readonly category: "transport_disconnect" | "provider_rate_limit" | "provider_error" | "scope_denied" |
+    "schema_invalid" | "step_exhausted" | "round_closed" | "runtime_error" | "timeout" | "unknown";
+  readonly tool?: string;
 }
 
 export interface NarrativeReport {
@@ -429,7 +494,13 @@ export interface NarrativeReport {
 export interface RoundStatus {
   readonly audience?: "host" | "seat" | "spectator";
   readonly inbox_sequence?: number;
+  readonly question_revision?: string;
+  readonly communication_window?: SeatCapabilities["window"];
   readonly map_available?: boolean;
+  readonly freight_available?: boolean;
+  readonly transport_available?: boolean;
+  readonly transport_access?: string;
+  readonly transport_node_hash?: string;
   readonly branch: Id;
   readonly node_hash: string;
   readonly sim_date: string;
@@ -439,6 +510,79 @@ export interface RoundStatus {
     readonly frozen: boolean;
     readonly states: readonly { readonly seat_id: Id; readonly status: DecisionSubmission["submission_status"] | "pending" }[];
   }) | null;
+}
+
+export interface SeatLetter {
+  readonly message_id: Id;
+  readonly sequence: number;
+  readonly branch: Id;
+  readonly sender_seat_id: Id;
+  readonly recipient_seat_id: Id;
+  readonly phase: "activity" | "decision";
+  readonly phase_id: Id;
+  readonly base_node_hash: string;
+  readonly text: string;
+  readonly reply_to: Id | null;
+  readonly sent_at: string;
+  readonly read_at: string | null;
+  readonly handled_at: string | null;
+  readonly handling: "confirmed" | "replied" | null;
+}
+
+export interface SeatMailSignal {
+  readonly reason: "letters_pending" | WaitTriggerReason;
+  readonly recipients: readonly { readonly seat_id: Id; readonly sequence: number }[];
+  readonly answers?: readonly { readonly seat_id: Id; readonly sequence: number }[];
+}
+
+export interface SeatQuestionInput {
+  readonly request_id: Id;
+  readonly phase_id: Id;
+  readonly category: "rules" | "tool" | "briefing" | "budget";
+  readonly text: string;
+  readonly message_id?: Id | undefined;
+  readonly budget?: { readonly title: string; readonly monthly_ceiling: number } | undefined;
+}
+
+export interface SeatQuestionResolution {
+  readonly request_id: Id;
+  readonly disposition: "answered" | "forwarded" | "deferred";
+  readonly text: string;
+  readonly draft_id?: Id | undefined;
+}
+
+export interface SeatQuestion {
+  readonly question_id: Id;
+  readonly branch: Id;
+  readonly phase: "activity" | "decision";
+  readonly phase_id: Id;
+  readonly seat_id: Id;
+  readonly base_node_hash: string;
+  readonly opened_at: string;
+  readonly question: SeatQuestionInput;
+  readonly answers: readonly (SeatQuestionResolution & { readonly sequence: number; readonly answered_at: string })[];
+}
+
+export interface SeatCapabilities {
+  readonly window: { readonly id: Id; readonly phase: "activity" | "decision"; readonly deadline: string } | null;
+  readonly views: readonly QueryView[];
+  readonly economy: boolean;
+  readonly countries: readonly Id[];
+  readonly markets: readonly Id[];
+  readonly transport: boolean;
+  readonly transport_network?: boolean;
+  readonly government: boolean;
+  readonly politics: boolean;
+  readonly offers: boolean;
+  readonly preflight: boolean;
+  readonly activity: boolean;
+  readonly budget_proposal: boolean;
+  readonly trade_agreements: boolean;
+  readonly node_hash: string | null;
+  readonly known_nodes: readonly string[];
+  readonly receipt_nodes: readonly string[];
+  readonly contacts: readonly Id[];
+  readonly formal_contacts: readonly Id[];
 }
 
 export type TimelineSummary = Pick<TimelineNode, "node_hash" | "branch" | "sim_date"> & {
@@ -469,7 +613,8 @@ export interface AtlasSeat {
 export interface AtlasDecisionItem {
   readonly intent: SubmissionItem;
   readonly ruling?: Pick<AdjudicationRuling, "outcome" | "quantity_cap"> &
-    Partial<Pick<AdjudicationRuling, "authority_basis" | "evidence" | "condition_resolution">>;
+    Partial<Pick<AdjudicationRuling, "authority_basis" | "evidence" | "condition_resolution">> &
+    { readonly reason?: string };
   readonly facts: readonly (SeatFact & {
     readonly requested_qty?: number;
     readonly approved_qty?: number;
@@ -734,7 +879,7 @@ export interface AgentContextOocRecord {
   readonly feedback_id: string;
   readonly round_id: string;
   readonly sim_date?: string | undefined;
-  readonly stage: "post_decision" | "post_turn";
+  readonly stage: "activity" | "communication" | "decision" | "post_decision" | "post_turn";
   readonly model: string;
   readonly overall_assessment: string;
   readonly items: readonly AgentContextOocItem[];
@@ -761,7 +906,8 @@ export interface AgentContextFileContent {
 
 export interface AgentContextProvider {
   listSeats(): readonly string[];
-  seatSummary(seatId: string): AgentContextSeatSummary | null;
+  seatSummary(seatId: string, feedbackAudience?: "host" | "spectator" |
+    { readonly participant_id: string; readonly branch: Id }): AgentContextSeatSummary | null;
   readFile(seatId: string, path: string): AgentContextFileContent | null;
 }
 
@@ -808,6 +954,8 @@ export interface ActivityFeedEntry {
 }
 
 export interface ActivityPublicOverview {
+  readonly institutions?: readonly { readonly id: Id; readonly name: string; readonly kind: string }[];
+  readonly public_services?: readonly { readonly corridor_id: Id; readonly departure_date: string }[];
   readonly country: Id | null;
   readonly markets: readonly {
     readonly id: Id;
@@ -847,6 +995,7 @@ export interface ActivityBriefing {
   readonly base_node_hash: string;
   readonly turn: number;
   readonly sim_date: string;
+  readonly settlement_date?: string;
   readonly deadline: string;
   readonly seat_id: Id;
   readonly seat_kind: "executive" | "political_actor" | "seat";

@@ -101,7 +101,7 @@ export function createFileAgentContextProvider(
       return manager ? manager.listKnownSeats() : [];
     },
 
-    seatSummary(seatId: string): AgentContextSeatSummary | null {
+    seatSummary(seatId, feedbackAudience = "host"): AgentContextSeatSummary | null {
       const manager = resolveManager();
       if (!manager) return null;
       if (!manager.listKnownSeats().includes(seatId)) return null;
@@ -109,7 +109,8 @@ export function createFileAgentContextProvider(
       const snapshot = ws.exportForViewer(80);
       const oocPath = options.oocFeedbackPath ?? join(manager.oocFeedbackDir, "ooc-feedback.jsonl");
       const oocStore = new OocFeedbackStore(oocPath);
-      const oocRecords = oocStore.readAll({ seatId }).slice().reverse();
+      const oocRecords = oocStore.readAll({ seatId }).filter(row => feedbackAudience === "host" || row.participant_id === undefined ||
+        (typeof feedbackAudience === "object" && row.participant_id === feedbackAudience.participant_id && row.branch === feedbackAudience.branch)).reverse();
 
       return {
         seat_id: seatId,

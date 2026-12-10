@@ -779,3 +779,95 @@ test("default 德国经济查询保留没有 industry_id 的生产单位，并�
   assert.ok(west.units.length && west.commodities.length && west.population.length && west.links.length);
   assert.ok(west.commodities.every(row => row.history.length === 1 && row.reference_price > 0));
 });
+
+test("实发预检动态随读权变化，隐藏资金及错误目标不形成探测接口", t => {
+  function fixture(cash) {
+    const opening = world();
+    opening.actors.supplier.cash = cash;
+    const { runtime, host, tokens } = harness(t, opening);
+    const anchor = openReviewedFixture(runtime, host, "main", cutoff, ["war", "treasury"]);
+    return { runtime, host, tokens, anchor };
+  }
+  const a = fixture(10);
+  const b = fixture(9000);
+  const proposed = { op_type: "TransferMoney", target_id: "marshal", mandate_id: "spend", payload: { recipient: "marshal", qty: 1e5 } };
+  const run = ({ runtime, tokens, anchor }, cmd = proposed) => runtime.preflightDecision(tokens.war, anchor.base_node_hash, cmd);
+  const left = run(a);
+  const right = run(b);
+  assert.equal(left.status, "ready_for_review");
+  assert.deepEqual({ ...left, base_node_hash: undefined }, { ...right, base_node_hash: undefined });
+  const external = ["supplier", "unregistered"].map(recipient => run(a, { ...proposed, payload: { recipient, qty: 1 } }));
+  assert.equal(external[0].status, "ready_for_review");
+  assert.deepEqual({ ...external[0], command: undefined }, { ...external[1], command: undefined });
+  assert.deepEqual(run(a, { ...proposed, target_id: "supplier" }), run(a, { ...proposed, target_id: "unregistered" }));
+  assert.equal(run(a, { ...proposed, target_id: "unregistered" }).status, "unpermitted_action");
+  assert.equal(run(a, { op_type: "SetPolicyRate", target_id: "A", payload: { policy_rate: 0.251 } }).issues[0].field,
+    "payload.policy_rate");
+  assert.equal(run(a, { op_type: "SetPolicyRate", target_id: "A", payload: { policy_rate: 0.003 } }).status, "unpermitted_action");
+  assert.equal(a.runtime.preflightDecision(a.tokens.war, "sha256:" + "0".repeat(64), proposed).issues[0].field, "base_node_hash");
+  assert.ok(a.runtime.seatCapabilities(a.tokens.war).views.includes("accounts"));
+  a.runtime.restrictSeatViews(a.host, "war", ["mandates"]);
+  assert.deepEqual(a.runtime.seatCapabilities(a.tokens.war).views, ["mandates"]);
+  assert.throws(() => a.runtime.queryView(a.tokens.war, "accounts"), { code: "ERR_SCOPE" });
+});
+
+test("协议须恰有适用的双方签署和主持审签，第三席看不到草稿", t => {
+  const opening = world();
+  opening.actors.marshal.country_id = "A";
+  opening.actors.carrier.country_id = "B";
+  opening.market_zones.A.country_id = "A";
+  opening.market_zones.B.country_id = "B";
+  opening.mandates.ratifyA = mandate("ratifyA", "A", "ratify_trade_agreement", "marshal", { principal_id: "marshal" });
+  opening.mandates.ratifyB = mandate("ratifyB", "B", "ratify_trade_agreement", "carrier", { principal_id: "carrier" });
+  const settings = config();
+  settings.seats[0].mandate_ids.push("ratifyA");
+  settings.seats[2].mandate_ids.push("ratifyB");
+  const { runtime, host, tokens } = harness(t, opening, settings);
+  openReviewedFixture(runtime, host, "main", cutoff, ["war", "rail"]);
+  const agreement = runtime.proposeTradeAgreement(tokens.war, "cross-border", "rail",
+    { countries: ["A", "B"], corridors: ["track"], from_month: 1, through_month: 2 });
+  assert.equal(agreement.status, "awaiting_parties");
+  assert.deepEqual(runtime.tradeAgreements(tokens.treasury, "main"), []);
+  assert.throws(() => runtime.signTradeAgreement(tokens.treasury, agreement.agreement_id), { code: "ERR_SCOPE" });
+  runtime.signTradeAgreement(tokens.war, agreement.agreement_id);
+  assert.throws(() => runtime.approveTradeAgreement(host, agreement.agreement_id), { code: "ERR_REVIEW_REQUIRED" });
+  assert.equal(runtime.signTradeAgreement(tokens.rail, agreement.agreement_id).status, "awaiting_gm");
+  assert.equal(runtime.approveTradeAgreement(host, agreement.agreement_id).status, "effective");
+});
+
+test("原单依赖允许反序书写，循环和未知前置在提交阶段拒绝", t => {
+  const { runtime, host, tokens } = harness(t);
+  const anchor = openReviewedFixture(runtime, host, "main", cutoff, ["war"]);
+  const decision = { ...anchor, seat_id: "war", submission_id: "forward", submission_status: "submitted",
+    items: [{ item_id: "order", raw_order: "再下订单", depends_on: ["payment"] }, { item_id: "payment", raw_order: "先付款" }] };
+  for (const needs of [["order"], ["unknown"]]) assert.throws(() => runtime.submit(tokens.war, {
+    ...decision, items: [decision.items[0], { ...decision.items[1], depends_on: needs }],
+  }), { code: "ERR_INVALID_INPUT" });
+  assert.match(runtime.submit(tokens.war, decision), /^sha256:/u);
+});
+
+test("交班实发继承延期原单，收到更正后清除现行待确认列表", async t => {
+  const { runtime, host, tokens } = harness(t);
+  const branch = "main";
+  const round = openReviewedFixture(runtime, host, branch, cutoff, ["war"]);
+  runtime.submit(tokens.war, order(round, "war", [{ item_id: "future", raw_order: "远期安排", effective_month: "1936-06" }]));
+  runtime.freeze(host, branch);
+  const frozen = runtime.adjudicationInput(host, branch);
+  const preview = await runtime.previewTurn(host, bundle(frozen, "carry-handover", [
+    ruling("future", "seat_item", "future", [], { outcome: "deferred", source_seat_id: "war" }),
+  ]));
+  assert.equal(preview.kind, "valid");
+  const committed = runtime.commitTurn(host, branch, preview.bundle_digest);
+  publishFixtureDrafts(runtime, host, branch, item => item.kind === "receipt");
+  const successor = runtime.bindSeat(host, branch, "war", "next-war", "human");
+  publishFixtureDrafts(runtime, host, branch, item => item.kind === "handover");
+  const token = successor.active_session_token;
+  assert.equal(runtime.seatCarryItems(token)[0].effective_month, "1936-06");
+  assert.ok(runtime.seatCapabilities(token).receipt_nodes.includes(committed.node_hash));
+  runtime.undoTurn(host, branch);
+  assert.equal(runtime.seatCarryItems(token)[0].receipt_node, committed.node_hash);
+  publishFixtureDrafts(runtime, host, branch, item => item.kind === "correction" && item.participant_id === runtime.seatContext(token).participant_id);
+  assert.deepEqual(runtime.seatCarryItems(token), []);
+  assert.ok(!runtime.seatCapabilities(token).receipt_nodes.includes(committed.node_hash));
+  assert.equal(runtime.readReceipt(token, committed.node_hash).node_hash, committed.node_hash);
+});

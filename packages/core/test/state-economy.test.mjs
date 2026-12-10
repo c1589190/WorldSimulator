@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyGovernmentChange, newWorld, simulateTurn } from "../dist/index.js";
+import { resolveMarketDecree } from "../dist/market-decree.js";
+import { resolveDynamicPolicies } from "../dist/state-economy.js";
 import { bank, commodity, household, mandate, organization, plant, zone } from "../../../scenarios/economy-crises/fixtures.mjs";
 
 const START_DATE = "1936-01-01";
@@ -227,6 +229,88 @@ test("P2A：市场化主权债认购、债市罢工（流拍缩支）与央行�
   assert.equal(cbBackstop.snapshot.fiscal_reports[0].bonds_sold_cb, 30);
   assert.equal(cbBackstop.snapshot.actors.issuer.issued_currency_liability, 30);
   assert.equal(cbBackstop.snapshot.actors.treasury.public_debt.issuer, 30);
+});
+
+test("局部经济制度仅作用于适用市场，显式全局规则仍可用于对照", async () => {
+  const world = newWorld();
+  const restricted = { ltv_limit: 0.25, ban_inventory_investment: true, ban_portfolio_exchange: true };
+  for (const [id, country] of [["insured", "A"], ["uninsured", "B"], ["local-insured", "B"]]) {
+    zone(world, id, country, country);
+    const pool = bank(world, `${id}/bank`, id, 20);
+    const saver = household(world, `${id}/saver`, id, 1, 0, { reinvestment_rate: 0 });
+    pool.capital_equity = 0;
+    pool.deposits_in[saver.id] = 20;
+    saver.deposits[pool.id] = 20;
+  }
+  addMonetary(world, [["A", 1], ["B", 1]]);
+  world.state_economy = Object.fromEntries([["A", "insured"], ["B", "uninsured"]].map(([country, id]) => {
+    const treasury = organization(world, `${id}/treasury`, id, 0, { org_kind: "state" });
+    const issuer = organization(world, `${id}/issuer`, id, 0, { org_kind: "issuer" });
+    return [country, defaultRegime(country, treasury.id, issuer.id, country === "A" ? {
+      central_bank: { deposit_insurance: true }, regulation: restricted,
+    } : {})];
+  }));
+  world.market_zones["local-insured"].decree = {
+    ...resolveMarketDecree(world, "local-insured"), ...restricted, deposit_insurance: true,
+  };
+
+  const options = { economy_version: DYNAMIC, start_date: START_DATE, months: 1 };
+  const runs = preview => preview.snapshot.op_log.filter(op => op.op_type === "BankRun").map(op => op.actor_id);
+  const local = await simulateTurn(world, options);
+  assertCleanConservation(local);
+  assert.deepEqual(runs(local), ["uninsured/bank"]);
+
+  const global = { ...restricted, deposit_insurance: true };
+  const control = await simulateTurn(world, { ...options, policies: global });
+  assertCleanConservation(control);
+  assert.deepEqual(runs(control), []);
+  for (const [key, value] of Object.entries(global)) {
+    assert.equal(resolveDynamicPolicies(world)[key], undefined, `${key} 串入全局规则`);
+    assert.equal(resolveDynamicPolicies(world, global)[key], value);
+  }
+});
+
+test("库存投资禁令与抵押率按投资人所在市场分别结算", async () => {
+  const world = newWorld();
+  commodity(world, "grain", 10);
+  for (const id of ["regulated", "open", "closed"]) {
+    const market = zone(world, id, "HOME", "A", { grain: 10 });
+    market.price_history = [{ grain: 5 }, { grain: 10 }];
+    const pool = bank(world, id + "/bank", id, 100);
+    household(world, id + "/investor", id, 1, 20, {
+      reinvestment_rate: 1, preferred_credit_pool_id: pool.id, trading_inventory: { grain: 10 },
+    });
+    organization(world, id + "/seller", id, 0, { inventory: { grain: 20 } });
+  }
+  addMonetary(world);
+  world.market_zones.regulated.decree = { ...resolveMarketDecree(world, "regulated"), ltv_limit: 0.25 };
+  world.market_zones.closed.decree = { ...resolveMarketDecree(world, "closed"), ban_inventory_investment: true };
+
+  const preview = await simulateTurn(world, { economy_version: DYNAMIC, start_date: START_DATE, months: 1 });
+  assertCleanConservation(preview);
+  const investors = preview.snapshot.op_log.filter(op => op.op_type === "HouseholdInventoryOrder").map(op => op.actor_id);
+  assert.deepEqual(investors.sort(), ["open/investor", "regulated/investor"]);
+  assert.equal(Object.values(preview.snapshot.actors["regulated/bank"].loans_out)[0]?.principal, 25);
+  assert.equal(Object.values(preview.snapshot.actors["open/bank"].loans_out)[0]?.principal, 55);
+});
+
+test("投资性购汇禁令按投资人所在市场执行，同币市场仍可采用不同制度", async () => {
+  const world = newWorld();
+  zone(world, "open", "HOME", "A");
+  zone(world, "closed", "HOME", "A");
+  zone(world, "foreign", "FOREIGN", "B");
+  addMonetary(world, [["A", 1], ["B", 1]]);
+  world.monetary.rate_history = [{ A: 1, B: 0.5 }, { A: 1, B: 1 }];
+  for (const id of ["open", "closed"]) household(world, id + "/investor", id, 1, 20, { reinvestment_rate: 1 });
+  world.market_zones.closed.decree = { ...resolveMarketDecree(world, "closed"), ban_portfolio_exchange: true };
+
+  const preview = await simulateTurn(world, { economy_version: DYNAMIC, start_date: START_DATE, months: 1 });
+  assertCleanConservation(preview);
+  const open = preview.snapshot.actors["open/investor"];
+  const closed = preview.snapshot.actors["closed/investor"];
+  assert.ok(preview.snapshot.actors[open.foreign_wallets?.B]?.cash > 0);
+  assert.equal(closed.foreign_wallets?.B, undefined);
+  assert.equal(closed.cash, 20);
 });
 
 test("P2B：央行最后贷款人（LOLR）贴现窗抵押再贷款阻断挤兑停兑（对比放任停兑）", async () => {
@@ -630,4 +714,75 @@ test("五国 1936 政经制度谱系对照（美/英/法/德/意）：地中海�
   }
   // All 5 countries produce structured fiscal reports each month (6 months * 5 countries = 30 rows)
   assert.equal(openSnap.fiscal_reports.length, 30);
+});
+
+test("预算采购在自然月变更，前置付款发生部分执行时跳过后续条款", async () => {
+  const world = newWorld();
+  zone(world, "home", "HOME", "A", { steel: 5 });
+  commodity(world, "steel", 5, "industrial");
+  addMonetary(world);
+  const treasury = organization(world, "treasury", "home", 100, { org_kind: "state" });
+  const issuer = organization(world, "issuer", "home", 0, { org_kind: "issuer" });
+  const supplier = organization(world, "supplier", "home", 0, { inventory: { steel: 20 }, market_min_prices: { steel: 5 } });
+  world.state_economy = { HOME: defaultRegime("HOME", treasury.id, issuer.id, { budget: {
+    budget_id: "standing", enacted_case_id: null, effective_from_month: 1, expires_after_month: null,
+    treasury_id: treasury.id, debt_ceiling: 50, lines: [{ kind: "military_upkeep", priority: 1, monthly_cap: 0, pay_per_personnel: 1 }],
+  } }) };
+  mandate(world, "budget-adjust", treasury.id, "update_budget_line", "HOME");
+  mandate(world, "pay", treasury.id, "transfer_money", treasury.id);
+  const budget = world.mandates["budget-adjust"];
+  const transfer = world.mandates.pay;
+  const cmd = (id, step, grant, op_type, payload, dependencies = []) => ({
+    cmd_id: id, source_ruling_id: id, source_type: "gm_override", op_type, payload,
+    apply_phase: "pre_stage1", economic_substep: step, quantity_policy: "best_effort",
+    ...(dependencies.length ? { requires_commands: dependencies } : {}),
+    authority_claim: { seat_id: null, operator_id: "gm", principal_id: treasury.id, actor_id: treasury.id,
+      effective_tick: 1, mandate_id: grant.id, target_id: grant.target_ref },
+  });
+  const upkeep = cmd("update-upkeep", 2, budget, "UpdateBudgetLine", { kind: "military_upkeep", monthly_cap: 0, pay_per_personnel: 2 });
+  const order = cmd("order", 2, budget, "UpdateBudgetLine", { kind: "procurement", monthly_cap: 50, good_id: "steel", qty: 4, max_price: 8 });
+  const opts = { economy_version: DYNAMIC, start_date: START_DATE, months: 2,
+    fiscal_command_version: 2, authority: { seats: {}, host_operator_ids: ["gm"] } };
+  const success = await simulateTurn(world, { ...opts, commands: [upkeep, order] });
+  assertCleanConservation(success);
+  assert.equal(success.snapshot.state_economy.HOME.budget.lines[0].pay_per_personnel, 2);
+  assert.equal(success.receipts.find(row => row.cmd_id === "update-upkeep").details.before_pay_per_personnel, 1);
+  assert.equal(success.snapshot.fiscal_reports.find(row => row.month === 1).spend_procurement, 0);
+  assert.ok(success.snapshot.fiscal_reports.find(row => row.month === 2).spend_procurement > 0);
+  const pay = cmd("pay-all", 1, transfer, "TransferMoney", { recipient: supplier.id, qty: 200 });
+  const deferred = await simulateTurn(world, { ...opts, commands: [pay, { ...order, requires_commands: [pay.cmd_id] }] });
+  assertCleanConservation(deferred);
+  assert.equal(deferred.receipts[0].status, "partially_applied");
+  assert.equal(deferred.receipts[1].status, "no_effect");
+  assert.equal(deferred.receipts[1].details.reason, "dependency_not_fulfilled");
+  assert.equal(deferred.snapshot.state_economy.HOME.budget.lines.length, 1);
+  const early = { ...order, economic_substep: 1, requires_commands: [pay.cmd_id] };
+  const reversed = await simulateTurn(world, { ...opts, commands: [early, pay] });
+  assert.deepEqual(reversed.receipts.map(row => row.cmd_id), [pay.cmd_id, early.cmd_id]);
+  await assert.rejects(simulateTurn(world, { ...opts, commands: [early, { ...pay, economic_substep: 2 }] }), /前置命令不能晚于/u);
+});
+
+test("生效过境条款使用现有运力，并以双方选择的币种清算，期满收回新增通行", async () => {
+  const world = newWorld();
+  zone(world, "from", "HOME", "A", { steel: 2 });
+  zone(world, "to", "ABROAD", "B", { steel: 20 });
+  commodity(world, "steel", 2, "L2");
+  addMonetary(world, [["A", 1], ["B", 1]]);
+  const seller = organization(world, "seller", "from", 0, { inventory: { steel: 50 }, market_min_prices: { steel: 2 } });
+  const buyer = household(world, "buyer", "to", 8, 500, { l2_per_capita: { steel: 1 }, reinvestment_rate: 0 });
+  const carrier = organization(world, "carrier", "from", 0);
+  world.transport_links.track = {
+    id: "track", from_zone_id: "from", to_zone_id: "to", carrier_org_id: carrier.id, customs_org_id: null,
+    phys_capacity: 4, unit_freight_cost: 0, unit_tariff: 0, transit_delay: 0, in_transit: [], last_flow: {},
+  };
+  const terms = { agreement_id: "bilateral", countries: ["HOME", "ABROAD"], corridors: ["track"], from_month: 1, through_month: 1,
+    clearing: { buyer: buyer.id, seller: seller.id, currency: "B", goods: ["steel"] } };
+  const closed = await simulateTurn(world, { economy_version: DYNAMIC, start_date: START_DATE, months: 2, trade_agreements: [terms] });
+  assertCleanConservation(closed);
+  const delivered = closed.logistics.dispatches.filter(row => row.shipper_id === seller.id && row.payer_id === buyer.id);
+  assert.ok(delivered.length);
+  assert.ok(delivered.reduce((n, row) => n + row.qty, 0) <= 4);
+  assert.ok(delivered.every(row => row.eta_tick === 1));
+  assert.ok(closed.logistics.settlements.flatMap(row => row.payments).some(payment =>
+    payment.agreement_id === "bilateral" && payment.invoice_currency === "B" && payment.recipient_currency === "A"));
 });

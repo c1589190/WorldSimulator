@@ -1,8 +1,11 @@
 import { z } from "zod";
+import { agreementTermsSchema, decisionCommandSchema, politicalInputSchema, type BriefingPacket, type SeatCapabilities } from "@worldsim/runtime";
 import { RuntimeMcpError } from "@worldsim/runtime/seat-client";
+import { transportModes, transportPurposes, transportRanges, transportSections } from "@worldsim/runtime";
 import type { WebResearchTool } from "./search/service.js";
 import { WebResearchError } from "./search/types.js";
 import { type SeatWorkspace, WorkspaceError } from "./workspace.js";
+import { oocItemSchema, type OocFeedbackItem } from "./ooc-feedback.js";
 
 export interface OpenAiToolDefinition {
   readonly type: "function";
@@ -38,7 +41,24 @@ interface RegisteredTool {
 }
 
 const idSchema = z.string().min(1).max(160);
-const hashSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/u);
+const nodeHashPattern = /^sha256:[0-9a-f]{64}$/u;
+const hashSchema = z.string().regex(nodeHashPattern);
+const omitBlank = (value: unknown) => typeof value === "string" && value.trim() === "" ? undefined : value;
+const optionalId = z.preprocess(omitBlank, idSchema.optional());
+const optionalNodeHash = z.preprocess(omitBlank, hashSchema.optional());
+const nodeHashParameter = {
+  type: "string", pattern: nodeHashPattern.source,
+  description: "查询历史时填已获准的完整节点哈希。查询当前获准资料时省略。",
+};
+
+export async function findDeliveredBriefing(call: <T>(name: string) => Promise<T>): Promise<BriefingPacket | null> {
+  try {
+    return await call<BriefingPacket>("seat_get_briefing");
+  } catch (error) {
+    if (error instanceof RuntimeMcpError && ["ERR_SCOPE", "ERR_STALE_ROUND", "ERR_UNDELIVERED"].includes(error.code)) return null;
+    throw error;
+  }
+}
 
 function defineTool<S extends z.ZodType>(
   name: string,
@@ -68,6 +88,7 @@ export class AgentToolkit {
   private readonly registry = new Map<string, RegisteredTool>();
   private readonly maxResultChars: number;
   private readonly scopedHints?: ScopedToolkitHints | undefined;
+  private capabilities?: SeatCapabilities;
   private readonly traces: AgentToolTraceEntry[] = [];
   private readonly errorLog: AgentToolErrorEntry[] = [];
 
@@ -77,8 +98,11 @@ export class AgentToolkit {
     readonly roundId: string;
     readonly simDate?: string | undefined;
     readonly dryRun: boolean;
-    readonly mode?: "decision" | "activity" | undefined;
+    readonly mode?: "decision" | "activity" | "communication" | undefined;
+    readonly mailEnabled?: boolean | undefined;
+    readonly reportFeedback?: ((requestId: string, item: OocFeedbackItem) => unknown) | undefined;
     readonly restrictToActivityPublic?: boolean | undefined;
+    readonly hasDeliveredBriefing?: boolean | undefined;
     readonly callMcp: <T>(name: string, body?: Record<string, unknown>) => Promise<T>;
     readonly workspace?: SeatWorkspace | undefined;
     readonly webResearch?: WebResearchTool | undefined;
@@ -95,8 +119,140 @@ export class AgentToolkit {
       this.registry.set(tool.spec.function.name, tool);
     };
 
+    if (options.mailEnabled) {
+      const sequence = z.number().int().nonnegative();
+      const after = { type: "integer", minimum: 0 };
+      register(defineTool("world_letter_status", "查询可联络的在席对象和当前通信阶段",
+        { type: "object", additionalProperties: false, properties: {} }, z.strictObject({}), () => callMcp("seat_letter_status")));
+      register(defineTool("world_list_letters", "按序取件。pending=true 只读未处理待办。取件不会完成待办",
+        { type: "object", additionalProperties: false, properties: { after, pending: { type: "boolean" } } },
+        z.strictObject({ after: sequence.optional(), pending: z.boolean().optional() }), args => callMcp("seat_list_letters", args)));
+      for (const [name, operation, description] of [
+        ["world_read_letter", "seat_read_letter", "查看原信并标记已读"],
+        ["world_handle_letter", "seat_handle_letter", "确认已处理且无需回复，结束该信提醒"],
+      ] as const) register(defineTool(name, description,
+        { type: "object", additionalProperties: false, required: ["message_id"], properties: { message_id: { type: "string" } } },
+        z.strictObject({ message_id: idSchema }), args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp(operation, args)));
+      register(defineTool("world_send_letter", "随时发信给在席对象。回复引用 reply_to 并完成原信待办。重试沿用 request_id",
+        { type: "object", additionalProperties: false, required: ["request_id", "recipient", "text"], properties: {
+          request_id: { type: "string", minLength: 1, maxLength: 160, description: "本席提供请求编号，同一发送重试沿用此编号" },
+          recipient: { type: "string", minLength: 1, maxLength: 160, description: "从 world_letter_status 选择在席对象" },
+          text: { type: "string", minLength: 1, maxLength: 8000 },
+          reply_to: { type: "string", minLength: 1, maxLength: 160, description: "回复时填原信编号，发新信时省略" },
+        } }, z.strictObject({ request_id: idSchema, recipient: idSchema, text: z.string().trim().min(1).max(8000), reply_to: optionalId }),
+        args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_send_letter", { phase_id: roundId, ...args })));
+      if (mode !== "communication") register(defineTool("world_wait_letters", "等待对方回信，返回 after 之后的待处理信件，最长 15 秒",
+        { type: "object", additionalProperties: false, required: ["after"], properties: {
+          after, timeout_ms: { type: "integer", minimum: 0, maximum: 15000 },
+        } }, z.strictObject({ after: sequence, timeout_ms: z.number().int().min(0).max(15000).optional() }),
+        args => callMcp("seat_wait_letters", { phase_id: roundId, timeout_ms: 10000, ...args })));
+      const ask = z.strictObject({ request_id: idSchema, category: z.enum(["rules", "tool", "briefing"]),
+        text: z.string().trim().min(1).max(8000), message_id: optionalId });
+      register(defineTool("world_ask_gm", "给主持私下提问。提交后可继续任务。可引用本席实收消息编号。",
+        z.toJSONSchema(ask), ask, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_ask_gm", { ...args, phase_id: roundId })));
+      const readQuestions = z.strictObject({ after: sequence.optional() });
+      register(defineTool("world_list_gm_questions", "读取自己的主持问答，after 为答复序号",
+        z.toJSONSchema(readQuestions), readQuestions, args => callMcp("seat_list_gm_questions", args)));
+      const budget = z.strictObject({ request_id: idSchema, title: z.string().trim().min(1).max(160),
+        text: z.string().trim().min(1).max(8000), monthly_ceiling: z.number().positive() });
+      register(defineTool("world_propose_budget_bill", "向 GM 请求启动本国立法预算案，月度上限使用国库币种",
+        z.toJSONSchema(budget), budget, ({ request_id, title, text, monthly_ceiling }) => dryRun
+          ? Promise.resolve({ dry_run: true }) : callMcp("seat_ask_gm", {
+            phase_id: roundId, category: "budget", request_id, text, budget: { title, monthly_ceiling },
+          })));
+      const proposal = z.strictObject({ request_id: idSchema, recipient: idSchema, terms: agreementTermsSchema });
+      register(defineTool("world_propose_trade_agreement", "提出指定通道、经济月和清算账户的双边约定，须双方和主持审签",
+        z.toJSONSchema(proposal), proposal, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_propose_trade_agreement", args)));
+      const sign = z.strictObject({ agreement_id: idSchema });
+      register(defineTool("world_sign_trade_agreement", "签署本席已读的确切协议条款",
+        z.toJSONSchema(sign), sign, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_sign_trade_agreement", args)));
+    }
+    const noArgs = z.strictObject({});
+    register(defineTool("world_capabilities", "刷新本席可查视图、资料节点、市场和联系对象",
+      z.toJSONSchema(noArgs), noArgs, () => this.refreshCapabilities(callMcp)));
+    register(defineTool("world_list_trade_agreements", "读取本席参与的协议、审签与生效状态",
+      z.toJSONSchema(noArgs), noArgs, () => callMcp("list_trade_agreements", { branch })));
+    register(defineTool("world_political_inbox", "按实发通知获取本席议案及可用授权",
+      z.toJSONSchema(noArgs), noArgs, () => callMcp("seat_political_inbox")));
+    const political = z.strictObject({ message_id: hashSchema, request_id: idSchema, grant: idSchema, input: politicalInputSchema });
+    register(defineTool("world_submit_political", "对实发议事通知提交获准的协商、表决或签署原单",
+      z.toJSONSchema(political), political, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_submit_political", args)));
+    const publicActivity = z.strictObject({ market_id: optionalId });
+    register(defineTool("world_activity_public", "按实发活动简报读公开报价、机构、宏观和班期",
+      z.toJSONSchema(publicActivity), publicActivity, args => callMcp("seat_query_public_activity", { branch, ...args })));
+    const receipt = z.strictObject({ node_hash: hashSchema, include_settlements: z.boolean().optional() });
+    register(defineTool("world_get_receipt", "读取已实发的本席逐命令结算回执",
+      z.toJSONSchema(receipt), receipt, async ({ node_hash, include_settlements }) => {
+        const result = await callMcp<import("@worldsim/runtime").SeatReceipt>("seat_get_receipt", { node_hash });
+        if (include_settlements) return result;
+        const { settlements: _settlements, summary, ...facts } = result;
+        return { summary, ...facts };
+      }));
+    if (mode === "decision") {
+      register(defineTool("world_carry_items", "查看实发回执中等候重新确认的到期条款",
+        z.toJSONSchema(noArgs), noArgs, () => callMcp("seat_carry_items")));
+      const preflight = z.strictObject({ base_node_hash: hashSchema, command: decisionCommandSchema });
+      register(defineTool("world_preflight_decision", "按本席实发简报预检结构化行动，返回已知授权、单位与资金量纲",
+        z.toJSONSchema(preflight), preflight, args => callMcp("seat_preflight_decision", args)));
+    }
+    if (options.reportFeedback) register(defineTool("world_report_engineering_feedback", "独立报告工程故障、拟真和数值问题或易用性阻碍。重试沿用 request_id",
+      { type: "object", additionalProperties: false, required: ["request_id", "item"], properties: {
+        request_id: { type: "string" }, item: z.toJSONSchema(oocItemSchema),
+      } }, z.strictObject({ request_id: idSchema, item: oocItemSchema }),
+      async ({ request_id, item }) => options.reportFeedback!(request_id, item)));
+
     if (includeRestrictedQueries) {
 
+    const freightSections = ["services", "routes", "ports", "vessels", "voyages", "batches", "intel"] as const;
+    register(defineTool(
+      "world_query_transport",
+      "查询已投递的陆水通道、市场区内成交、设施、己方货批及部队补给，可组合筛选方式、用途和市场区范围。",
+      { type: "object", additionalProperties: false, properties: {
+        section: { type: "string", enum: transportSections }, mode: { type: "string", enum: transportModes },
+        purpose: { type: "string", enum: transportPurposes }, range: { type: "string", enum: transportRanges },
+        id: { type: "string" }, market_id: { type: "string" }, facility_id: { type: "string" }, search: { type: "string" },
+        detail: { type: "boolean" }, node_hash: nodeHashParameter, cursor: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 30 },
+      } },
+      z.strictObject({ section: z.enum(transportSections).optional(), mode: z.enum(transportModes).optional(),
+        purpose: z.enum(transportPurposes).optional(), range: z.enum(transportRanges).optional(),
+        id: optionalId, market_id: optionalId, facility_id: optionalId, search: z.string().max(120).optional(),
+        detail: z.boolean().optional(), node_hash: optionalNodeHash, cursor: optionalNodeHash,
+        limit: z.number().int().min(1).max(30).optional() }),
+      args => callMcp("query_transport", { branch, ...args, limit: args.limit ?? 10 }),
+    ));
+    register(defineTool(
+      "world_query_waterborne_freight",
+      "读取已发放视角的水运服务与报价、己方货批和船期、港口证据及外部情报。先查概要，需对账时按类别和编号查明细。",
+      { type: "object", additionalProperties: false, properties: {
+        section: { type: "string", enum: freightSections }, id: { type: "string" }, port_id: { type: "string" },
+        detail: { type: "boolean" }, node_hash: nodeHashParameter, cursor: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 30 },
+      } },
+      z.strictObject({ section: z.enum(freightSections).optional(), id: optionalId, port_id: optionalId,
+        detail: z.boolean().optional(), node_hash: optionalNodeHash, cursor: optionalId,
+        limit: z.number().int().min(1).max(30).optional() }),
+      args => callMcp("query_waterborne_freight", { branch, ...args, limit: args.limit ?? 10 }),
+    ));
+    register(defineTool("world_estimate_transport", "依据已公布的班期和已获准的通行情报查询线路估计",
+      { type: "object", additionalProperties: false, required: ["corridor_id"], properties: {
+        corridor_id: { type: "string" }, node_hash: nodeHashParameter,
+      } }, z.strictObject({ corridor_id: idSchema, node_hash: optionalNodeHash }),
+      args => callMcp("estimate_transport", { branch, ...args })));
+    register(defineTool("world_query_transport_map", "查看获准的市场区连通图，指定市场区可查进出、区内及过境通路。",
+      { type: "object", additionalProperties: false, properties: { market_id: { type: "string" }, node_hash: nodeHashParameter } },
+      z.strictObject({ market_id: optionalId, node_hash: optionalNodeHash }),
+      args => callMcp("query_transport_map", { branch, ...args })));
+    register(defineTool("world_query_supply_map", "查看获准的国家补给图、指定窗口潜在覆盖及已结算履约。",
+      { type: "object", additionalProperties: false, properties: {
+        country_id: { type: "string" }, district_id: { type: "string" }, good_id: { type: "string" }, node_hash: nodeHashParameter,
+        month: { type: "integer", minimum: 1 }, settled_month: { type: "integer", minimum: 0 },
+      } }, z.strictObject({ country_id: optionalId, district_id: optionalId, good_id: optionalId,
+        node_hash: optionalNodeHash, month: z.number().int().min(1).optional(), settled_month: z.number().int().nonnegative().optional() }),
+      args => callMcp("query_supply_map", { branch, ...args })));
+    }
+
+    if (includeRestrictedQueries && options.hasDeliveredBriefing !== false) {
     register(defineTool(
       "world_query_country_economy",
       "查询本席获准的国家宏观经济、财政报告、银行与生产单位时序详情",
@@ -107,13 +263,13 @@ export class AgentToolkit {
         properties: {
           country_id: { type: "string", description: "国家代码，如 DE、GB、FR" },
           limit_ticks: { type: "integer", minimum: 1, maximum: 24, description: "返回最近几期（默认6）" },
-          node_hash: { type: "string", description: "可选历史节点 sha256 哈希" },
+          node_hash: nodeHashParameter,
         },
       },
       z.strictObject({
         country_id: idSchema,
         limit_ticks: z.number().int().min(1).max(24).optional(),
-        node_hash: hashSchema.optional(),
+        node_hash: optionalNodeHash,
       }),
       args => callMcp("query_country_economy", {
         branch,
@@ -133,13 +289,13 @@ export class AgentToolkit {
         properties: {
           market_zone_id: { type: "string", description: "市场区 ID，如 DE-WEST、GB-SOUTH" },
           limit_ticks: { type: "integer", minimum: 1, maximum: 24 },
-          node_hash: { type: "string" },
+          node_hash: nodeHashParameter,
         },
       },
       z.strictObject({
         market_zone_id: idSchema,
         limit_ticks: z.number().int().min(1).max(24).optional(),
-        node_hash: hashSchema.optional(),
+        node_hash: optionalNodeHash,
       }),
       args => callMcp("query_market_detail", {
         branch,
@@ -158,12 +314,12 @@ export class AgentToolkit {
         required: ["country_id"],
         properties: {
           country_id: { type: "string" },
-          node_hash: { type: "string" },
+          node_hash: nodeHashParameter,
         },
       },
       z.strictObject({
         country_id: idSchema,
-        node_hash: hashSchema.optional(),
+        node_hash: optionalNodeHash,
       }),
       args => callMcp("query_population", {
         branch,
@@ -182,13 +338,13 @@ export class AgentToolkit {
         properties: {
           country_id: { type: "string" },
           good_id: { type: "string", description: "商品 ID，如 steel、coal、grain" },
-          node_hash: { type: "string" },
+          node_hash: nodeHashParameter,
         },
       },
       z.strictObject({
         country_id: idSchema,
         good_id: idSchema,
-        node_hash: hashSchema.optional(),
+        node_hash: optionalNodeHash,
       }),
       args => callMcp("query_capacity", {
         branch,
@@ -212,7 +368,7 @@ export class AgentToolkit {
       },
       z.strictObject({
         view: z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map"]),
-        id: idSchema.optional(),
+        id: optionalId,
       }),
       args => callMcp("seat_query_scoped", {
         view: args.view,
@@ -229,12 +385,12 @@ export class AgentToolkit {
         additionalProperties: false,
         properties: {
           country: { type: "string" },
-          node_hash: { type: "string" },
+          node_hash: nodeHashParameter,
         },
       },
       z.strictObject({
-        country: idSchema.optional(),
-        node_hash: hashSchema.optional(),
+        country: optionalId,
+        node_hash: optionalNodeHash,
       }),
       args => callMcp("query_politics", {
         branch,
@@ -251,12 +407,12 @@ export class AgentToolkit {
         additionalProperties: false,
         properties: {
           country: { type: "string" },
-          node_hash: { type: "string" },
+          node_hash: nodeHashParameter,
         },
       },
       z.strictObject({
-        country: idSchema.optional(),
-        node_hash: hashSchema.optional(),
+        country: optionalId,
+        node_hash: optionalNodeHash,
       }),
       args => callMcp("gm_query_government", {
         branch,
@@ -496,8 +652,35 @@ export class AgentToolkit {
     }
   }
 
+  async refreshCapabilities(call: <T>(name: string, body?: Record<string, unknown>) => Promise<T>): Promise<SeatCapabilities> {
+    this.capabilities = await call<SeatCapabilities>("seat_query_capabilities");
+    return this.capabilities;
+  }
+
   definitions(): readonly OpenAiToolDefinition[] {
-    return [...this.registry.values()].map(entry => entry.spec);
+    const capability = this.capabilities;
+    const specs = [...this.registry.values()].map(entry => entry.spec);
+    if (!capability) return specs;
+    const blocked = [
+      ...(!capability.government ? ["world_query_government"] : []),
+      ...(!capability.politics ? ["world_query_politics", "world_political_inbox", "world_submit_political"] : []),
+      ...(!capability.budget_proposal ? ["world_propose_budget_bill"] : []),
+      ...(!capability.trade_agreements ? ["world_list_trade_agreements", "world_sign_trade_agreement", "world_propose_trade_agreement"] : []),
+      ...(!capability.views.includes("capacity") ? ["world_query_capacity"] : []),
+      ...(!capability.views.includes("sna") ? ["world_query_population"] : []),
+      ...(!capability.economy ? ["world_query_country_economy", "world_query_market_detail"] : []),
+      ...(!capability.transport ? ["world_query_transport"] : []),
+      ...(!(capability.transport_network ?? capability.views.includes("logistics")) ? ["world_query_waterborne_freight",
+        "world_query_transport_map", "world_query_supply_map", "world_estimate_transport"] : []),
+      ...(!capability.views.some(view => view !== "capacity") ? ["world_query_scoped"] : []),
+      ...(!capability.preflight ? ["world_preflight_decision"] : []),
+      ...(!capability.receipt_nodes.length ? ["world_get_receipt", "world_carry_items"] : []),
+      ...(!capability.activity ? ["world_activity_public"] : []),
+      ...(!capability.offers ? ["diplomacy_list_offers"] : []),
+      ...(!capability.formal_contacts.length ? ["diplomacy_make_offer"] : []),
+      ...(!capability.offers || capability.window?.phase !== "decision" ? ["diplomacy_respond_offer"] : []),
+    ];
+    return specs.filter(spec => !blocked.includes(spec.function.name));
   }
 
   errors(): readonly AgentToolErrorEntry[] {
@@ -536,6 +719,19 @@ export class AgentToolkit {
         : "";
       return `${peerNote}${gmNote}`;
     }
+    if (tool === "world_send_letter") {
+      return "用 world_letter_status 核对发信窗口与可联络席位。回复时核对原信编号与发件席。";
+    }
+    if (tool === "world_ask_gm") {
+      return "可省略 message_id。引用实发简报或回执时使用该通知的编号。席间信件请在问题正文说明。";
+    }
+    if (tool === "world_get_receipt") {
+      return "用 world_capabilities 的 receipt_nodes 选择本席已收到的回执节点。";
+    }
+    if (tool.startsWith("world_query_")) {
+      const historic = obj?.node_hash === undefined ? "" : "查询当前资料时省略 node_hash。";
+      return `仅可读取实发简报及其允许的国家、市场区或机构。${historic}有公开活动简报时先用该简报中的资料。`;
+    }
     return undefined;
   }
 
@@ -544,9 +740,10 @@ export class AgentToolkit {
     const tool = this.registry.get(name);
     if (!tool) {
       const error = `未知或未启用的工具: ${name}`;
+      const hint = "请从当前提供的工具列表选择，查询席位能力可用 world_capabilities。";
       this.errorLog.push({ tool: name, error });
       this.traces.push({ tool: name, ok: false, duration_ms: Date.now() - start });
-      return { ok: false, tool: name, output: JSON.stringify({ ok: false, error }), error };
+      return { ok: false, tool: name, output: JSON.stringify({ ok: false, error, hint }), error };
     }
 
     let parsedArgs: unknown;
@@ -561,10 +758,15 @@ export class AgentToolkit {
 
     const validated = tool.schema.safeParse(parsedArgs);
     if (!validated.success) {
-      const error = `参数校验失败: ${validated.error.issues.map(i => i.message).join("; ")}`.slice(0, 300);
+      const issues = validated.error.issues.map(issue => ({ field: issue.path.map(String).join("."), message: issue.message }));
+      const error = `参数校验失败: ${issues.map(i => i.field ? `${i.field}：${i.message}` : i.message).join("，")}`.slice(0, 300);
+      const hint = issues.some(issue => issue.field === "node_hash")
+        ? "请使用实发资料中的完整节点哈希。查当前获准资料时省略 node_hash。"
+        : undefined;
       this.errorLog.push({ tool: name, error });
       this.traces.push({ tool: name, ok: false, duration_ms: Date.now() - start });
-      return { ok: false, tool: name, output: JSON.stringify({ ok: false, error }), error };
+      return { ok: false, tool: name, output: JSON.stringify({ ok: false, error, fields: issues.map(issue => issue.field),
+        ...(hint ? { hint } : {}) }), error };
     }
 
     try {
@@ -587,15 +789,15 @@ export class AgentToolkit {
           : err instanceof Error
             ? err.message.slice(0, 300)
             : "工具执行失败";
-      const hint = err instanceof RuntimeMcpError && err.code === "ERR_SCOPE"
-        ? this.scopeErrorHint(name, validated.data)
-        : undefined;
+      const code = err instanceof RuntimeMcpError ? err.code : undefined;
+      const hint = code === "ERR_SCOPE" ? this.scopeErrorHint(name, validated.data) :
+        code === "ERR_TRANSPORT_DISCONNECT" ? "运行时连接中断，可重试。写请求请沿用原请求编号。" : undefined;
       this.errorLog.push({ tool: name, error });
       this.traces.push({ tool: name, ok: false, duration_ms: Date.now() - start });
       return {
         ok: false,
         tool: name,
-        output: JSON.stringify({ ok: false, error, ...(hint ? { hint } : {}) }),
+        output: JSON.stringify({ ok: false, error, ...(code ? { code } : {}), ...(hint ? { hint } : {}) }),
         error,
       };
     }

@@ -1,6 +1,6 @@
 import type { Actor, Id } from "./domain.js";
 import { openingPrice } from "./monetary.js";
-import type { WorldState } from "./snapshot.js";
+import type { CanonicalWorldSnapshot, WorldState } from "./snapshot.js";
 import { addAmount, amount, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount } from "./state.js";
 
 type Bucket = "inventory" | "trading_inventory" | "isolated_reserves";
@@ -33,6 +33,35 @@ function locationTotals(actor: Actor, bucket: Bucket, good: Id): { qty: number; 
 
 function pruneZero(map: Record<Id, number>, good: Id): void {
   if (Math.abs(map[good] ?? 0) <= QUANTITY_EPSILON) delete map[good];
+}
+
+/** 指定仓位持有量。旧单点账户只可从自己的账户节点取货。 */
+export function inventoryAtNode(actor: Pick<CanonicalWorldSnapshot["actors"][Id], Bucket | "node_id" | "location_inventory_qty">,
+  nodeId: Id, good: Id, bucket: Bucket = "inventory"): number {
+  const stocks = actor.location_inventory_qty ?? {};
+  function at(id: Id) {
+    const quantities = stocks[id]?.[bucket];
+    return quantities && typeof quantities === "object" && !Array.isArray(quantities) ?
+      quantities as Readonly<Record<Id, unknown>> : undefined;
+  }
+  const located = orderedKeys(stocks).some(id => Object.hasOwn(at(id) ?? {}, good));
+  if (!located) return actor.node_id === nodeId ? amount(actor[bucket] ?? {}, good) : 0;
+  const lots = at(nodeId);
+  const qty = lots && Object.hasOwn(lots, good) ? lots[good] : undefined;
+  return Math.min(typeof qty === "number" ? qty : 0, amount(actor[bucket] ?? {}, good));
+}
+
+export function inventoryLocations(actor: Actor, good: Id, bucket: Bucket): readonly (readonly [Id, number])[] {
+  const stocks = actor.location_inventory_qty ?? {};
+  const total = amount(actor[bucket] ?? {}, good);
+  const located = orderedKeys(stocks).flatMap(id => {
+    const qty = amount(stocks[id]?.[bucket] ?? {}, good);
+    return qty > QUANTITY_EPSILON ? [[id, qty] as const] : [];
+  });
+  const unlocated = total - located.reduce((sum, [, qty]) => sum + qty, 0);
+  if (unlocated < -QUANTITY_EPSILON) throw new Error(`分仓库存超过账户汇总 ${actor.id}/${good}`);
+  if (unlocated > QUANTITY_EPSILON) located.push([actor.node_id, unlocated]);
+  return located;
 }
 
 export function carryInventoryAccounts(world: WorldState): void {

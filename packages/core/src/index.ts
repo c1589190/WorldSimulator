@@ -1,9 +1,17 @@
 export type * from "./spatial.js";
+export { facilityKinds } from "./spatial.js";
+export { activeFacilityRevision, facilityCapacity, infrastructureMonth, transportLinkCapacity } from "./infrastructure.js";
+export { activeTransportCommitments, transportCommitments, transportWindows, type TransportWindow, type TransportOperation,
+  type TransportPurposeEvidence } from "./transport-records.js";
+export { findNodeFreightRoute, freightLocation, usesNodeFreight } from "./node-freight.js";
+export { inventoryAtNode } from "./inventory-accounts.js";
+export type { FreightNetwork, FreightLeg, NodeFreightRequest, NodeFreightRoute, NodeFreightResult } from "./node-freight.js";
 export * from "./domain.js";
 export * from "./snapshot.js";
 export { newClaim } from "./claims.js";
 export { newWorld, copyWorld } from "./state.js";
-export { CommandGate, CommandRejection, type CommandReceipt, type CommandContext, type WorldCommand, type ApplyPhase } from "./commands.js";
+export { CommandGate, CommandRejection, orderWorldCommands, type CommandReceipt, type CommandContext, type WorldCommand, type ApplyPhase } from "./commands.js";
+export { DependencyError, dependencyOrder } from "./dependency-order.js";
 export { ConservationError } from "./audit.js";
 export { simulateTurn, type TurnOptions, type TurnPreview } from "./turn.js";
 export { strategicCapacity, type CapacityReport } from "./capacity.js";
@@ -13,11 +21,15 @@ export type { LocalMarketPolicy } from "./local-pricing.js";
 export type { LaborMarketPolicy } from "./production.js";
 export type { PortfolioExchangePolicy } from "./portfolio-exchange.js";
 export { passageAvailable, passageBlocker, type LogisticsResult, type PassageBlocker } from "./logistics.js";
+export type { WaterborneNetwork, Waterway, Vessel, Voyage, VoyageEvent } from "./waterborne.js";
+export { freightDayMonth, readWaterborneOffers, voyageTimes } from "./waterborne.js";
+export { hasFreightPassage } from "./logistics.js";
 
 export type * from "./government.js";
 export { activeAppointment, applyGovernmentChange, GovernmentError, isPoliticalDate, politicalCaseStatus } from "./government-reform.js";
 
 export type * from "./politics.js";
+export type * from "./trade-agreement.js";
 export * from "./political-authority.js";
 export * from "./political-rules.js";
 export { countElection, simulateBallots } from "./election-count.js";
@@ -34,3 +46,5 @@ export type {
 } from "./state-economy.js";
 
 export * from "./map-edit.js";
+export { importMilitaryFormation, formationTotals } from "./military-formation.js";
+export type { MilitaryFormation, FormationTree, FormationNode, FormationImportOptions, FormationImportResult } from "./military-formation.js";

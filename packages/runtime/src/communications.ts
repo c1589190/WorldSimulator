@@ -1,5 +1,5 @@
 import { canonicalizeJson, effectiveGrants, type Id } from "@worldsim/core";
-import type { DeliveryDraft, DeliveryKind, DeliveryPayload, SeatMessage } from "./contracts.js";
+import type { DeliveryDraft, DeliveryKind, DeliveryPayload, SeatLetter, SeatMessage, TimelineNode, VisibilityScope } from "./contracts.js";
 import { CampaignStore, digest, type Row } from "./store.js";
 import { actorFromSeat, politicalSeats } from "./government-seats.js";
 import { agendaFor } from "./political-workspace.js";
@@ -51,9 +51,69 @@ function message(row: Row): SeatMessage {
 const inboxQuery = `SELECT d.*,m.message_id,m.sequence,m.sent_at,m.read_at FROM deliveries m
   JOIN delivery_drafts d ON d.draft_id=m.draft_id AND d.version=m.version`;
 
+function letter(row: Row): SeatLetter {
+  return { sequence: Number(row.sequence), message_id: String(row.message_id), branch: String(row.branch),
+    sender_seat_id: String(row.sender_seat), recipient_seat_id: String(row.recipient_seat),
+    phase: row.phase as SeatLetter["phase"], phase_id: String(row.phase_id), base_node_hash: String(row.base_hash),
+    text: String(row.body), reply_to: row.reply_to as string | null, sent_at: String(row.sent_at),
+    read_at: row.read_at as string | null, handled_at: row.handled_at as string | null, handling: row.handling as SeatLetter["handling"] };
+}
+
 // All mutations run in the enclosing runtime transaction.
 export class Communications {
   constructor(private readonly store: CampaignStore, private readonly now: () => string) {}
+
+  letters(target: Audience, after: number, pending: boolean): SeatLetter[] {
+    return this.store.rows(`SELECT * FROM seat_letters WHERE branch=? AND recipient_seat=? AND recipient_participant=? AND sequence>?
+      AND (?=0 OR handled_at IS NULL) ORDER BY sequence LIMIT 100`, target.branch, target.seat, target.participant, after, Number(pending)).map(letter);
+  }
+
+  letterRow(target: Audience, id: Id): Row {
+    const row = this.store.row(`SELECT * FROM seat_letters WHERE branch=? AND recipient_seat=? AND recipient_participant=? AND message_id=?`,
+      target.branch, target.seat, target.participant, id);
+    if (!row) throw new RuntimeError("ERR_SCOPE");
+    return row;
+  }
+
+  readLetter(target: Audience, id: Id, handle = false): SeatLetter {
+    const row = this.letterRow(target, id);
+    const now = this.now();
+    this.store.run("UPDATE seat_letters SET read_at=COALESCE(read_at,?) WHERE message_id=?", now, id);
+    if (handle && row.handled_at === null) {
+      this.store.run("UPDATE seat_letters SET handled_at=?,handling='confirmed' WHERE message_id=?", now, id);
+    }
+    return letter(this.letterRow(target, id));
+  }
+
+  priorLetter(sender: Audience, request: Id, recipient: Id, body: string, reply?: Id) {
+    const id = digest(["seat-letter", sender.branch, sender.participant, request]);
+    const content = digest([recipient, body, reply ?? null]);
+    const row = this.store.row("SELECT * FROM seat_letters WHERE message_id=?", id);
+    if (row && row.content_digest !== content) throw new RuntimeError("ERR_INVALID_INPUT");
+    return { id, content, ...(row ? { existing: letter(row) } : {}) };
+  }
+
+  sendLetter(sender: Audience, recipient: Audience, request: Id, body: string, phase: { phase: SeatLetter["phase"]; id: Id; base: string }, reply?: Id) {
+    const { id, content, existing } = this.priorLetter(sender, request, recipient.seat, body, reply);
+    if (existing) return existing;
+    if (reply) {
+      const original = this.letterRow(sender, reply);
+      if (original.sender_seat !== recipient.seat || original.sender_participant !== recipient.participant) throw new RuntimeError("ERR_SCOPE");
+    }
+    const now = this.now();
+    this.store.run(`INSERT INTO seat_letters (message_id,branch,sender_seat,sender_participant,recipient_seat,recipient_participant,content_digest,
+      body,phase,phase_id,base_hash,reply_to,sent_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      id, sender.branch, sender.seat, sender.participant, recipient.seat, recipient.participant, content, body, phase.phase, phase.id, phase.base, reply ?? null, now);
+    if (reply) this.store.run(`UPDATE seat_letters SET read_at=COALESCE(read_at,?),handled_at=COALESCE(handled_at,?),
+      handling=COALESCE(handling,'replied') WHERE message_id=?`, now, now, reply);
+    return letter(this.letterRow(recipient, id));
+  }
+
+  pendingLetters(branch: Id, after: number) {
+    return this.store.rows(`SELECT recipient_seat,recipient_participant,MAX(sequence) AS sequence
+      FROM seat_letters WHERE branch=? AND sequence>? AND handled_at IS NULL GROUP BY recipient_seat,recipient_participant
+      ORDER BY sequence`, branch, after);
+  }
 
   binding(branch: Id, seat: Id): Row | undefined {
     return this.store.row(`SELECT b.*,g.person AS political_person,g.appointment AS political_appointment,
@@ -62,11 +122,14 @@ export class Communications {
   }
 
   scope(seat: Id, branch: Id): string {
-    const government = politicalSeats(this.store.head(branch)).find(item => item.seat.seat_id === seat);
     const scope = this.store.settings(branch).scopes.find(item => item.seat_id === seat) ?? null;
-    const head = this.store.head(branch);
-    const actor = actorFromSeat(head, seat);
-    if (head && actor) return digest([scope, effectiveGrants(head.snapshot, actor.id, head.sim_date).map(grant => grant.id).sort()]);
+    return this.scopeAt(seat, this.store.head(branch), scope);
+  }
+
+  scopeAt(seat: Id, node: TimelineNode | undefined, scope: VisibilityScope | null): string {
+    const government = politicalSeats(node).find(item => item.seat.seat_id === seat);
+    const actor = actorFromSeat(node, seat);
+    if (node && actor) return digest([scope, effectiveGrants(node.snapshot, actor.id, node.sim_date).map(grant => grant.id).sort()]);
     return digest(government ? [scope, government.visible_nodes] : scope);
   }
 
@@ -106,6 +169,26 @@ export class Communications {
     return this.store.rows(inboxQuery +
       " WHERE d.branch=? AND d.seat=? AND d.participant=? ORDER BY m.sequence DESC", target.branch,
     target.seat, target.participant).map(row => ({ message: message(row), scope: String(row.scope_digest) }));
+  }
+
+  transportPublications(target: Audience, transportHandover = true): { message: SeatMessage; scope: VisibilityScope | undefined; legacyScope: string }[] {
+    const own = this.known(target);
+    const inherited = new Set(own.flatMap(({ message }) => message.kind === "handover"
+      ? (transportHandover ? message.payload.transport_inherited : undefined) ??
+        (message.payload.inherited ?? []).map(item => item.message_id) : []));
+    const seatRows = this.store.rows(inboxQuery + " WHERE d.branch=? AND d.seat=? ORDER BY m.sequence DESC",
+      target.branch, target.seat);
+    const corrected = new Set(seatRows.filter(row => row.kind === "correction")
+      .map(row => message(row).payload.correction_of));
+    const rows = seatRows.filter(row => row.participant === target.participant || inherited.has(String(row.message_id)));
+    return rows.flatMap(row => {
+      const item = message(row);
+      if (!item.payload.packet || corrected.has(item.message_id)) return [];
+      const saved = this.store.row("SELECT scope_json FROM transport_publications WHERE message_id=? AND projection_version=1",
+        item.message_id);
+      return [{ message: item, scope: saved ? JSON.parse(String(saved.scope_json)) as VisibilityScope : undefined,
+        legacyScope: String(row.scope_digest) }];
+    });
   }
 
   get(target: Audience, messageId: Id, markRead = false): SeatMessage {
@@ -196,11 +279,19 @@ export class Communications {
     this.store.run("INSERT INTO deliveries(message_id,draft_id,version,sent_at) VALUES(?,?,?,?)",
       id, ref.draft_id, ref.version, this.now());
     this.store.run("UPDATE delivery_drafts SET state='delivered' WHERE draft_id=? AND version=?", ref.draft_id, ref.version);
+    const packet = draft(row).payload.packet;
+    if (packet) {
+      const base = this.store.lookupNode(packet.base_node_hash);
+      const scope = base && this.store.settings(base).scopes.find(item => item.scope_id === packet.scope_id && item.seat_id === row.seat);
+      if (scope) this.store.run("INSERT INTO transport_publications VALUES(?,?,1)", id,
+        canonicalizeJson({ ...scope, ...this.store.transportOverride(packet.branch, packet.seat_id) }));
+    }
     return message(this.store.row(inboxQuery + " WHERE m.message_id=?", id)!);
   }
 
-  correct(message: SeatMessage): void {
-    const { branch, seat_id: seat, participant_id: participant, base_node_hash: base, message_id: original } = message;
+  correct(message: SeatMessage, recipient?: Audience): void {
+    const { base_node_hash: base, message_id: original } = message;
+    const { branch, seat, participant } = recipient ?? { branch: message.branch, seat: message.seat_id, participant: message.participant_id };
     if (this.store.row(`SELECT 1 AS present FROM delivery_drafts WHERE branch=? AND seat=? AND participant=?
       AND kind='correction' AND json_extract(payload_json,'$.correction_of')=?`, branch, seat, participant, original)) return;
     this.add({ branch, seat, participant, kind: "correction", base, payload: { correction_of: original } });

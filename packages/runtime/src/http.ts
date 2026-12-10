@@ -23,7 +23,8 @@ const scopeStatus: Readonly<Record<ErrorCode, number>> = {
   ERR_STALE_DRAFT: 409, ERR_REVIEW_REQUIRED: 409, ERR_UNDELIVERED: 409, ERR_MAP_SUBSTRATE_REQUIRED: 409,
 };
 const observationTools = new Set(["round_status", "query_atlas", "query_atlas_timeline", "query_ledger", "query_population", "query_capacity",
-  "query_country_economy", "query_market_detail", "gm_query_government", "gm_search_government_nodes", "query_politics"]);
+  "query_country_economy", "query_market_detail", "gm_query_government", "gm_search_government_nodes", "query_politics",
+  "query_waterborne_freight", "query_transport", "query_transport_map", "query_supply_map", "estimate_transport"]);
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -109,6 +110,7 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
         const sub = pathname.slice(isObserve ? "/observe/agent-context/".length : "/api/agent-context/".length);
         let role: "host" | "seat" | "spectator" = "spectator";
         let ownSeatId: string | undefined;
+        let feedbackAudience: Parameters<AgentContextProvider["seatSummary"]>[1] = "spectator";
         if (isObserve) {
           if (!options.observerToken || !options.allowObserverAgentContext) {
             json(response, 404, { code: "ERR_SCOPE", message: "当前接口不可用" });
@@ -118,7 +120,11 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
           const token = bearer(request);
           role = runtime.credentialRole(token);
           if (role === "spectator" && !options.allowObserverAgentContext) throw new RuntimeError("ERR_SCOPE");
-          if (role === "seat") ownSeatId = runtime.seatContext(token).seat_id;
+          if (role === "seat") {
+            const seat = runtime.seatContext(token);
+            ownSeatId = seat.seat_id;
+            feedbackAudience = { participant_id: seat.participant_id, branch: seat.branch };
+          } else feedbackAudience = role;
         }
         if (sub === "seats") {
           if (!options.agentContext) {
@@ -137,7 +143,7 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
           const seatId = searchParams.get("seat_id")?.trim();
           if (!seatId) throw new RuntimeError("ERR_INVALID_INPUT");
           if (ownSeatId !== undefined && seatId !== ownSeatId) throw new RuntimeError("ERR_SCOPE");
-          const summary = options.agentContext.seatSummary(seatId);
+          const summary = options.agentContext.seatSummary(seatId, feedbackAudience);
           if (!summary) {
             json(response, 404, { code: "ERR_INVALID_INPUT", message: "未找到该席位的上下文工作区" });
             return;

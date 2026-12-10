@@ -1,7 +1,9 @@
 import { SKILL_ORDER, type Amounts, type Id, type SkillCounts } from "./domain.js";
+import { inventoryLocations } from "./inventory-accounts.js";
 import { liquidMoney, poolGap, poolLoans } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { WorldState } from "./snapshot.js";
+import { lockedVoyageFuel } from "./waterborne.js";
 import { addAmount, amount, lookup, orderedKeys, orderedValues, population, QUANTITY_EPSILON, requireEntry, sumAmounts, zeroSkills } from "./state.js";
 
 interface Balances {
@@ -38,6 +40,8 @@ export function takeBalances(world: WorldState): Balances {
   let baseCash = 0;
   const cashByCurrency: Amounts = {};
   let headcount = 0;
+  const physicalGoods = new Set(Object.values(world.freight_network?.markets ?? {}).flat());
+  for (const route of orderedValues(world.waterborne?.waterways ?? {})) physicalGoods.add(route.fuel_good_id);
   for (const actor of orderedValues(world.actors)) {
     baseCash += actor.cash;
     if (world.monetary) {
@@ -53,10 +57,21 @@ export function takeBalances(world: WorldState): Balances {
       addAmount(liquid, actor.id, liquidMoney(actor));
     }
     if (actor.actor_type === "pop") headcount += population(actor);
-    for (const stock of [actor.inventory, actor.isolated_reserves, actor.trading_inventory ?? {}]) for (const good of orderedKeys(stock)) {
-      const qty = amount(stock, good);
+    for (const bucket of ["inventory", "isolated_reserves", "trading_inventory"] as const) for (const good of orderedKeys(actor[bucket] ?? {})) {
+      const qty = amount(actor[bucket] ?? {}, good);
       addAmount(flow, good, qty);
-      addAmount(zoneFlow, key(actor.market_zone_id, good), qty);
+      if (physicalGoods.has(good)) {
+        for (const [nodeId, held] of inventoryLocations(actor, good, bucket)) {
+          addAmount(zoneFlow, key(requireEntry(world.nodes, nodeId, "实体库存节点").market_zone_id, good), held);
+        }
+      } else addAmount(zoneFlow, key(actor.market_zone_id, good), qty);
+    }
+    for (const stores of Object.values(actor.unit_supply_stock ?? {})) for (const [node, stock] of Object.entries(stores)) {
+      const zone = requireEntry(world.nodes, node, "部队仓位").market_zone_id;
+      for (const [good, qty] of Object.entries(stock.quantities)) {
+        addAmount(flow, good, qty);
+        addAmount(zoneFlow, key(zone, good), qty);
+      }
     }
   }
   for (const force of orderedValues(world.military_forces)) {
@@ -70,6 +85,15 @@ export function takeBalances(world: WorldState): Balances {
   }
   for (const link of orderedValues(world.transport_links)) {
     for (const batch of link.in_transit) addAmount(flow, batch.good_id, batch.qty);
+  }
+  for (const { batch } of orderedValues(world.freight_reservations ?? {})) {
+    const node = requireEntry(world.nodes, batch.journey.origin_node_id, "预约货物锁存节点");
+    addAmount(flow, batch.good_id, batch.qty);
+    addAmount(zoneFlow, key(node.market_zone_id, batch.good_id), batch.qty);
+  }
+  for (const { good, qty, node } of lockedVoyageFuel(world)) {
+    addAmount(flow, good, qty);
+    addAmount(zoneFlow, key(world.nodes[node]!.market_zone_id, good), qty);
   }
   for (const asset of orderedValues(world.funds)) addAmount(funds, key(asset.node_id, asset.fund_type), asset.capacity);
   for (const project of orderedValues(world.projects)) {

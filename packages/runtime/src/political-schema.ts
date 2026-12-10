@@ -23,13 +23,14 @@ const grant = z.strictObject({ id, actor: id, jurisdiction: id, target: z.union(
   z.strictObject({ kind: z.enum(["caucus", "municipality"]), id }),
 ]), permissions: z.array(permission).min(1).max(8),
 from: date, until: date.optional(), matter: id.optional(), required: ids.optional(), consents: ids.optional(), source: text });
-const step = z.strictObject({ chamber: id, quorum: count, basis: z.enum(["capacity", "filled", "present", "cast"]),
+export const voteRuleSchema = z.strictObject({ chamber: id, quorum: count, basis: z.enum(["capacity", "filled", "present", "cast"]),
   numerator: positive, denominator: positive, strict: z.boolean(), wait_days: count.max(365).optional() });
 const formation = z.strictObject({ country: id, appointments: z.array(z.strictObject({ office: id, appointment: id, person: id })).max(128),
   grants: z.array(grant).max(2048), revoke: ids });
 const matter = z.strictObject({ id, jurisdiction: id, title: text, text, kind: z.enum(["bill", "formation", "budget"]),
   deadline: date, proposer: id.optional(), budget: quantity.optional(), signers: ids,
-  steps: z.array(step).max(32), formation: formation.optional() });
+  budget_authority: z.enum(["standing_budget", "local_allocations"]).optional(),
+  steps: z.array(voteRuleSchema).max(32), formation: formation.optional() });
 const offer = z.strictObject({ id, jurisdiction: id, title: text, payer: id, recipient: id, amount: quantity.gt(0),
   own_funding: quantity, obligation: text, due: date });
 const choice = z.enum(["yes", "no", "abstain", "absent", "recused"]);

@@ -10,6 +10,7 @@ export interface Payment {
   category: MoneyCategory;
   currency: Id;
   perUnit: number;
+  agreement_id?: Id;
 }
 
 export interface CurrencyPayment {
@@ -21,6 +22,7 @@ export interface CurrencyPayment {
   readonly received: number;
   readonly invoice_currency: Id;
   readonly invoice_amount: number;
+  readonly agreement_id?: Id;
   readonly minor_units?: { readonly paid: number; readonly received: number; readonly invoiced: number };
   readonly conversions: readonly { from: Id; to: Id; sold: number; bought: number; versions: readonly Id[] }[];
 }
@@ -183,6 +185,7 @@ function planPayments(world: WorldState, payer: Actor, payments: readonly Paymen
       const minor = (amount: number, currency: Id) => Math.round(amount * 10 ** world.monetary!.currencies[currency]!.decimals);
       facts.push({ recipient_id: line.recipient.id, category: line.category, payer_currency: source, paid,
         recipient_currency: destination, received, invoice_currency: line.currency, invoice_amount: invoice, conversions,
+        ...(line.agreement_id ? { agreement_id: line.agreement_id } : {}),
         ...(world.economy_month !== undefined && round && { minor_units: {
           paid: minor(paid, source), received: minor(received, destination), invoiced: minor(invoice, line.currency),
         } }),

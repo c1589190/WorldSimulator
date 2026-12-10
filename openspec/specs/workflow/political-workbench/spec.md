@@ -1,4 +1,4 @@
-# 议会、选举与决策人工作台
+# 议会、选举与决策人工作台 Specification
 
 ## Purpose
 

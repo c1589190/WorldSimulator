@@ -14,6 +14,7 @@ function round(n, digits = 4) {
 }
 
 const { date, world } = await readBaseline();
+const transportRecordVersion = process.argv.includes("--transport-v2") ? 2 : 1;
 const countryIds = Object.keys(evidence.countries);
 
 const opening = {};
@@ -59,6 +60,8 @@ for (let m = 0; m < 12; m++) {
     economy_version: "dynamic-market-v2",
     start_date: addMonths(date, m),
     months: 1,
+    transport_record_version: transportRecordVersion,
+    fiscal_accounting_version: 2,
   });
   assertConservation(preview.conservation, `month ${m + 1}`);
   for (const entry of preview.months ?? []) {

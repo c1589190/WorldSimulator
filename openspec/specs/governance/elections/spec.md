@@ -1,4 +1,4 @@
-# 选举、席额与任职生效
+# 选举、席额与任职生效 Specification
 
 ## Purpose
 

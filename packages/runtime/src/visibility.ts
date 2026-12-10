@@ -1,7 +1,7 @@
-import { passageAvailable, type CanonicalWorldSnapshot, type CommandReceipt, type Id } from "@worldsim/core";
+import { freightLocation, inventoryAtNode, passageAvailable, type CanonicalWorldSnapshot, type CommandReceipt, type Id } from "@worldsim/core";
 import type {
   BriefingEntry, BriefingPacket, IntelChannel, IntelEntry, QueryView, RoundAnchor, SeatFact, TimelineNode, VisibilityScope,
-  DecisionSeat,
+  DecisionSeat, DisclosedSupplyStock,
 } from "./contracts.js";
 import { digest } from "./store.js";
 import { currenciesAt } from "./currency-view.js";
@@ -80,6 +80,19 @@ function projectedViews(
     views.accounts = [...owners].sort().flatMap(id => {
       const actor = own(world.actors, id);
       if (!actor) return [];
+      const supply_stocks: DisclosedSupplyStock[] = [];
+      if (allowed.has("map") && allowed.has("logistics")) {
+        const locations = new Set([actor.node_id, ...Object.keys(actor.location_inventory_qty ?? {})]);
+        for (const nodeId of locations) {
+          const place = freightLocation(world, nodeId);
+          if (!place || place.province_id === null || (nodeId !== actor.node_id && !scope.visible_province_ids?.includes(place.province_id))) continue;
+          const goods = Object.fromEntries(Object.keys(actor.inventory).flatMap(good => {
+            const qty = inventoryAtNode(actor, nodeId, good);
+            return qty > 0 ? [[good, qty]] : [];
+          }));
+          supply_stocks.push({ node_id: nodeId, province_id: place.province_id, goods });
+        }
+      }
       const portfolios = world.economy_month === undefined ? {} : {
         commercial_inventory: actor.trading_inventory ?? {},
         foreign_wallets: Object.fromEntries(Object.entries(actor.foreign_wallets ?? {}).flatMap(([code, walletId]) => {
@@ -92,6 +105,7 @@ function projectedViews(
         id, name: actor.name, actor_type: actor.actor_type, market_zone_id: actor.market_zone_id,
         cash: actor.cash, inventory: actor.inventory, isolated_reserves: actor.isolated_reserves,
         deposits: actor.deposits, loans: actor.loans,
+        ...(supply_stocks.length ? { supply_stocks } : {}),
         ...portfolios,
       } }];
     });
@@ -102,6 +116,10 @@ function projectedViews(
       return owners.has(force.owner_org_id) ? [{ id, value: {
         id, name: force.name, branch: force.branch, headcount: force.headcount,
         equipment_stock: force.equipment_stock, province_id: force.province_id,
+        ...(allowed.has("map") && allowed.has("logistics") && force.province_id !== null ? {
+          supply_stocks: Object.entries(world.actors[force.owner_org_id]?.unit_supply_stock?.[id] ?? {}).flatMap(([nodeId, stock]) =>
+            world.nodes[nodeId]?.province_id === force.province_id ? [{ node_id: nodeId, province_id: force.province_id, goods: stock.quantities }] : []),
+        } : {}),
       } }] : [];
     });
   }
@@ -158,7 +176,8 @@ export function createBriefing(
 }
 
 export function projectFacts(
-  receipts: readonly CommandReceipt[], ownCommands: ReadonlySet<Id>,
+  receipts: readonly CommandReceipt[], ownCommands: ReadonlySet<Id>, goodUnits?: Readonly<Record<Id, string>>,
+  markets: readonly import("@worldsim/core").TurnPreview["markets"][number][] = [],
 ): SeatFact[] {
   return receipts.filter(receipt => ownCommands.has(receipt.cmd_id)).map(receipt => {
     const batches = receipt.details.shipments;
@@ -166,7 +185,48 @@ export function projectFacts(
       batch && typeof batch === "object" && "batch_id" in batch && typeof batch.batch_id === "string" &&
       typeof batch.qty === "number" && typeof batch.eta_tick === "number"
         ? [{ batch_id: batch.batch_id, qty: batch.qty, eta_tick: batch.eta_tick }] : []) : [];
+    const bookings = receipt.details.reservations;
+    const reservations = Array.isArray(bookings) ? bookings.flatMap(booking =>
+      booking && typeof booking === "object" && !Array.isArray(booking) && typeof booking.batch_id === "string" && typeof booking.qty === "number" &&
+      typeof booking.departure_month === "number" && typeof booking.arrival_month === "number"
+        ? [{ batch_id: booking.batch_id, qty: booking.qty, departure_month: booking.departure_month, arrival_month: booking.arrival_month }] : []) : [];
+    const good = receipt.details.good ?? receipt.details.good_id;
+    const unit = typeof good === "string" ? goodUnits?.[good] : undefined;
+    const budget = Object.fromEntries(["kind", "currency", "before_cap", "after_cap", "before_pay_per_personnel",
+      "pay_per_personnel", "before_wage_share", "wage_share", "before_qty", "qty", "before_max_price", "max_price", "budget_id"]
+      .flatMap(key => {
+        const value = receipt.details[key];
+        return typeof value === "string" || typeof value === "number" ? [[key, value]] : [];
+      }));
+    const kind = receipt.details.kind;
+    const purpose = kind === "procurement" || kind === "public_works" || kind === "military_upkeep"
+      ? `budget_${kind === "public_works" ? "works" : kind === "military_upkeep" ? "military" : kind}/${receipt.details.budget_id}/${receipt.details.budget_line_index}` : undefined;
+    const procurement = purpose && receipt.economy_month !== undefined && receipt.details.budget_id ? markets.flatMap(row => {
+      const month = row.economy_month;
+      if (month === undefined || month < receipt.economy_month!) return [];
+      const lastRevision = receipts.filter(other => typeof other.details.after_cap === "number" &&
+        other.details.budget_id === receipt.details.budget_id && other.details.budget_line_index === receipt.details.budget_line_index &&
+        other.details.treasury_id === receipt.details.treasury_id && other.economy_month !== undefined && other.economy_month <= month).at(-1);
+      if (lastRevision?.cmd_id !== receipt.cmd_id) return [];
+      const matching = row.buys.filter(buy => (buy.purpose === purpose || buy.purpose.startsWith(purpose + "/")) &&
+        buy.buyer_id === receipt.details.treasury_id);
+      if (!matching.length) return [];
+      return [{ month, good_id: row.good_id, ordered_qty: matching.reduce((n, buy) => n + buy.desired_qty, 0),
+        contracted_qty: matching.reduce((n, buy) => n + buy.bought_qty, 0),
+        procurement_payment: matching.reduce((n, buy) => n + buy.paid_money, 0) }];
+    }) : [];
     return { cmd_id: receipt.cmd_id, status: receipt.status, applied_qty: receipt.applied_qty, effective_tick: receipt.effective_tick,
-      ...(shipments.length === 0 ? {} : { shipments }) };
+      ...(receipt.economy_month !== undefined ? { economy_month: receipt.economy_month } : {}),
+      requested_qty: receipt.requested_qty, approved_qty: receipt.approved_qty,
+      ...(typeof good === "string" ? { good_id: good } : {}), ...(unit ? { unit } : {}),
+      ...(typeof receipt.details.after_cap === "number" ? { budget: {
+        ...budget, periodicity: "monthly",
+        ...(typeof budget.qty === "number" && typeof budget.max_price === "number"
+          ? { quantity_basis: unit ?? "engine_unit", price_basis: "per_engine_unit",
+            qty_times_limit_price: budget.qty * budget.max_price } : {}),
+      } } : {}),
+      ...(procurement.length ? { procurement } : {}),
+      ...(receipt.details.reason === "dependency_not_fulfilled" ? { reason: "dependency_not_fulfilled" as const } : {}),
+      ...(shipments.length ? { shipments } : {}), ...(reservations.length ? { reservations } : {}) };
   });
 }

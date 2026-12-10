@@ -1,12 +1,16 @@
 import { governmentChangeSchema, governmentStepSchema } from "./government-schema.js";
-import { politicalInputSchema } from "./political-schema.js";
+import { politicalInputSchema, voteRuleSchema } from "./political-schema.js";
 import type { GovernmentChange, PoliticalInput } from "@worldsim/core";
 import { decisionIntentSchema } from "./decision-intent.js";
+import { preflightInputSchema } from "./decision-preflight.js";
+import { agreementTermsSchema } from "./trade-agreement-schema.js";
 import { z } from "zod";
 import type { ScenarioEvent, TurnBundle, TurnRules } from "./contracts.js";
 import type { CampaignRuntime } from "./service.js";
 import { RuntimeError } from "./visibility.js";
-import { mapAuditSchema, mapChangeSchema, mapCommitSchema, mapDraftRefSchema, mapPathSchema, mapPositionSchema,
+import { freightSections } from "./freight-view.js";
+import { transportModes, transportPurposes, transportRanges, transportSections } from "./transport-view.js";
+import { mapAuditSchema, mapChangeSchema, mapCommitSchema, mapDraftRefSchema, mapInfrastructureSchema, mapPathSchema, mapPositionSchema,
   mapRegionSchema, mapSummarySchema } from "./map-schema.js";
 
 const id = z.string().min(1).max(160);
@@ -99,6 +103,8 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_audit_map_topology: operation(gm, "分页审计地图拓扑与锚定缺陷，返回可复用的地图操作", true, mapAuditSchema,
     (r, t, a) => r.auditMap(t, a)),
   gm_find_map_path: operation(gm, "查询连续陆路、铁路、海路或混合路径", true, mapPathSchema, (r, t, a) => r.findMapPath(t, a)),
+  gm_query_map_infrastructure: operation(gm, "按节点分页查河段、设施、生效工况及关联货运通道", true,
+    mapInfrastructureSchema, (r, t, a) => r.queryMapInfrastructure(t, a)),
   gm_save_map_draft: operation(gm, "保存或另存带依据的地图草稿", false, mapPositionSchema.extend(mapChangeSchema.shape)
     .extend({ previous: mapDraftRefSchema.optional() }),
     (r, t, { reason, evidence, operations: edits, previous, ...position }) => r.saveMapDraft(t, position, { reason, evidence, operations: edits }, previous)),
@@ -116,6 +122,29 @@ export const operations: Readonly<Record<string, Operation>> = {
     mapPositionSchema.extend({ country_ids: z.array(id).max(100).optional() }), (r, t, a) => r.exportMapOverlay(t, a)),
   query_atlas_timeline: operation(all, "读取可浏览的分支与节点", true, atBranch, (r, t, a) => r.atlasTimeline(t, a.branch)),
   query_atlas: operation(all, "按节点读取获准的地图与决策席", true, atlasPosition, (r, t, a) => r.atlasView(t, a.branch, a.node_hash)),
+  query_waterborne_freight: operation(all, "按节点、分类、港口或编号读取获准的水运概要和明细", true, atlasPosition.extend({
+    section: z.enum(freightSections).optional(), id: id.optional(), port_id: id.optional(), detail: z.boolean().optional(),
+    limit: z.number().int().min(1).max(100).optional(), cursor: id.optional(),
+  }), (r, t, a) => r.freightView(t, a)),
+  query_transport: operation(all, "按时点、方式、用途及市场范围查询陆水通道、设施、货批和部队补给", true, atlasPosition.extend({
+    section: z.enum(transportSections).optional(), mode: z.enum(transportModes).optional(),
+    purpose: z.enum(transportPurposes).optional(), range: z.enum(transportRanges).optional(), id: id.optional(),
+    market_id: id.optional(), facility_id: id.optional(), detail: z.boolean().optional(), search: z.string().max(120).optional(),
+    limit: z.number().int().min(1).max(100).optional(), cursor: hash.optional(),
+  }), (r, t, a) => r.transportView(t, a)),
+  query_transport_map: operation(all, "读取获准的市场连通图，可选市场区查看进出、区内和有据过境通路", true,
+    atlasPosition.extend({ market_id: id.optional() }), (r, t, a) => r.transportMap(t, a)),
+  query_supply_map: operation(all, "按国家、货种、窗口查询已授权的补给覆盖和已结算履约", true,
+    atlasPosition.extend({ country_id: id.optional(), district_id: id.optional(), good_id: id.optional(),
+      month: z.number().int().min(1).optional(), settled_month: z.number().int().nonnegative().optional() }),
+    (r, t, a) => r.supplyMap(t, a)),
+  estimate_transport: operation(all, "按已公布班期及获准通行情报估查线路", true, atlasPosition.extend({ corridor_id: id }),
+    (r, t, a) => r.estimateTransport(t, a.branch, a.corridor_id, a.node_hash)),
+  gm_set_transport_read: operation(gm, "设置席位的运输查询账户与指定资源窗口共享调度读权", false, atBranch.extend({
+    seat_id: id, owned_actor_ids: z.array(id).max(400),
+    transport_dispatch: z.array(z.strictObject({ resource: z.enum(["corridor", "facility", "voyage", "berth"]), resource_id: id,
+      from_month: z.number().int().nonnegative(), through_month: z.number().int().nonnegative() })).max(400),
+  }), (r, t, a) => r.setTransportRead(t, a.branch, a.seat_id, a)),
   query_ledger: operation(all, "读取本视角的 SNA 账表和可查询产能目录", true, atlasPosition,
     (r, t, a) => r.ledgerView(t, a.branch, a.node_hash)),
   query_country_economy: operation(all, "读取获准的国家经济、生产单位与历史指标", true,
@@ -227,6 +256,12 @@ export const operations: Readonly<Record<string, Operation>> = {
     (r, t, a) => r.forkBranch(t, a.branch, a.from_node)),
   list_timeline: operation(gm, "列出主持可用于分叉的历史节点", true, noArgs, (r, t) => r.timeline(t)),
   seat_get_briefing: operation(seat, "领取本席已归档的实发简报", true, noArgs, (r, t) => r.getBriefing(t)),
+  seat_query_capabilities: operation(seat, "查看依照实发资料与权限计算的可用查询、节点和联系对象", true, noArgs,
+    (r, t) => r.seatCapabilities(t)),
+  seat_query_public_activity: operation(seat, "按本席实发活动简报查看公开机构、行情、宏观概况和班期", true,
+    atBranch.extend({ market_id: id.optional() }), (r, t, a) => r.seatPublicActivity(t, a.branch, a.market_id)),
+  seat_preflight_decision: operation(seat, "按行动简报检查结构化条款的字段、单位与已公布授权", true, preflightInputSchema,
+    (r, t, a) => r.preflightDecision(t, a.base_node_hash, a.command)),
   seat_context: operation(seat, "获取独立的决策上下文标识", true, noArgs, (r, t) => r.seatContext(t)),
   seat_list_messages: operation(seat, "领取本席正式收件增量", true, z.strictObject({ after: z.number().int().nonnegative().optional() }),
     (r, t, a) => r.seatMessages(t, a.after)),
@@ -234,6 +269,54 @@ export const operations: Readonly<Record<string, Operation>> = {
     (r, t, a) => r.seatMessage(t, a.message_id)),
   seat_mark_message_read: operation(seat, "确认读件", false, z.strictObject({ message_id: id }),
     (r, t, a) => r.seatMessage(t, a.message_id, true)),
+  seat_letter_status: operation(seat, "查看本席可联络对象和当前通信阶段", true, noArgs, (r, t) => r.seatLetterStatus(t)),
+  seat_list_letters: operation(seat, "按序取件，可筛选尚未处理的席间信件", true, z.strictObject({
+    after: z.number().int().nonnegative().optional(), pending: z.boolean().optional(),
+  }), (r, t, a) => r.seatLetters(t, a.after, a.pending)),
+  seat_read_letter: operation(seat, "读取信件并标记已读", false, z.strictObject({ message_id: id }), (r, t, a) => r.readSeatLetter(t, a.message_id)),
+  seat_handle_letter: operation(seat, "确认已处理信件且无需回复", false, z.strictObject({ message_id: id }),
+    (r, t, a) => r.readSeatLetter(t, a.message_id, true)),
+  seat_send_letter: operation(seat, "投递席间信件，reply_to 指向本席收到的原信并完成其待办", false, z.strictObject({
+    request_id: id, phase_id: id, recipient: id, text: z.string().trim().min(1).max(8000), reply_to: id.optional(),
+  }), (r, t, a) => r.sendSeatLetter(t, a)),
+  seat_wait_letters: operation(seat, "在当前阶段等待序号之后的待处理信件", true, z.strictObject({
+    phase_id: id, after: z.number().int().nonnegative(), timeout_ms: z.number().int().min(0).max(15000),
+  }), (r, t, a, context) => r.waitForOwnLetters(t, { ...a, signal: context?.signal })),
+  gm_wait_seat_letters: operation(gm, "等待当前阶段尚待处理的席间新信，返回收件席与序号", true, atBranch.extend({
+    phase_id: id, after: z.number().int().nonnegative().default(0), after_answer: z.number().int().nonnegative().optional(),
+    timeout_ms: z.number().int().min(0).max(60_000).optional(),
+  }), (r, t, a, context) => r.waitForSeatLetters(t, a.branch, { ...a, signal: context?.signal })),
+  gm_announce_mail_cutoff: operation(gm, "公告不可延长的通信收尾截止", false, atBranch.extend({
+    phase_id: id, tail_ms: z.number().int().min(0).max(300_000),
+  }), (r, t, a) => r.announceMailCutoff(t, a.branch, a.phase_id, a.tail_ms)),
+  seat_ask_gm: operation(seat, "向主持私密提问", false, z.strictObject({
+    request_id: id, phase_id: id, category: z.enum(["rules", "tool", "briefing", "budget"]),
+    text: z.string().trim().min(1).max(8000), message_id: id.optional(),
+    budget: z.strictObject({ title: z.string().trim().min(1).max(160), monthly_ceiling: z.number().positive() }).optional(),
+  }), (r, t, a) => r.askGm(t, a)),
+  seat_list_gm_questions: operation(seat, "读取当前参与者的提问与答复", true, z.strictObject({
+    after: z.number().int().nonnegative().optional(),
+  }), (r, t, a) => r.seatQuestions(t, a.after)),
+  gm_list_questions: operation(gm, "列出当前分支的席位问答", true, atBranch, (r, t, a) => r.gmQuestions(t, a.branch)),
+  seat_propose_trade_agreement: operation(seat, "提出需双方签署及 GM 审签的过境清算条款", false, z.strictObject({
+    request_id: id, recipient: id, terms: agreementTermsSchema,
+  }), (r, t, a) => r.proposeTradeAgreement(t, a.request_id, a.recipient, a.terms)),
+  seat_sign_trade_agreement: operation(seat, "以本席适用的条约权签署确切条款", false, z.strictObject({
+    agreement_id: id,
+  }), (r, t, a) => r.signTradeAgreement(t, a.agreement_id)),
+  list_trade_agreements: operation(["seat", "host"], "查看本方条款、签署与生效状态", true, atBranch,
+    (r, t, a) => r.tradeAgreements(t, a.branch)),
+  gm_approve_trade_agreement: operation(gm, "复核双方职权、通道与清算账户并审签", false, z.strictObject({
+    agreement_id: id,
+  }), (r, t, a) => r.approveTradeAgreement(t, a.agreement_id)),
+  gm_stage_budget_proposal: operation(gm, "由席位预算提案建立议事草稿并指定适用表决程序", false, z.strictObject({
+    question_id: id, matter_id: id, jurisdiction: id, deadline: z.iso.date(),
+    steps: z.array(voteRuleSchema).min(1).max(32), signers: z.array(id).max(128),
+  }), (r, t, { question_id, ...agenda }) => r.stageBudgetProposal(t, question_id, agenda as Parameters<CampaignRuntime["stageBudgetProposal"]>[2])),
+  gm_resolve_question: operation(gm, "答复、转正式投递或延后席位提问", false, z.strictObject({
+    question_id: id, request_id: id, disposition: z.enum(["answered", "forwarded", "deferred"]),
+    text: z.string().trim().min(1).max(8000), draft_id: id.optional(),
+  }), (r, t, { question_id, ...resolution }) => r.resolveGmQuestion(t, question_id, resolution)),
   seat_query_scoped: operation(seat, "在本席冻结视角内查账", true, z.strictObject({
     view: z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map"]),
     id: id.optional(),
@@ -250,6 +333,7 @@ export const operations: Readonly<Record<string, Operation>> = {
   seat_get_history: operation(seat, "读取当前分支祖先节点上本席的简报原文", true, noArgs, (r, t) => r.history(t)),
   seat_get_receipt: operation(seat, "读取祖先节点绑定的本席确定性事实回执", true, atNode,
     (r, t, a) => r.readReceipt(t, a.node_hash)),
+  seat_carry_items: operation(seat, "读取已实发、可在后续月份重新确认的原单条款", true, noArgs, (r, t) => r.seatCarryItems(t)),
   seat_get_narrative: operation(seat, "读取祖先节点上本席的指定战报版本", true,
     z.strictObject({ node_hash: hash, version: z.number().int().positive() }), (r, t, a) => r.readNarrative(t, a.node_hash, a.version)),
   gm_open_activity_round: operation(gm, "开启本分支每回合常规活动轮并向启用席位发放公开简报", false,

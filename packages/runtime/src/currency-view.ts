@@ -8,11 +8,11 @@ export function currenciesAt(world: CanonicalWorldSnapshot): WorkbenchCurrency |
 }
 
 export function settlementsAt(world: CanonicalWorldSnapshot, logistics?: LogisticsResult,
-  actorIds?: ReadonlySet<Id>): TradeSettlement[] {
+  actorIds?: ReadonlySet<Id>, includeWaterborne = true): TradeSettlement[] {
   const dispatches = new Map(logistics?.dispatches.map(batch => [batch.batch_id, batch]));
   return (logistics?.settlements ?? []).flatMap(settlement => {
     const batch = dispatches.get(settlement.batch_id);
-    if (!batch) return [];
+    if (!batch || (!includeWaterborne && batch.journey?.legs.some(leg => leg.voyage_id))) return [];
     const payer = world.actors[batch.payer_id];
     const seller = world.actors[batch.shipper_id];
     if (!payer || !seller) return [];

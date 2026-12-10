@@ -7,6 +7,9 @@ import { effectiveMandates, effectivePriceCap } from "./authority.js";
 import { marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
 import type { EconomyPolicies } from "./policies.js";
 import { activePassages, cheapestRoutes, routePayerKey, SeasonLogistics, type FreightBid, type FreightOffer, type LogisticsResult, type Route } from "./logistics.js";
+import { FreightCapacity } from "./infrastructure.js";
+import { inventoryLocations } from "./inventory-accounts.js";
+import { findNodeFreightRoute, usesNodeFreight } from "./node-freight.js";
 import { atPrice, canBuy, clearPool, offerLimit, type Fill, type MarketClearing, type SellOffer } from "./market.js";
 import { installedScale, type UnitProduction } from "./production.js";
 import { exchange, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
@@ -134,7 +137,7 @@ function inputBids(
   includeInTransit = routing === "connected",
 ): FreightBid[] {
   const zones = orderedValues(world.market_zones);
-  const remaining = new Map(orderedValues(world.transport_links).map(link => [link.id, link.phys_capacity]));
+  const remaining = new FreightCapacity(world).remaining;
   const available = new Map<string, number>();
   const externalSupply = new Set<string>();
   const inTransit = new Map<string, number>();
@@ -296,7 +299,17 @@ function runUnifiedMarkets(
   offers.push(...(positions?.sell ?? []).map(({ zone: _zone, good, ...offer }): FreightOffer =>
     ({ ...offer, good_id: good, stock_bucket: "trading_inventory" })));
   const bids = reserveBudgets(world, orders.filter(order => order.budget > QUANTITY_EPSILON));
-  const listed = strategicSupply(world, offers, bids, openOffers);
+  const physicalGoods = new Set(Object.values(world.freight_network?.markets ?? {}).flat());
+  const splitOffers = offers.flatMap(offer => {
+    if (!physicalGoods.has(offer.good_id)) return [offer];
+    const owner = world.actors[offer.seller_id]!;
+    const locations = inventoryLocations(owner, offer.good_id, offer.stock_bucket ?? "inventory");
+    const total = locations.reduce((sum, [, qty]) => sum + qty, 0);
+    if (locations.length === 1 && locations[0]![0] === owner.node_id) return [offer];
+    if (total <= QUANTITY_EPSILON) return [];
+    return locations.map(([origin_node_id, qty]) => ({ ...offer, origin_node_id, qty: offer.qty * qty / total }));
+  });
+  const listed = strategicSupply(world, splitOffers, bids, openOffers);
   if (beforeFreight) beforeFreight(logistics.previewClear(listed, bids, true));
   logistics.clear(listed, bids);
   for (const fill of logistics.filledOrders) if (fill.bid.purpose.startsWith("procurement/")) {
@@ -362,19 +375,21 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
     mandatoryShares.set(grant.target_ref, Math.max(mandatoryShares.get(grant.target_ref) ?? 0, rule.competitive_share));
   }
   const orderedLinks = orderedValues(world.transport_links);
-  const remaining = new Map(orderedLinks.map(link => [link.id, link.phys_capacity]));
+  const remaining = new FreightCapacity(world).remaining;
   const passages = activePassages(world, orderedLinks);
   const feeAccounts = new Set<Id>();
   let maxCap = 0;
   for (const link of orderedLinks) {
     feeAccounts.add(link.carrier_org_id);
     if (link.customs_org_id) feeAccounts.add(link.customs_org_id);
-    if (link.phys_capacity > maxCap) maxCap = link.phys_capacity;
+    maxCap = Math.max(maxCap, remaining.get(link.id)!);
   }
   const routeContext = { links: orderedLinks, passages };
   const routeCache = new Map<string, Map<Id, Route[]>>();
+  const originZone = (source: FreightOffer) => source.origin_node_id
+    ? world.nodes[source.origin_node_id]!.market_zone_id : world.actors[source.seller_id]!.market_zone_id;
   for (const zone of orderedValues(world.market_zones)) {
-    for (const good of new Set(raw.filter(offer => world.actors[offer.seller_id]!.market_zone_id === zone.id)
+    for (const good of new Set(raw.filter(offer => originZone(offer) === zone.id)
       .map(offer => offer.good_id))) {
       const goodObj = world.commodities[good]!;
       const canShip = goodObj.trade_access === "public" && maxCap / goodObj.unit_transport_load > QUANTITY_EPSILON;
@@ -384,18 +399,35 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
       const local: LocalOffer[] = [];
       for (const source of supply) {
         const owner = world.actors[source.seller_id]!;
-        const reference = referencePrice(world, owner.market_zone_id, good);
-        const ask = Math.max(priceFloor(world, owner.market_zone_id), source.minimum_price ?? reference * 0.7);
-        if (owner.market_zone_id !== zone.id) {
+        const origin = originZone(source);
+        const reference = referencePrice(world, origin, good);
+        const ask = Math.max(priceFloor(world, origin), source.minimum_price ?? reference * 0.7);
+        if (origin !== zone.id) {
           const buyer = orders[0];
           if (!buyer || !canShip) continue;
           const payer = world.actors[buyer.buyer_id]!;
           const horizon = Math.max(...orders.map(order => order.restock_within_ticks ?? 0));
-          const cacheKey = JSON.stringify([owner.market_zone_id, routePayerKey(world.monetary ? payer : undefined, feeAccounts), horizon]);
+          if (source.origin_node_id || usesNodeFreight(world, good, origin, zone.id)) {
+            const month = economicTick(world);
+            const physical = findNodeFreightRoute(world, {
+              origin_node_id: source.origin_node_id ?? owner.node_id, destination_node_id: buyer.destination_node_id ?? payer.node_id,
+              earliest_month: month, latest_month: month + horizon,
+            }, world.monetary ? payer : undefined);
+            if (physical.reachable) {
+              const native = marketUnitCurrency(world.market_zones[origin]!);
+              const zoneCurr = marketUnitCurrency(zone);
+              const qty = Math.min(source.qty, physical.route.load_capacity / goodObj.unit_transport_load);
+              local.push({ seller_id: JSON.stringify(["import", source.seller_id, source.stock_bucket, source.origin_node_id]),
+                qty, ask: (exchange(world, reference, native, zoneCurr) ?? reference) + physical.route.cost,
+                holding_cost: 0, competitive_only: true });
+            }
+            continue;
+          }
+          const cacheKey = JSON.stringify([origin, routePayerKey(world.monetary ? payer : undefined, feeAccounts), horizon]);
           let byZone = routeCache.get(cacheKey);
           if (!byZone) {
             byZone = new Map<Id, Route[]>();
-            for (const path of cheapestRoutes(world, owner.market_zone_id, remaining, 0, world.monetary ? payer : undefined, horizon, routeContext)) {
+            for (const path of cheapestRoutes(world, origin, remaining, 0, world.monetary ? payer : undefined, horizon, routeContext)) {
               const bucket = byZone.get(path.zone);
               if (bucket) bucket.push(path);
               else byZone.set(path.zone, [path]);
@@ -406,7 +438,7 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
           if (!route) continue;
           const cargo = Math.min(source.qty, ...route.links.map(id =>
             (remaining.get(id) ?? 0) / world.commodities[good]!.unit_transport_load));
-          const native = marketUnitCurrency(world.market_zones[owner.market_zone_id]!);
+          const native = marketUnitCurrency(world.market_zones[origin]!);
           const zoneCurr = marketUnitCurrency(zone);
           const channel = world.monetary?.channels?.find(row => row.from === zoneCurr && row.to === native);
           const window = world.monetary?.channels ? channel?.pay_account : world.monetary?.reserves[native];
@@ -418,15 +450,15 @@ function strategicSupply(world: WorldState, raw: readonly FreightOffer[], bids: 
           continue;
         }
         const blocks = owner.actor_type === "organization" ? owner.control_blocks ?? {} : {};
-        const ownerZone = world.market_zones[owner.market_zone_id];
-        const ownerDecree = resolveMarketDecree(world, owner.market_zone_id);
+        const ownerZone = world.market_zones[origin];
+        const ownerDecree = resolveMarketDecree(world, origin);
         const mandatory = Math.max(mandatoryShares.get(owner.id) ?? 0,
           ownerZone?.decree ? amount(ownerDecree.open_offer_shares, owner.id) : countryOpenOfferShare(world, owner.id, owner.country_id));
         const shares = source.forced || source.stock_bucket ? [] : orderedKeys(blocks).map(id => [id, blocks[id]! * (1 - mandatory)] as const);
         const remainingShare = 1 - shares.reduce((sum, [, share]) => sum + share, 0);
         for (const [control, share] of [...shares, [null, remainingShare] as const]) {
           if (share <= 0) continue;
-          const id = JSON.stringify([source.seller_id, source.stock_bucket, control]);
+          const id = JSON.stringify([source.seller_id, source.stock_bucket, control, ...(source.origin_node_id ? [source.origin_node_id] : [])]);
           const qty = source.qty * share;
           const publicControl = control !== null && (ownerZone?.decree
             ? ownerDecree.public_pricing_owners.includes(control)

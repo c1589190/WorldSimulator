@@ -127,7 +127,7 @@ test("同一政治主体有两个身份，跨辖区、联合授权、审发、�
   assert.throws(() => rt.commitGovernmentChange(host, second, old.digest), { code: "ERR_STALE_DRAFT" });
   const handover = apply([{ kind: "revoke", grant: "cabinet" }], "1936-04-02");
   assert.equal(read().grants.cabinet.until, handover.sim_date);
-  assert.equal(rt.seatPoliticalInbox(token).length, 0);
+  assert.equal(rt.seatPoliticalInbox(token).length, 1);
   assert.equal(rt.seatMessages(token).filter(message => message.kind === "political").length, 1);
   assert.equal(rt.seatMessages(token).filter(message => message.kind === "authority").length, 0);
   const notices = rt.deliveryDrafts(host, "main").filter(item => item.kind === "authority");
@@ -135,6 +135,7 @@ test("同一政治主体有两个身份，跨辖区、联合授权、审发、�
   rt.approveDeliveries(host, notices);
   rt.deliver(host, notices);
   assert.equal(rt.seatMessages(token).filter(message => message.kind === "authority").length, 1);
+  assert.equal(rt.seatPoliticalInbox(token).length, 0);
   rt.forkBranch(host, "comparison", before.node_hash);
   assert.equal(rt.queryPolitics(host, { branch: "comparison" }).politics.grants.cabinet.until, undefined);
   assert.deepEqual(rt.politicalRequests(host, "comparison", "bill"), []);

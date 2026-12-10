@@ -18,6 +18,7 @@ export interface Node {
   country_id: Id;
   market_zone_id: Id;
   province_id: number | null;
+  freight_location?: { kind: "province" } | { kind: "external_port"; source: string };
   urban_rural: LocationKind;
   climate_factor: number;
 }
@@ -43,6 +44,8 @@ export interface MarketZone {
 
 export interface TransitBatch {
   acquisition_cost?: number;
+  purpose_evidence?: import("./transport-records.js").TransportPurposeEvidence;
+  supply?: import("./military-supply.js").UnitSupplyAssignment;
   batch_id: Id;
   carrier_id: Id;
   shipper_id: Id;
@@ -56,12 +59,17 @@ export interface TransitBatch {
   eta_tick: number;
   status: "in_transit" | "stranded" | "arrived";
   destination_bucket?: "inventory" | "isolated_reserves" | "trading_inventory";
+  journey?: import("./node-freight.js").FreightJourney;
 }
 
 export interface TransportLink {
   id: Id;
   from_zone_id: Id;
   to_zone_id: Id;
+  from_node_id?: Id;
+  to_node_id?: Id;
+  load_facility_id?: Id;
+  unload_facility_id?: Id;
   carrier_org_id: Id;
   customs_org_id: Id | null;
   phys_capacity: number;
@@ -142,6 +150,8 @@ interface ActorAccount {
   inventory_costs?: Partial<Record<"inventory" | "trading_inventory" | "isolated_reserves", Amounts>>;
   location_inventory_qty?: Record<Id, Partial<Record<"inventory" | "trading_inventory" | "isolated_reserves", Amounts>>>;
   location_inventory_costs?: Record<Id, Partial<Record<"inventory" | "trading_inventory" | "isolated_reserves", Amounts>>>;
+  /** 部队编号、节点编号、实物和成本。本账与通用库存互斥。 */
+  unit_supply_stock?: Record<Id, Record<Id, import("./military-supply.js").SupplyStock>>;
   public_bonds?: Amounts;
   public_debt?: Amounts;
   issued_currency_liability?: number;
@@ -379,6 +389,9 @@ export interface MilitaryForce {
   headcount: number;
   equipment_stock: Amounts;
   province_id: number | null;
+  formation?: import("./military-formation.js").MilitaryFormation;
+  supply_district_id?: Id;
+  supply_requirements?: Record<Id, { fixed?: number; per_person?: number }>;
 }
 
 export interface Mandate {

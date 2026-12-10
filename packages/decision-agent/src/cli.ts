@@ -3,11 +3,13 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { DeepSeekSearchProvider } from "./search/deepseek.js";
 import { WebResearchTool } from "./search/service.js";
-import { runDecisionAgents, type DecisionAgentSeat } from "./decision-agents.js";
+import { configureModelConcurrency, runDecisionAgents, type DecisionAgentSeat } from "./decision-agents.js";
+import { defaultLlmConfigPath, loadLlmConfig, readLlmConnection } from "./llm-config.js";
 
 const { values } = parseArgs({
   options: {
     "seats": { type: "string" },
+    "llm-config": { type: "string" },
     "profiles": { type: "string" },
     "runtime": { type: "string", default: "http://127.0.0.1:4140/mcp" },
     "branch": { type: "string", default: "main" },
@@ -30,8 +32,8 @@ const { values } = parseArgs({
 });
 
 const profileEntrySchema = z.strictObject({
-  role: z.string().min(1).max(200),
-  objective: z.string().min(1).max(3000),
+  role: z.string().min(1).max(200).optional(),
+  objective: z.string().min(1).max(3000).optional(),
   model: z.string().min(1).max(160).optional(),
   base_url: z.string().min(1).max(500).optional(),
   api_key_env: z.string().regex(/^[A-Z0-9_]{1,80}$/u).optional(),
@@ -44,22 +46,33 @@ const profileEntrySchema = z.strictObject({
 
 if (values.help) {
   process.stdout.write(
-    "npm run seats:decide -- --seats <席位凭证 JSON> [--profiles <角色/分席模型 JSON>] [--runtime <MCP 地址>] " +
+    `npm run seats:decide -- --seats <席位凭证 JSON> [--llm-config <配置文件，默认 ${defaultLlmConfigPath}>] ` +
+    "[--profiles <角色/分席模型 JSON>] [--runtime <MCP 地址>] " +
     "[--branch <分支>] [--memory <独立 SQLite>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] " +
     "[--workspace-dir <工作区目录>] [--enable-tools] [--max-tool-steps <步数>] " +
     "[--enable-search] [--search-cache <SQLite>] [--search-quota <次数>] " +
     "[--ooc-feedback] [--ooc-feedback-file <JSONL>] [--dry-run]\n" +
-    "模型通过 WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_MODEL、WORLDSIM_LLM_KEY_FILE 或 WORLDSIM_LLM_API_KEY 配置（可在 profiles 按席覆盖）。\n",
+    "也可使用 WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_MODEL、WORLDSIM_LLM_KEY_FILE 或 WORLDSIM_LLM_API_KEY 覆盖连接配置。\n",
   );
 } else {
   await run();
 }
 
 async function run() {
-  const baseUrl = process.env.WORLDSIM_LLM_BASE_URL;
-  const keyFile = process.env.WORLDSIM_LLM_KEY_FILE;
-  if (!values.seats || !baseUrl || (!keyFile && !process.env.WORLDSIM_LLM_API_KEY)) {
-    process.stderr.write("请提供 --seats、WORLDSIM_LLM_BASE_URL 和模型凭据。使用 --help 查看参数。\n");
+  if (!values.seats) {
+    process.stderr.write("请提供 --seats。使用 --help 查看参数。\n");
+    process.exitCode = 1;
+    return;
+  }
+
+  let config;
+  let connection;
+  try {
+    config = await loadLlmConfig(values["llm-config"]);
+    configureModelConcurrency(config.model_concurrency);
+    connection = await readLlmConnection(config);
+  } catch (error) {
+    process.stderr.write((error instanceof Error ? error.message : "LLM 配置读取失败。") + "\n");
     process.exitCode = 1;
     return;
   }
@@ -67,15 +80,15 @@ async function run() {
   let webResearch: WebResearchTool | undefined;
   try {
     const seatData = z.record(z.string(), z.string().min(1)).safeParse(JSON.parse(await readFile(values.seats, "utf8")));
+    const profilesPath = values.profiles ?? config.profiles_file;
     const profileData = z.record(z.string(), profileEntrySchema)
-      .safeParse(values.profiles ? JSON.parse(await readFile(values.profiles, "utf8")) : {});
+      .safeParse(profilesPath ? JSON.parse(await readFile(profilesPath, "utf8")) : {});
     if (!seatData.success || Object.hasOwn(seatData.data, "host") || !profileData.success) {
       process.stderr.write("请使用只包含席位编号与令牌的 JSON 及有效的角色配置。\n");
       process.exitCode = 1;
       return;
     }
 
-    const apiKey = keyFile ? (await readFile(keyFile, "utf8")).trim() : process.env.WORLDSIM_LLM_API_KEY!.trim();
     if (values["enable-search"]) {
       webResearch = new WebResearchTool({
         provider: new DeepSeekSearchProvider(),
@@ -104,20 +117,19 @@ async function run() {
       };
     });
 
-    const apiFormatRaw = values["api-format"] ?? process.env.WORLDSIM_LLM_API_FORMAT;
+    const apiFormatRaw = values["api-format"] ?? process.env.WORLDSIM_LLM_API_FORMAT ?? config.api_format;
     const apiFormat = apiFormatRaw === "chat_completions" || apiFormatRaw === "responses" || apiFormatRaw === "auto"
       ? apiFormatRaw
       : undefined;
     const streamRaw = values.stream ?? process.env.WORLDSIM_LLM_STREAM;
-    const stream = streamRaw === "true" || streamRaw === "1" ? true : streamRaw === "false" || streamRaw === "0" ? false : undefined;
+    const stream = streamRaw === "true" || streamRaw === "1" ? true : streamRaw === "false" || streamRaw === "0" ? false : config.stream;
 
     const results = await runDecisionAgents({
       runtime: values.runtime,
       branch: values.branch,
-      baseUrl,
-      apiKey,
+      ...connection,
       memoryPath: values.memory,
-      model: process.env.WORLDSIM_LLM_MODEL ?? "gpt-6.1-terra",
+      model: process.env.WORLDSIM_LLM_MODEL ?? config.model ?? "gpt-6.1-terra",
       ...(apiFormat ? { apiFormat } : {}),
       ...(stream !== undefined ? { stream } : {}),
       timeoutMs: Number(values["timeout-ms"]),
