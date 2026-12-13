@@ -4,6 +4,7 @@ import type {
   DecisionSeat, DisclosedSupplyStock,
 } from "./contracts.js";
 import { digest } from "./store.js";
+import { spendableMoney } from "@worldsim/core";
 import { currenciesAt } from "./currency-view.js";
 import { populationRows } from "./population.js";
 import { createMapProjection } from "./map-projection.js";
@@ -42,7 +43,12 @@ function own<T>(values: Readonly<Record<Id, T>>, id: Id): T | undefined {
   return Object.hasOwn(values, id) ? values[id] : undefined;
 }
 
-function collectIntel(channel: IntelChannel, historical: TimelineNode[]): IntelEntry | undefined {
+export function collectIntel(channel: IntelChannel, historical: TimelineNode[]): IntelEntry | undefined {
+  const base = historical[0];
+  if (channel.delay_turns && base?.delayed) {
+    const key = digest(channel);
+    return base.delayed.find(row => row.key === key && row.entry.as_of_turn === base.snapshot.tick - channel.delay_turns)?.entry;
+  }
   const node = historical[channel.delay_turns];
   if (!node) return undefined;
   const world = node.snapshot;
@@ -104,6 +110,7 @@ function projectedViews(
         ...(world.monetary ? { currency: actor.currency! } : {}),
         id, name: actor.name, actor_type: actor.actor_type, market_zone_id: actor.market_zone_id,
         cash: actor.cash, inventory: actor.inventory, isolated_reserves: actor.isolated_reserves,
+        ...(actor.earmarked && { earmarked: actor.earmarked, spendable: spendableMoney(actor, world) }),
         deposits: actor.deposits, loans: actor.loans,
         ...(supply_stocks.length ? { supply_stocks } : {}),
         ...portfolios,
@@ -139,7 +146,8 @@ function projectedViews(
       return grant && seat.actor_ids.includes(grant.agent_id) && grant.active && world.tick + 1 >= grant.starts_at_tick &&
         (grant.ends_before_tick === null || world.tick + 1 < grant.ends_before_tick)
         ? [{ id, value: { id, principal_id: grant.principal_id, actor_id: grant.agent_id, target: grant.target_ref,
-          action: grant.action, starts_at_tick: grant.starts_at_tick, ends_before_tick: grant.ends_before_tick } }]
+          action: grant.action, starts_at_tick: grant.starts_at_tick, ends_before_tick: grant.ends_before_tick,
+          ...(grant.commitment_terms && { commitment_terms: grant.commitment_terms, maximum: grant.params.maximum }) } }]
         : [];
     });
   }
@@ -211,11 +219,19 @@ export function projectFacts(
       const matching = row.buys.filter(buy => (buy.purpose === purpose || buy.purpose.startsWith(purpose + "/")) &&
         buy.buyer_id === receipt.details.treasury_id);
       if (!matching.length) return [];
-      return [{ month, good_id: row.good_id, ordered_qty: matching.reduce((n, buy) => n + buy.desired_qty, 0),
+      const goodUnit = goodUnits?.[row.good_id];
+      return [{ month, good_id: row.good_id, ...(goodUnit ? { unit: goodUnit } : {}),
+        ordered_qty: matching.reduce((n, buy) => n + buy.desired_qty, 0),
         contracted_qty: matching.reduce((n, buy) => n + buy.bought_qty, 0),
         procurement_payment: matching.reduce((n, buy) => n + buy.paid_money, 0) }];
     }) : [];
-    return { cmd_id: receipt.cmd_id, status: receipt.status, applied_qty: receipt.applied_qty, effective_tick: receipt.effective_tick,
+    const support = receipt.details.commitment_id || receipt.details.delivery_record || receipt.details.stance
+      ? Object.fromEntries(["id", "commitment_id", "request_id", "currency", "reserved", "paid", "released", "remaining",
+        "delivery_record", "applied_hours", "applied_units", "verified_contacts", "verified_unique", "reason", "stance"].flatMap(key => {
+        const value = receipt.details[key];
+        return typeof value === "string" || typeof value === "number" ? [[key, value]] : [];
+      })) : undefined;
+    return { ...(support && { support }), cmd_id: receipt.cmd_id, status: receipt.status, applied_qty: receipt.applied_qty, effective_tick: receipt.effective_tick,
       ...(receipt.economy_month !== undefined ? { economy_month: receipt.economy_month } : {}),
       requested_qty: receipt.requested_qty, approved_qty: receipt.approved_qty,
       ...(typeof good === "string" ? { good_id: good } : {}), ...(unit ? { unit } : {}),

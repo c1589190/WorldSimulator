@@ -1,8 +1,11 @@
+import { releaseWorks } from "./administration.js";
+import { lookup, operationIndex } from "./state.js";
 import type { Actor, Amounts, CreditPool, Id, Pop } from "./domain.js";
 import { householdRiskSurplus } from "./dynamic-capital.js";
-import { poolLoans, spendableMoney, spendableMoneyInCurrency, transferCashInCurrency, transferMoney } from "./finance.js";
+import { poolLoans, postPoolAmount, spendableMoney, spendableMoneyInCurrency, transferCashInCurrency, transferMoney } from "./finance.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
+import { localAllocation } from "./local-allocation.js";
 import type { FreightBid, SeasonLogistics } from "./logistics.js";
 import { hasMarketDecrees, marketUnitCurrency, resolveMarketDecree, type MarketMonthlyReport } from "./market-decree.js";
 import { actorCurrency, currencyAuthority, currencyScale, exchange, quantizeMoney, sameCurrency } from "./monetary.js";
@@ -60,6 +63,7 @@ export type BudgetLine =
     }
   | {
       kind: "public_works";
+      application?: import("./administration.js").WorksApplication;
       priority: number;
       monthly_cap: number;
       contractor_id: Id;
@@ -144,6 +148,7 @@ export interface MarketRegulation {
 }
 
 export interface CountryEconomicRegime {
+  pending_fiscal?: import("./period-state.js").FiscalChange[];
   country_id: Id;
   tax_code: TaxCode;
   budget: StandingBudget | null;
@@ -416,6 +421,10 @@ export function isBudgetActive(world: WorldState, budget: StandingBudget | null)
 
 /** Estimate total monthly treasury cash outlay required by active budget lines plus maturing sovereign bond service. */
 export function plannedMonthlyBudgetOutlay(world: WorldState, regime: CountryEconomicRegime): number {
+  return plannedBudgetFunding(world, regime, 2, 1);
+}
+
+function plannedBudgetFunding(world: WorldState, regime: CountryEconomicRegime, allocationVersion: 1 | 2, bufferMonths: number): number {
   const month = economicTick(world);
   let total = 0;
   for (const bond of orderedValues(regime.sovereign_bonds)) {
@@ -423,9 +432,28 @@ export function plannedMonthlyBudgetOutlay(world: WorldState, regime: CountryEco
     total += bond.principal * bond.coupon_rate;
     if (month >= bond.maturity_month) total += bond.principal;
   }
-  if (!isBudgetActive(world, regime.budget)) return total;
-  for (const line of regime.budget.lines) total += Math.max(0, line.monthly_cap);
-  return total;
+  if (!isBudgetActive(world, regime.budget)) return total * bufferMonths;
+  const planned = new Map<Id, number>();
+  for (const line of regime.budget.lines) {
+    if (line.kind === "public_works" && line.application) {
+      const balance = lookup(world.administration ?? {}, line.application.id);
+      const remaining = balance ? balance.pending + balance.payable : line.application.amount;
+      const key = "works/" + line.application.id;
+      planned.set(key, Math.min(remaining, (planned.get(key) ?? 0) + Math.max(0, line.monthly_cap) * bufferMonths));
+      continue;
+    }
+    if (line.kind !== "local_grant" || allocationVersion === 1) {
+      total += Math.max(0, line.monthly_cap);
+      continue;
+    }
+    const allocation = localAllocation(world, regime.budget.treasury_id,
+      { commitment: line.commitment_id, matter: regime.budget.legislative_matter_id });
+    if (!allocation) continue;
+    const prior = planned.get(allocation.mandate) ?? 0;
+    planned.set(allocation.mandate, Math.min(allocation.remaining, prior + Math.max(0, line.monthly_cap) * bufferMonths));
+  }
+  // 目标周转金可以覆盖多个月，但不能把一次性拨款余额再乘以月数。
+  return total * bufferMonths + [...planned.values()].reduce((sum, amount) => sum + amount, 0);
 }
 
 export interface BudgetCoverage {
@@ -440,11 +468,13 @@ export interface BudgetCoverage {
 /** Execute pre-market standing budget cash outlays and return market procurement bids. */
 export function executeStandingBudgets(
   world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal, coverage?: BudgetCoverage[],
+  allocationVersion: 1 | 2 = 2, settlementDate?: string,
 ): FreightBid[] {
   const regimes = world.state_economy;
   if (!regimes || world.economy_month === undefined) return [];
   const month = economicTick(world);
   const procurementBids: FreightBid[] = [];
+  const usedHours = new Map<string, number>();
 
   for (const countryId of orderedKeys(regimes)) {
     const regime = regimes[countryId]!;
@@ -556,18 +586,32 @@ export function executeStandingBudgets(
           tracker.fiscal_shortfall += Math.max(0, requested - paidTotal);
         }
       } else if (line.kind === "local_grant") {
-        const matters = orderedValues(world.politics?.matters ?? {});
-        const commitment = matters.flatMap(m => m.offers).find(o => o.id === line.commitment_id && o.status === "accepted");
+        const allocation = allocationVersion === 2 ? localAllocation(world, treasury.id,
+          { commitment: line.commitment_id, matter: budget.legislative_matter_id }) : undefined;
+        const commitment = allocationVersion === 1 ? orderedValues(world.politics?.matters ?? {})
+          .flatMap(m => m.offers).find(o => o.id === line.commitment_id && o.status === "accepted") : allocation?.offer;
         if (!commitment || commitment.payer !== treasury.id) continue;
         const recipient = world.actors[commitment.recipient];
         if (!recipient || !sameCurrency(world, treasury, recipient)) continue;
-        const due = Math.min(capLeft, commitment.amount);
-        const pay = transferMoney(world, treasury, recipient, Math.min(due, availableForBudget()), "transfer", journal, `GRANT/${commitment.id}`);
+        const due = Math.min(capLeft, allocation?.remaining ?? commitment.amount);
+        const request = Math.min(due, availableForBudget());
+        const ref = allocation ? `GRANT/${allocation.mandate}/${month}/${index}` : `GRANT/${commitment.id}`;
+        const pay = transferMoney(world, treasury, recipient, allocation
+          ? quantizeMoney(world, actorCurrency(world, treasury), request, "floor").qty : request, "transfer", journal, ref);
+        if (allocation && pay > 0) world.op_log.push({
+          op_id: ref, tick: world.tick, actor_id: treasury.id, mandate_id: allocation.mandate,
+          op_type: "TransferMoney", summary: "地方常设拨款",
+          payload: { matter_id: allocation.matter, revision: allocation.revision, commitment_id: commitment.id,
+            month, recipient: recipient.id, target_id: treasury.id, requested_qty: due, applied_qty: pay },
+        });
         if (tracker) {
           tracker.spend_local_grant += pay;
           tracker.fiscal_shortfall += Math.max(0, due - pay);
         }
       } else if (line.kind === "public_works") {
+        if (line.application && !settlementDate) throw new Error("工程复核缺少结算日");
+        const review = line.application ? releaseWorks(world, countryId, treasury.id, line, settlementDate!, usedHours) : undefined;
+        if (review) capLeft = review.cap;
         const contractor = world.actors[line.contractor_id];
         const wagePop = line.wage_transfer_pop_id ? world.actors[line.wage_transfer_pop_id] : undefined;
         const totalAvail = Math.min(capLeft, availableForBudget());
@@ -599,6 +643,7 @@ export function executeStandingBudgets(
           contractor.tick_operating_income += contractorPay;
           paidWorks += contractorPay;
         }
+        review?.settle(paidWorks);
         const totalExecuted = paidWorks + materialBudget;
         if (line.target_link_id && (line.capacity_gain_per_unit ?? 0) > 0 && totalExecuted > QUANTITY_EPSILON) {
           const link = world.transport_links[line.target_link_id];
@@ -632,7 +677,7 @@ export function executeStandingBudgets(
       relief_population_represented: [...paidReliefGroups.values()].reduce((total, headcount) => total + headcount, 0) });
     if (tracker && tracker.fiscal_shortfall > QUANTITY_EPSILON) {
       world.op_log.push({
-        op_id: `FISCAL/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
+        op_id: `FISCAL/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
         op_type: "FiscalShortfall", summary: "国库资金不足，部分常态预算按顺位削减",
         payload: { country: countryId, month, budget: budget.budget_id, shortfall: tracker.fiscal_shortfall },
       });
@@ -701,6 +746,8 @@ function registerBond(
  */
 export function fundTreasuryDeficits(
   world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
+  allocationVersion: 1 | 2 = 2,
+  quarterStart: number | null = economicTick(world) - (economicTick(world) - 1) % 3,
 ): void {
   const regimes = world.state_economy;
   if (!regimes || world.economy_month === undefined) return;
@@ -713,9 +760,9 @@ export function fundTreasuryDeficits(
     const treasury = world.actors[budget?.treasury_id ?? regime.tax_code.treasury_id];
     if (!treasury || treasury.actor_type !== "organization") continue;
 
-    const planned = plannedMonthlyBudgetOutlay(world, regime);
     const bufferMonths = Math.max(1, budget?.target_cash_buffer_months ?? 1);
-    const deficit = Math.max(0, planned * bufferMonths - spendableMoney(treasury, world));
+    const planned = plannedBudgetFunding(world, regime, allocationVersion, bufferMonths);
+    const deficit = Math.max(0, planned - spendableMoney(treasury, world));
     if (deficit <= QUANTITY_EPSILON) continue;
 
     const curr = actorCurrency(world, treasury);
@@ -795,9 +842,13 @@ export function fundTreasuryDeficits(
     if (remaining > QUANTITY_EPSILON && cb.monetization_limit_per_quarter > QUANTITY_EPSILON && world.monetary) {
       const issuer = world.actors[cb.issuer_org_id];
       if (issuer?.actor_type === "organization" && issuer.org_kind === "issuer" && sameCurrency(world, issuer, treasury)) {
+        const carried = quarterStart === null ? 0 : (world.period_state?.bond_usage ?? [])
+          .reduce((sum, row) => row.issuer === issuer.id && row.month >= quarterStart && row.month <= month ? sum + row.amount : sum, 0);
         const usedThisQuarter = world.op_log
-          .filter(op => op.tick === world.tick && op.actor_id === issuer.id && op.op_type === "CentralBankBondPurchase")
-          .reduce((sum, op) => sum + Number(op.payload.amount ?? 0), 0);
+          .filter(op => op.actor_id === issuer.id && op.op_type === "CentralBankBondPurchase" &&
+            (quarterStart === null ? op.tick === world.tick :
+              Number(op.payload.month) >= quarterStart && Number(op.payload.month) <= month))
+          .reduce((sum, op) => sum + Number(op.payload.amount ?? 0), carried);
         const cbRoom = Math.max(0, cb.monetization_limit_per_quarter - usedThisQuarter);
         const buy = quantizeMoney(world, curr, Math.min(remaining, cbRoom), "floor").qty;
         if (buy > QUANTITY_EPSILON) {
@@ -812,7 +863,7 @@ export function fundTreasuryDeficits(
             payer_liquid_delta: 0, payee_liquid_delta: buy, base_delta: buy,
           });
           world.op_log.push({
-            op_id: `CBBOND/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: issuer.id, mandate_id: null,
+            op_id: `CBBOND/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: issuer.id, mandate_id: null,
             op_type: "CentralBankBondPurchase", summary: "央行在法定额度内购入国债并投放基础货币",
             payload: { country: countryId, month, treasury: treasury.id, bond_id: bond.bond_id, amount: buy },
           });
@@ -829,7 +880,7 @@ export function fundTreasuryDeficits(
       tracker.bonds_unsubscribed += remaining;
     }
     world.op_log.push({
-      op_id: `AUCTION/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
+      op_id: `AUCTION/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
       op_type: "SovereignBondAuction", summary: remaining > QUANTITY_EPSILON ? "国债发行未获足额认购" : "国债发行完成",
       payload: {
         country: countryId, month, requested: toIssue, market_sold: marketSold, cb_sold: cbSold,
@@ -883,12 +934,12 @@ export function serviceSovereignBonds(
           bond.principal = Math.max(0, bond.principal - actualCut);
           addAmount(holder.public_bonds ??= {}, treasury.id, -actualCut);
           addAmount(treasury.public_debt ??= {}, holder.id, -actualCut);
-          if (holder.actor_type === "credit_pool") holder.capital_equity -= actualCut;
+          if (holder.actor_type === "credit_pool") postPoolAmount(holder, "capital_equity", -actualCut);
           regime.sovereign_default_month = month;
           bond.overdue_months = 0;
           if (tracker) tracker.sovereign_defaulted += actualCut;
           world.op_log.push({
-            op_id: `SOVDEF/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
+            op_id: `SOVDEF/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: treasury.id, mandate_id: null,
             op_type: "SovereignDefault", summary: "主权债务违约并减记持债本金",
             payload: { country: countryId, month, bond_id: bond.bond_id, holder: holder.id, written_off: actualCut },
           });
@@ -936,7 +987,7 @@ export function provideLolrLiquidity(
   const advance = Math.min(needed, maxCap);
   if (advance <= QUANTITY_EPSILON) return 0;
 
-  pool.cash += advance;
+  postPoolAmount(pool, "cash", advance);
   issuer.issued_currency_liability = (issuer.issued_currency_liability ?? 0) + advance;
   addAmount(issuer.public_bonds ??= {}, pool.id, advance);
   addAmount(pool.public_debt ??= {}, issuer.id, advance);
@@ -949,7 +1000,7 @@ export function provideLolrLiquidity(
     payer_liquid_delta: 0, payee_liquid_delta: advance, base_delta: advance,
   });
   world.op_log.push({
-    op_id: `LOLR/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: issuer.id, mandate_id: null,
+    op_id: `LOLR/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: issuer.id, mandate_id: null,
     op_type: "CentralBankLolrAdvance", summary: "央行贴现窗按合格抵押品向银行发放紧急再贷款",
     payload: { country: pool.country_id, month, pool: pool.id, amount: advance, eligible_collateral: eligible },
   });
@@ -981,7 +1032,7 @@ export function serviceLolrAdvances(world: WorldState, journal: Journal): void {
     const excessCash = Math.max(0, pool.cash - deposits * minReserve);
     const repay = quantizeMoney(world, curr, Math.min(owed, owed * 0.25, excessCash), "floor").qty;
     if (repay <= QUANTITY_EPSILON || repay > (issuer.issued_currency_liability ?? 0)) continue;
-    pool.cash -= repay;
+    postPoolAmount(pool, "cash", -repay);
     issuer.issued_currency_liability = (issuer.issued_currency_liability ?? 0) - repay;
     addAmount(issuer.public_bonds ??= {}, pool.id, -repay);
     addAmount(pool.public_debt ??= {}, issuer.id, -repay);
@@ -1258,6 +1309,7 @@ export function collectDirectStateTaxes(
 export function finalizeFiscalSnapshots(
   world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
   marketTrackers?: Map<Id, MarketMonthlyReport>,
+  sovereignVersion: 1 | 2 = 2,
 ): void {
   if (world.economy_month === undefined) return;
   if (marketTrackers?.size && hasMarketDecrees(world)) {
@@ -1283,8 +1335,16 @@ export function finalizeFiscalSnapshots(
     t.spend_total = t.spend_military + t.spend_public_service + t.spend_social_transfer +
       t.spend_procurement + t.spend_public_works + t.spend_local_grant + t.spend_debt_interest;
     t.fiscal_balance = t.tax_total - t.spend_total;
-    t.sovereign_debt_outstanding = orderedValues(regime.sovereign_bonds).reduce((s, b) => s + b.principal, 0) +
-      amount(world.actors[regime.tax_code.treasury_id]?.public_debt ?? {}, regime.central_bank.issuer_org_id);
+    const bonds = orderedValues(regime.sovereign_bonds);
+    if (sovereignVersion === 1) {
+      t.sovereign_debt_outstanding = bonds.reduce((s, b) => s + b.principal, 0) +
+        amount(world.actors[regime.tax_code.treasury_id]?.public_debt ?? {}, regime.central_bank.issuer_org_id);
+    } else {
+      // 逐券发行与直接发行都已过入国库负债。每一国库只汇总一次，持有人镜像由守恒审计核对。
+      const treasuries = new Set([regime.tax_code.treasury_id, ...bonds.map(b => b.issuer_treasury_id)]);
+      if (regime.budget) treasuries.add(regime.budget.treasury_id);
+      for (const id of treasuries) t.sovereign_debt_outstanding += sumAmounts(world.actors[id]?.public_debt ?? {});
+    }
     t.suspended_banks = orderedValues(world.actors).filter(a => a.actor_type === "credit_pool" && a.country_id === countryId && a.liquidity_suspended).length;
 
     const pops = orderedValues(world.actors).filter((a): a is Pop => a.actor_type === "pop" && a.country_id === countryId);

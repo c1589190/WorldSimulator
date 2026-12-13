@@ -49,10 +49,14 @@ export interface WorldState {
   monetary?: MonetarySystem;
   government?: GovernmentRegister;
   politics?: PoliticalRegister;
+  support?: import("./political-support.js").PoliticalSupport;
   state_economy?: Record<Id, CountryEconomicRegime>;
   trade_agreements?: import("./trade-agreement.js").EffectiveTradeAgreement[];
   fiscal_reports?: JsonObject[];
   market_reports?: MarketMonthlyReport[];
+  administration?: Record<Id, import("./administration.js").WorkBalance>;
+  signal_version?: "window-v1" | "weighted-v1";
+  period_state?: import("./period-state.js").PeriodBalances;
   op_log: StateOp[];
   political_effects?: Record<Id, { target: Id; effect: Id; starts_at_tick: number; ends_before_tick: number }>;
   conservation_reports: Amounts[];

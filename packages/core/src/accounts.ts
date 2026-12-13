@@ -66,7 +66,7 @@ export function recordAccounts(
     };
   });
 
-  const priorRates = new Map<Id, number>();
+  const priorRates = new Map<Id, number>(Object.entries(opening.period_state?.reporting_rates ?? {}));
   if (world.monetary) for (const row of opening.sna_actor_logs) {
     if (typeof row.actor_id === "string" && row.tick === opening.tick && typeof row.reporting_rate === "number") {
       priorRates.set(row.actor_id, row.reporting_rate);

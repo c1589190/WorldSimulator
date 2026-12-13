@@ -1,6 +1,6 @@
 # WorldSimulator 模块设计总纲
 
-更新于 2026-12-05。项目定位、地区模型和路线图见[项目总纲](./project-architecture.md)。本页索引各模块的目标、权威数据、接口和验收，实施状态见[开发工作流与进度](../reviews/development-workflow-and-progress.md)。
+更新于 2026-12-12。项目定位、地区模型和路线图见[项目总纲](./project-architecture.md)。本页索引各模块的目标、权威数据、接口和验收，实施状态见[开发工作流与进度](../reviews/development-workflow-and-progress.md)。
 
 ## 总纲的设计和维护
 
@@ -20,6 +20,9 @@
 
 | 模块与状态 | 设计目标与权威数据 | 入口、边界及证据 |
 | --- | --- | --- |
+| 跨月裁定与财政结算 | 冻结经济窗口，按月和阶段核查事件证据。财政和项目绩效共用拨款实付。按自然季累计央行购债，并对银行现金和权益分别补偿舍入误差 | [核算设计](../../openspec/changes/repair-monthly-political-settlement/design.md) · [跨年验收](../reviews/monthly-political-settlement-acceptance.md) |
+| 政治支持、出资与动员 · 可选 | 经济主体按议题承诺资源，按原币实付和实际送达核算。保留 DM 原单、GM 裁定、履行证据、复查与版本化重放 | [回合与写入规则](./political-state-transitions.md) · [核算规则](./political-support-ledger.md) · [两回合验收](../reviews/political-support-acceptance.md) · [开发修正计划](../reviews/political-state-development-plan.md) |
+| 1936 年大区代表与按需参演 · 待实施 | 省州保留经济底账与辖权。大区共用 3+2 名册，GM 按争议和未结义务确认参演者，按主体追溯授权与交接 | 方案 A 可选配置。见[分区与名册](./1936-regional-political-simulation.md)、[增量规范](../../openspec/changes/schedule-regional-decision-seats/specs/workflow/default-multi-agent-pilot/spec.md)、[验收任务](../../openspec/changes/schedule-regional-decision-seats/tasks.md) |
 | 世界状态与命令内核 · 已有实现 | 对同一快照和命令产生可复核的结算。运行规则检验操作者、权源、动作、客体和生效期。规范化快照、命令序列、断言和事实回执是重算依据 | `packages/core` 不承担 I/O 或主持叙事。见[内核入口](../../packages/core/src/index.ts)、[命令总线](../../packages/core/src/commands.ts)、[状态变迁规格](../../openspec/changes/general-multi-industry-model/specs/simulation/state-transitions/spec.md) |
 | 生产、产业项目和劳动力 · 已有原型与 TS 基线 | 承接产能、投入品、人力、教育和项目进度。资金、物料、熟练用工等约束实际产量，统计结果按自身口径汇总 | 通过内核状态、命令和周期结算，供运行时读投影。见[经济设计](../../openspec/changes/general-multi-industry-model/design.md)、[三国基准](../../scenarios/three-nations/README.md)、[政治经济原型审查](../reviews/political-economy-prototype-audit.md) |
 | 人口分组与社会再生产 · 已有比利时试点 | 按居住地和生计分组，以用工、经营、资产收益和口粮消费追踪经济状态。岗位按具体行业关联，人口与账面按节点对照 | [人口分组与节点设计](../../openspec/changes/archive/2026-12-09-add-population-cohort-timeline/design.md)、[剧本复验](../../scenarios/benelux-1936/README.md#比利时人口分组演示)。经济席凭实发简报读取自有居民组 |

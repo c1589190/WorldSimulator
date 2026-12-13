@@ -200,6 +200,9 @@ function noise(seed: string): number {
 
 export function simulateBallots(election: Election): DistrictBallots[] {
   const seed = election.seed;
+  const reach = election.frozen_reach;
+  if (election.reach || reach) require(reach?.version === "reach/v2" && election.reach?.version === reach.version &&
+    reach.seed === seed && !election.signals.some(s => s.spending !== 0), "election/" + election.id, "传播输入没有冻结或混入旧竞选分值");
   require(seed && election.groups.length, "election/" + election.id, "试算需要冻结选民群体和随机种子");
   return [...election.districts].sort((a, b) => compareIds(a.id, b.id)).map(district => {
     const candidates = election.candidates.filter(item => item.district === district.id);
@@ -210,14 +213,16 @@ export function simulateBallots(election: Election): DistrictBallots[] {
     let eligible = 0;
     for (const group of groups) {
       eligible += group.eligible;
-      const turnout = Math.max(0, Math.min(10000, group.turnout_bp + noise(seed + "|turnout|" + group.id)));
+      const inputs = reach?.inputs.filter(row => row.district === district.id && row.group === group.id);
+      const adjustment = inputs?.reduce((n, row) => n + row.turnout_delta, 0) ?? 0;
+      const turnout = Math.max(0, Math.min(10000, group.turnout_bp + adjustment + noise(seed + "|turnout|" + group.id)));
       const cast = Math.round(group.eligible * turnout / 10000);
       const scores = lists.map(id => {
         const signal = election.signals.find(item => item.district === district.id && item.list === id);
         const base = group.preferences[id] ?? 0;
         const policy = (signal?.policy ?? 0) + (signal?.observed_funding?.delta ?? 0);
         const sensitivity = group.sensitivity?.[id] ?? 1;
-        return { id, weight: Math.max(1, base + Math.round(policy * sensitivity) + (signal?.spending ?? 0) +
+        return { id, weight: Math.max(1, base + Math.round(policy * sensitivity) + (inputs?.find(row => row.list === id)?.preference_delta ?? signal?.spending ?? 0) +
           Math.round(noise(seed + "|" + district.id + "|" + group.id + "|" + id) / 4)) };
       });
       const weights = sum(scores.map(item => item.weight));
@@ -229,6 +234,6 @@ export function simulateBallots(election: Election): DistrictBallots[] {
       const remaining = cast - sum(shares.map(item => item.qty));
       shares.forEach((item, index) => { votes[item.id] = votes[item.id]! + item.qty + Number(index < remaining); });
     }
-    return { district: district.id, votes, invalid: 0, eligible, source: "aggregate/v1" };
+    return { district: district.id, votes, invalid: 0, eligible, source: reach?.version ?? "aggregate/v1" };
   });
 }

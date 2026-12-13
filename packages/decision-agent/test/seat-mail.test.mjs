@@ -293,3 +293,28 @@ test("仅由主持答复唤醒的席位仍能接收自己的工具结果", async
     }
   });
 });
+
+test("忙席在下一步领取主持答复，请求失败可原样重取，确认后不重复注入", async () => {
+  const mail = new SeatMailCoordinator({ phase: "decision", phaseId: "formal", deadline: due() }, []);
+  const convo = [{ role: "system", content: "fixture" }];
+  const seen = [];
+  const call = async (name, args) => {
+    assert.equal(name, "seat_model_inbox");
+    seen.push(args.after);
+    return { pending: [], questions: [{ phase_id: "formal", question_id: "q", question: { text: "单位是什么" },
+      answers: [{ sequence: 7, text: "本币", disposition: "answered" }] }] };
+  };
+  const failed = await mail.modelInbox("A", convo, call);
+  assert.match(failed.messages.at(-1).content, /本币/u);
+  const retried = await mail.modelInbox("A", convo, call);
+  assert.deepEqual(retried.messages, failed.messages);
+  retried.confirm();
+  const next = await mail.modelInbox("A", convo, call);
+  assert.equal(next.messages, convo);
+  assert.deepEqual(seen, [0, 0, 7]);
+  assert.equal(convo.filter(message => message.content.includes("本币")).length, 1);
+  const resumed = [{ role: "system", content: "new model session" }];
+  assert.match((await mail.modelInbox("A", resumed, call)).messages.at(-1).content, /本币/u);
+  assert.equal((await mail.modelInbox("A", resumed, call, true)).messages, resumed);
+  assert.deepEqual(seen, [0, 0, 7, 0, 7]);
+});

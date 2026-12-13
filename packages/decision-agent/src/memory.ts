@@ -16,6 +16,7 @@ export interface ModelUsage {
 }
 
 export interface PoliticalPlan {
+  readonly model_source?: DecisionSubmission["model_source"];
   readonly actions: readonly { readonly grant: string; readonly input: unknown }[];
   readonly strategy?: string | undefined;
   readonly complete?: boolean;

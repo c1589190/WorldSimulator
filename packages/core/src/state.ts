@@ -73,3 +73,7 @@ export function population(pop: Pick<Pop, "working_age_by_tier" | "youth" | "eld
 export function finiteQuantity(value: number, label: string): void {
   if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}须为非负有限数`);
 }
+
+export function operationIndex(world: WorldState) {
+  return (world.period_state?.sequence ?? 0) + world.op_log.length;
+}

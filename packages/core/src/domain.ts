@@ -142,6 +142,8 @@ export interface Recipe {
 }
 
 interface ActorAccount {
+  /** 占用不改变资产所有权，只从对应资金来源的可支付量中扣除。 */
+  earmarked?: { cash: number; deposits: Amounts };
   currency?: Id;
   cash_by_currency?: Amounts;
   foreign_wallets?: Record<Id, Id>;
@@ -255,6 +257,8 @@ export interface CreditPool extends ActorAccount {
   base_interest_rate: number;
   deposit_interest_rate: number;
   capital_equity: number;
+  /** 动态银行分项保存加减法舍入的低位，不计作一笔交易。 */
+  posting_residual?: { cash: number; capital_equity: number };
   min_capital_ratio: number;
   next_loan_seq: number;
   deposits_in: Amounts;
@@ -395,6 +399,9 @@ export interface MilitaryForce {
 }
 
 export interface Mandate {
+  commitment_terms?: import("./commitments.js").CommitmentTerms;
+  /** 政府程序按签发日期生成，不能由提交者指定。 */
+  commitment_from_month?: number;
   id: Id;
   principal_id: Id;
   agent_id: Id;

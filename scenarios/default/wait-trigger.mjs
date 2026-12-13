@@ -1,3 +1,4 @@
+import { readHostRun, waitForPilotHost, hostRunIdPattern } from "./host-wait.mjs";
 import { existsSync, statSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,6 +17,8 @@ const { values } = parseArgs({
     until: { type: "string", default: "any-milestone" },
     branch: { type: "string", default: "main" },
     "round-id": { type: "string" },
+    "run-id": { type: "string" },
+    cursor: { type: "string" },
     "after-nodes": { type: "string" },
     "timeout-ms": { type: "string", default: "600000" },
     "poll-ms": { type: "string", default: "1000" },
@@ -26,6 +29,7 @@ const { values } = parseArgs({
 
 if (values.help) {
   process.stdout.write(
+    "用法 (方案 A 主持值守): --mode host --dir <pilot-dir> --run-id <id> [--cursor <JSON>]\n" +
     "用法 (MCP 服务端触发器):\n" +
     "  node scenarios/default/wait-trigger.mjs --url http://127.0.0.1:4140/mcp --credentials <credentials.json> [--mode decision|activity] [--branch main] [--round-id <id>] [--timeout-ms 600000] [--poll-ms 1000]\n" +
     "用法 (本地战役目录/Pilot 里程碑触发器):\n" +
@@ -51,7 +55,13 @@ if (Boolean(values.url) === Boolean(values.dir)) {
   process.exit(2);
 }
 
-if (values.url) {
+if (values.mode === "host") {
+  if (!values.dir || !hostRunIdPattern.test(values["run-id"] ?? "")) throw new Error("主持值守须指定 --dir 与 --run-id");
+  const pid = values.pid === undefined ? undefined : parsePositiveInt(values.pid, undefined, 1, 2_147_483_647, "--pid");
+  const cursor = values.cursor === undefined ? undefined : JSON.parse(values.cursor);
+  const result = await waitForPilotHost({ dir: values.dir, branch: values.branch, runId: values["run-id"], cursor, pid, timeoutMs });
+  process.stdout.write(JSON.stringify(result) + "\n");
+} else if (values.url) {
   await runMcpTrigger();
 } else {
   await runDirectoryTrigger();
@@ -107,16 +117,19 @@ function parseSeatsCount(raw) {
 function readSnapshot(dir, branch) {
   const reportPath = join(dir, "pilot-report.md");
   let reportReady = false;
+  let reportRevision = null;
   try {
-    reportReady = existsSync(reportPath) && statSync(reportPath).size > 0;
+    const stat = statSync(reportPath);
+    reportReady = stat.size > 0;
+    if (reportReady) reportRevision = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("/");
   } catch {
     reportReady = false;
   }
 
   const dbPath = join(dir, "campaign.sqlite");
   const snap = {
-    reportReady,
-    nodesCount: 0,
+    reportReady, reportRevision,
+    nodesCount: 0, lastSettlement: 0,
     latestSimDate: null,
     activityRound: null,
     decisionRound: null,
@@ -127,9 +140,11 @@ function readSnapshot(dir, branch) {
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const nodeStats = db
-      .prepare("SELECT count(*) AS count FROM timeline_nodes WHERE branch=?")
+      .prepare(`SELECT count(*) AS count, max(CASE WHEN json_type(bundle_json, '$.bundle') = 'object' THEN ordinal END) AS settled
+        FROM (SELECT bundle_json, row_number() OVER (ORDER BY rowid) AS ordinal FROM timeline_nodes WHERE branch=?)`)
       .get(branch);
     snap.nodesCount = Number(nodeStats?.count ?? 0);
+    snap.lastSettlement = Number(nodeStats?.settled ?? 0);
     const latestNode = db
       .prepare("SELECT sim_date FROM timeline_nodes WHERE branch=? ORDER BY rowid DESC LIMIT 1")
       .get(branch);
@@ -208,6 +223,7 @@ async function runDirectoryTrigger() {
   const pid = values.pid !== undefined ? parsePositiveInt(values.pid, undefined, 1, 2_147_483_647, "--pid") : undefined;
   const startedAt = Date.now();
   const baseline = readSnapshot(dir, branch);
+  const baselineRun = readHostRun(dir);
   const baselineNodes = values["after-nodes"] !== undefined
     ? parsePositiveInt(values["after-nodes"], 0, 0, 1_000_000, "--after-nodes")
     : baseline.nodesCount;
@@ -228,7 +244,7 @@ async function runDirectoryTrigger() {
     const makeResult = reason => ({ reason, waited_ms, dir, branch, until, ...snap });
 
     if (until === "pilot-complete" && snap.reportReady) return makeResult("pilot_complete");
-    if (until === "quarter-committed" && snap.nodesCount > baselineNodes) return makeResult("quarter_committed");
+    if (until === "quarter-committed" && snap.lastSettlement > baselineNodes) return makeResult("quarter_committed");
     if (until === "all-decisions" && snap.decisionRound) {
       if (snap.decisionRound.frozen) return makeResult("already_frozen");
       if (snap.decisionRound.total > 0 && snap.decisionRound.pending === 0) return makeResult("all_submitted");
@@ -240,8 +256,13 @@ async function runDirectoryTrigger() {
       if (Date.parse(snap.activityRound.deadline) <= nowMs) return makeResult("deadline_reached");
     }
     if (until === "any-milestone") {
-      if (snap.reportReady) return makeResult("pilot_complete");
-      if (snap.nodesCount > baselineNodes) return makeResult("quarter_committed");
+      const currentRun = readHostRun(dir);
+      if (currentRun?.status === "pilot_complete" &&
+          (baselineRun?.run_id !== currentRun.run_id || baselineRun?.status === "running")) return makeResult("pilot_complete");
+      if (snap.reportReady && snap.reportRevision !== baseline.reportRevision &&
+          (!currentRun || currentRun.status === "pilot_complete")) return makeResult("pilot_complete");
+      if (snap.lastSettlement > baselineNodes) return makeResult("quarter_committed");
+      if (snap.nodesCount > baselineNodes) return makeResult("timeline_changed");
       if (
         snap.activityRound &&
         snap.activityRound.activity_round_id !== baselineActDoneKey &&

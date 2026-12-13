@@ -1,10 +1,55 @@
 import { z } from "zod";
 import { decisionCommandSchema } from "./decision-preflight.js";
+import type { BriefingPacket, DecisionIntent, SubmissionItem } from "./contracts.js";
+
+export const classificationSchema = z.strictObject({
+  kind: z.enum(["execute", "case", "report", "stance", "maintain", "unclear"]),
+  basis: z.string().trim().min(1).max(8000),
+  ambiguity: z.string().trim().min(1).max(8000).optional(),
+  target_id: z.string().trim().min(1).max(160).optional(),
+});
+
+// 只识别整句，避免把「维持…不变，同时拨款」或夹带的结构化命令当成纯表态。
+export function explicitRateHold(item: SubmissionItem): boolean {
+  if (item.structured) return false;
+  const text = item.raw_order.replace(/\s+/gu, "");
+  return /^(?:维持|保持)(?:[A-Z]{2,5})?(?:现行|当前)?(?:月度?|年度?)?(?:政策)?利率(?:为|在)?(?:policy_rate=)?(?:\d+(?:\.\d+)?[%％]?)?(?:[（(]约?合?年化\d+(?:\.\d+)?[%％][）)])?不变(?:[，,。](?:本回合|本期|本月)?暂?不调整)?[。.]?$/u.test(text);
+}
+
+/** Independent suggestion for the host. Never overwrite the seat's original text or classification. */
+export function suggestDecisionIntent(item: SubmissionItem): DecisionIntent {
+  const basis = item.raw_order.trim();
+  if (item.structured?.op_type === "RecordSupport" &&
+      ["oppose", "withdraw", "decline"].includes(item.structured.payload.stance)) return { kind: "execute", basis };
+  if (/否决|不同意|不批准|反对|拒绝|不得|禁止/u.test(basis)) return { kind: "stance", basis };
+  if (explicitRateHold(item)) return { kind: "maintain", basis };
+  if (/维持(?:现状|原状|当前|现行)|暂不(?:调整|改变|变动|加税|执行)|保持.{0,10}不变|按兵不动/u.test(basis)) {
+    return { kind: "maintain", basis };
+  }
+  if (item.structured) return { kind: "execute", basis };
+  if (/调查|补报|汇报|报告|呈报|上报|报送|清查|核查/u.test(basis)) return { kind: "report", basis };
+  if (/任免|任命|提名|继任|罢免|替换|立案|议案|动议|提交.{0,10}(?:讨论|审议)/u.test(basis)) return { kind: "case", basis };
+  if (/调整|执行|调[高低整升降]|增[加发]|提高|降低|下调|上调|支付|拨款|转账|采购|征收|调拨|注资|利率|税率|划拨/u.test(basis)) {
+    return { kind: "execute", basis };
+  }
+  return { kind: "unclear", basis, ambiguity: "需主持核实条款性质和办理去向" };
+}
 
 export function decisionEffectiveMonth(item: { readonly effective_month?: string | undefined; readonly raw_order: string }): string | undefined {
   if (item.effective_month) return item.effective_month;
   const date = /(?:自|从)\s*(\d{4})\s*年\s*(\d{1,2})\s*月/u.exec(item.raw_order);
   return date && Number(date[2]) >= 1 && Number(date[2]) <= 12 ? date[1] + "-" + date[2]!.padStart(2, "0") : undefined;
+}
+
+/** 子步从经济期初起算，期内人事节点只改变决策日。结算日所在月份属于下一期。 */
+export function decisionSubstep(month: string, window: Pick<BriefingPacket, "sim_date" | "economy_start_date" | "settlement_date">,
+  rulesVersion: string): 1 | 2 | 3 | undefined {
+  const start = window.economy_start_date ?? window.sim_date;
+  if (month < window.sim_date.slice(0, 7) || (window.settlement_date && month >= window.settlement_date.slice(0, 7))) return;
+  const elapsed = (Number(month.slice(0, 4)) - Number(start.slice(0, 4))) * 12 +
+    Number(month.slice(5, 7)) - Number(start.slice(5, 7));
+  if (rulesVersion !== "dynamic-market-v2") return month === window.sim_date.slice(0, 7) ? 1 : undefined;
+  if (elapsed === 0 || elapsed === 1 || elapsed === 2) return (elapsed + 1) as 1 | 2 | 3;
 }
 
 const id = z.string().min(1).max(160);
@@ -13,6 +58,7 @@ export const decisionIntentSchema = z.strictObject({
   rationale: z.string().max(8000).optional(),
   items: z.array(z.strictObject({
     item_id: id, raw_order: z.string().min(1).max(8000), mode_hint: z.enum(["strict", "best_effort"]).optional(),
+    intent: classificationSchema.optional(),
     structured: decisionCommandSchema.optional(),
     effective_month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/u).optional(),
     depends_on: z.array(id).min(1).max(20).optional(),

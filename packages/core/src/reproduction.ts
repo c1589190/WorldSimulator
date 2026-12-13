@@ -1,3 +1,4 @@
+import { recentMean } from "./economic-signal.js";
 import { isEffective } from "./authority.js";
 import { SKILL_ORDER, type Id, type Pop, type ProductionUnit, type Recipe } from "./domain.js";
 import { depositCash, requirePool, spendableMoney, transferMoney } from "./finance.js";
@@ -294,9 +295,14 @@ export function deriveClasses(world: WorldState): void {
     pop.income_history = [...pop.income_history, {
       claim_income: pop.tick_claim_income, wage_income: pop.tick_wage_income, operating_income: pop.tick_operating_income,
     }].slice(-4);
-    const income = pop.income_history.reduce((sum, row) => sum + row.claim_income + row.wage_income + row.operating_income, 0);
-    const wages = pop.income_history.reduce((sum, row) => sum + row.wage_income, 0);
-    const claimsIncome = pop.income_history.reduce((sum, row) => sum + row.claim_income, 0);
+    const n = pop.income_history.length;
+    const weighted = world.signal_version === "weighted-v1";
+    const income = weighted ? n * recentMean(pop.income_history.map(r => r.claim_income + r.wage_income + r.operating_income), world.signal_version)
+      : pop.income_history.reduce((sum, row) => sum + row.claim_income + row.wage_income + row.operating_income, 0);
+    const wages = weighted ? n * recentMean(pop.income_history.map(r => r.wage_income), world.signal_version)
+      : pop.income_history.reduce((sum, row) => sum + row.wage_income, 0);
+    const claimsIncome = weighted ? n * recentMean(pop.income_history.map(r => r.claim_income), world.signal_version)
+      : pop.income_history.reduce((sum, row) => sum + row.claim_income, 0);
     const rentsOut = funds.some(fund => fund.capacity > 0 && fund.owner_id === pop.id && fund.operator_id !== pop.id);
     const own = funds.filter(fund => fund.owner_id === pop.id && fund.capacity > 0)
       .reduce((sum, fund) => sum + fund.capacity * fund.valuation_per_unit, 0);

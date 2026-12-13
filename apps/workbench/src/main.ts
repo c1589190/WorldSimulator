@@ -406,6 +406,7 @@ function attach(map: MapSubstrate) {
   function openHost() {
     if (live?.status?.audience !== "host" || live.selected) return;
     windows.show("adjudication-window");
+    live.panels?.refreshHost();
   }
 
   function openDecisions(seat?: string) {
@@ -881,7 +882,17 @@ function attach(map: MapSubstrate) {
     });
     if (live !== session || session.reads !== serial) return;
     drawScene(picture);
-    session.panels ??= mountDashboard(session.client, picture.map.audience, branch => { void connect(session.client.inBranch(branch)); });
+    session.panels ??= mountDashboard(session.client, picture.map.audience, branch => { void connect(session.client.inBranch(branch)); },
+      (country, matter, jurisdiction) => {
+        if (live !== session || session.selected) return;
+        const url = new URL(window.location.href);
+        toggleParam(url, "matter", matter);
+        toggleParam(url, "jurisdiction", jurisdiction);
+        window.history.replaceState(null, "", url);
+        windows.hide("adjudication-window");
+        session.countryKey = "";
+        openCountry(country, matter ? "legislature" : "government");
+      });
     if (session.status) session.panels.update(session.status);
     timeline(session.timeline, picture.node.node_hash);
     renderCountry(session, picture);

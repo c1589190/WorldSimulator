@@ -1,4 +1,5 @@
 import { newClaim } from "./claims.js";
+import { commitmentProblem, settleCommitment, type ReserveRequest, type DrawRequest } from "./commitments.js";
 import { isEffective } from "./authority.js";
 import { applyProvinceMarkets, changeController } from "./control.js";
 import { SKILL_ORDER, type Amounts, type Id, type SkillTier } from "./domain.js";
@@ -6,13 +7,17 @@ import { spendableMoney, spendableMoneyInCurrency, transferMoney } from "./finan
 import { releaseFreightReservation } from "./freight-reservations.js";
 import { inventoryAtNode, receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import type { Journal } from "./ledger.js";
+import { allocationPaid, localAllocation } from "./local-allocation.js";
+import { outreachProblem, recordOutreach, type OutreachRequest } from "./outreach.js";
+import { positionProblem, recordPosition, type PositionRequest } from "./political-support.js";
 import { hasFreightPassage, type SeasonLogistics } from "./logistics.js";
 import { supplyStock, takeSupply, type UnitSupplyAssignment } from "./military-supply.js";
 import { applyRecruitment, planRecruitment, requirePop } from "./manpower.js";
+import { registeredService } from "./personnel-reform.js";
 import { adjustForcePersonnel } from "./military-formation.js";
 import { freightLocation, usesNodeFreight } from "./node-freight.js";
 import { marketUnitCurrency, resolveMarketDecree, type MarketDecree } from "./market-decree.js";
-import { sameCurrency } from "./monetary.js";
+import { actorCurrency, quantizeMoney, sameCurrency } from "./monetary.js";
 import type { FxPressure } from "./portfolio-exchange.js";
 import { cancelProject } from "./projects.js";
 import { executeCurrencyExchange } from "./settlement.js";
@@ -27,6 +32,11 @@ import { DependencyError, dependencyOrder } from "./dependency-order.js";
 export type ApplyPhase = "pre_stage1" | "stage4_logistics" | "post_stage6";
 
 type Payloads = {
+  RecordSupport: PositionRequest;
+  RecordOutreach: OutreachRequest;
+  ReserveCommitment: ReserveRequest;
+  PayCommitment: DrawRequest;
+  ReleaseCommitment: DrawRequest;
   AdjustClimate: { readonly climate_factor: number };
   SetMandateActive: { readonly active: boolean };
   SetController: { readonly controller: Id; readonly market_zone_id: Id | null };
@@ -106,6 +116,7 @@ export type WorldCommand = { [Kind in CommandKind]: CommandBase & {
 } }[CommandKind];
 
 export interface CommandContext {
+  readonly original_quantities?: Readonly<Record<Id, number>>;
   readonly seats: Readonly<Record<Id, {
     readonly operator_id: Id;
     readonly actor_ids: readonly Id[];
@@ -119,6 +130,8 @@ export interface CommandContext {
     readonly op_type: CommandKind;
     readonly target_id: Id;
     readonly effective_tick: number;
+    readonly apply_phase?: ApplyPhase;
+    readonly economic_substep?: 1 | 2 | 3;
     readonly payload: Payloads[CommandKind];
   }>>;
 }
@@ -137,6 +150,9 @@ export interface CommandReceipt {
 }
 
 const actions = {
+  RecordSupport: "record_support",
+  RecordOutreach: "record_outreach",
+  ReserveCommitment: "political_commitment", PayCommitment: "political_commitment", ReleaseCommitment: "political_commitment",
   AdjustClimate: "adjust_climate", SetMandateActive: "manage_mandate", SetController: "set_controller",
   MoveForce: "move_force", OccupyProvince: "occupy_province",
   TransferInventory: "transfer_inventory", RedirectUnitSupply: "transfer_inventory",
@@ -193,7 +209,16 @@ function checkControlMarket(world: WorldState, command: WorldCommand, controller
   }
 }
 
+const drawFields = { request_id: "string", commitment_id: "string", recipient: "string", purpose: "string",
+  currency: "string", qty: "number" } as const;
 const requiredFields = {
+  RecordOutreach: { id: "string", issue: "string", election: "string", district: "string", group: "string",
+    list: "string", channel: "string", crew: "string", work_record: "string", delivery_record: "string",
+    hours: "number", supplied: "number", contacts: "number", unique: "number", evidence: "string", outcome: "string" },
+  ReserveCommitment: { ...drawFields, position: "string", issue: "string", until_month: "number", revocable: "boolean" },
+  PayCommitment: drawFields, ReleaseCommitment: drawFields,
+  RecordSupport: { id: "string", issue: "string", beneficiary: "string", stance: "string", evidence: "string",
+    visibility: "string", review_month: "number", until_month: "number" },
   AdjustClimate: { climate_factor: "number" },
   SetMandateActive: { active: "boolean" },
   SetController: { controller: "string", market_zone_id: "nullable_id" },
@@ -248,7 +273,9 @@ function validatePayload(command: WorldCommand): void {
     return;
   }
   const required: Readonly<Record<Id, string>> = requiredFields[command.op_type];
-  const optional: Readonly<Record<Id, string>> = command.op_type === "TransferInventory"
+  const optional: Readonly<Record<Id, string>> = command.op_type === "RecordSupport" ? { previous: "string" } :
+    command.op_type === "RecordOutreach" ? { offset: "number", service_record: "string", payment_request: "string" } :
+    command.op_type === "TransferInventory"
     ? { from_reserve: "boolean", to_reserve: "boolean", from_node_id: "string", to_node_id: "string",
       earliest_departure_month: "number", latest_arrival_month: "number", purpose: "string",
       from_force_id: "string", to_force_id: "string" }
@@ -283,7 +310,7 @@ function validatePayload(command: WorldCommand): void {
 }
 
 export class CommandGate {
-  static validate(world: WorldState, command: WorldCommand, context: CommandContext): void {
+  static validate(world: WorldState, command: WorldCommand, context: CommandContext, allocationVersion: 1 | 2 = 2) {
     const claim = command.authority_claim;
     if (
       typeof command.cmd_id !== "string" || !command.cmd_id ||
@@ -293,13 +320,29 @@ export class CommandGate {
       !["strict", "best_effort"].includes(command.quantity_policy) || claim.effective_tick !== world.tick
     ) reject(command, "invalid_input", "命令契约或生效期无效");
     validatePayload(command);
+    if (command.op_type === "RecordOutreach") {
+      if (!claim.mandate_id || command.source_type === "scenario_event") reject(command, "unauthorized", "活动登记需要正式委托");
+      const problem = outreachProblem(world, claim.target_id, command.payload);
+      if (problem) reject(command, "invalid_input", problem);
+    }
+    if (command.op_type === "RecordSupport") {
+      if (!claim.mandate_id || command.source_type === "scenario_event" || world.economy_month === undefined) {
+        reject(command, "unauthorized", "正式立场需要有效代表权和自然月");
+      }
+      const problem = positionProblem(world, claim.target_id, command.payload);
+      if (problem) reject(command, "invalid_input", problem);
+    }
 
     if (command.source_type === "scenario_event") {
+      if ("request_id" in command.payload) reject(command, "unauthorized", "剧本事件不能替代主体出资授权");
       const event = lookup(context.scenario_events ?? {}, command.source_ruling_id);
       if (
         claim.seat_id !== null || !event || event.operator_id !== claim.operator_id ||
         event.actor_id !== claim.actor_id || event.principal_id !== claim.principal_id ||
         event.op_type !== command.op_type || event.target_id !== claim.target_id || event.effective_tick !== world.tick ||
+        (event.apply_phase !== undefined && (command.quantity_policy !== "strict" || command.requires_commands?.length ||
+          event.apply_phase !== command.apply_phase ||
+          (event.economic_substep ?? 1) !== (command.economic_substep ?? 1))) ||
         canonicalizeJson(event.payload) !== canonicalizeJson(command.payload)
       ) reject(command, "unauthorized", "剧本事件授权不匹配");
       if (claim.mandate_id === null) return;
@@ -322,16 +365,35 @@ export class CommandGate {
       !grant || !isEffective(grant, world.tick) || grant.principal_id !== claim.principal_id ||
       grant.agent_id !== claim.actor_id || grant.target_ref !== claim.target_id || grant.action !== action
     ) reject(command, "unauthorized", "行动权源、动作或客体不匹配");
+    if (command.op_type === "ReserveCommitment" || command.op_type === "PayCommitment" || command.op_type === "ReleaseCommitment") {
+      const original = lookup(context.original_quantities ?? {}, command.cmd_id);
+      if (original !== undefined && (!Number.isFinite(original) || original < command.payload.qty)) {
+        reject(command, "invalid_input", "限批不能增加原申请");
+      }
+      const problem = commitmentProblem(world, command, grant, original);
+      if (problem) reject(command, "unauthorized", problem);
+    }
     if (world.monetary && command.op_type === "TransferMoney") {
       const payer = lookup(world.actors, claim.target_id);
       const payee = lookup(world.actors, command.payload.recipient);
       if (payer && payee && !sameCurrency(world, payer, payee)) reject(command, "invalid_input", "跨币拨款须使用专门清算契约");
     }
     if (command.op_type === "TransferMoney" && grant.id.startsWith("allocation/")) {
+      if (allocationVersion === 2) {
+        const allocation = localAllocation(world, claim.target_id, { mandate: grant.id });
+        if (!allocation || allocation.recipient.id !== command.payload.recipient) {
+          reject(command, "unauthorized", "地方预算未生效或拨款受方不匹配");
+        }
+        const approved = quantizeMoney(world, actorCurrency(world, allocation.recipient),
+          Math.min(command.payload.qty, allocation.remaining), "floor").qty;
+        if (command.quantity_policy === "strict" && command.payload.qty > approved + QUANTITY_EPSILON) {
+          reject(command, "insufficient_quantity", "拨款超过剩余额度或无法按货币最小单位全额支付");
+        }
+        return { ...allocation, approved };
+      }
       const obligation = Object.values(world.politics?.matters ?? {}).flatMap(matter => matter.offers)
         .find(offer => offer.mandate === grant.id);
-      const used = world.op_log.filter(entry => entry.mandate_id === grant.id && entry.op_type === "TransferMoney")
-        .reduce((total, entry) => total + Number(entry.payload.applied_qty ?? 0), 0);
+      const used = allocationPaid(world, grant.id);
       if (!obligation || obligation.recipient !== command.payload.recipient || used + command.payload.qty > obligation.amount + QUANTITY_EPSILON) {
         reject(command, "unauthorized", "拨款受方不匹配或超过剩余额度");
       }
@@ -342,8 +404,9 @@ export class CommandGate {
 export function executeCommand(
   world: WorldState, command: WorldCommand, context: CommandContext, journal: Journal,
   substrate?: MapTopology, logistics?: SeasonLogistics, fxPressures?: FxPressure[], fiscalCommandVersion?: 2,
+  allocationVersion: 1 | 2 = 2,
 ): CommandReceipt {
-  CommandGate.validate(world, command, context);
+  const allocation = CommandGate.validate(world, command, context, allocationVersion);
   const target = command.authority_claim.target_id;
   const payload = command.payload;
   const requested = "qty" in payload && typeof payload.qty === "number" ? payload.qty :
@@ -352,6 +415,17 @@ export function executeCommand(
   let applied = requested;
   const details: JsonObject = { ...(payload as unknown as JsonObject), target_id: target };
   switch (command.op_type) {
+    case "ReserveCommitment":
+    case "PayCommitment":
+    case "ReleaseCommitment":
+      applied = settleCommitment(world, command, journal, details, lookup(context.original_quantities ?? {}, command.cmd_id));
+      break;
+    case "RecordOutreach":
+      Object.assign(details, recordOutreach(world, target, command.cmd_id, command.payload));
+      break;
+    case "RecordSupport":
+      Object.assign(details, recordPosition(world, command));
+      break;
     case "AdjustClimate": {
       const { climate_factor } = command.payload;
       finiteQuantity(climate_factor, "气候系数");
@@ -556,7 +630,10 @@ export function executeCommand(
     case "TransferMoney": {
       const payer = requireEntry(world.actors, target, "付款账户");
       const payee = requireEntry(world.actors, command.payload.recipient, "收款账户");
-      applied = transferMoney(world, payer, payee, requested, "transfer", journal, command.cmd_id);
+      const due = allocation?.approved ?? requested;
+      if (allocation) Object.assign(details, { matter_id: allocation.matter, revision: allocation.revision,
+        commitment_id: allocation.offer.id, remaining_before: allocation.remaining, month: economicTick(world) });
+      applied = transferMoney(world, payer, payee, due, "transfer", journal, command.cmd_id);
       break;
     }
     case "SwitchRecipe": {
@@ -661,7 +738,9 @@ export function executeCommand(
       const force = requireEntry(world.military_forces, target, "兵员编制");
       const source = requirePop(world, force.pop_id);
       const tier = force.skill_tier;
-      applied = Math.min(requested, force.headcount);
+      const gov = lookup(world.government?.countries ?? {},force.country_id);
+      const registered = gov ? registeredService(gov,force.id) : 0;
+      applied = Math.min(requested, Math.max(0,force.headcount - registered));
       if (applied <= 0) break;
       adjustForcePersonnel(force, -applied);
       source.alloc_military[tier] -= applied;
@@ -979,15 +1058,16 @@ export function executeCommand(
     reject(command, "insufficient_quantity", `申请 ${requested}，可执行 ${applied}`);
   }
   const status = applied <= 0 ? "no_effect" : requested - applied > QUANTITY_EPSILON ? "partially_applied" : "applied";
+  const requested_qty = "commitment_id" in payload ? lookup(context.original_quantities ?? {}, command.cmd_id) ?? requested : requested;
   const receipt: CommandReceipt = {
     cmd_id: command.cmd_id, source_ruling_id: command.source_ruling_id,
-    effective_tick: world.tick, apply_phase: command.apply_phase, requested_qty: requested,
-    approved_qty: requested, applied_qty: applied, status, details,
+    effective_tick: world.tick, apply_phase: command.apply_phase, requested_qty,
+    approved_qty: allocation?.approved ?? requested, applied_qty: applied, status, details,
   };
   world.op_log.push({
     op_id: command.cmd_id, tick: world.tick, actor_id: command.authority_claim.actor_id,
     mandate_id: command.authority_claim.mandate_id, op_type: command.op_type, summary: status,
-    payload: { ...details, requested_qty: requested, applied_qty: applied, source_ruling_id: command.source_ruling_id },
+    payload: { ...details, requested_qty, ...("commitment_id" in payload && { approved_qty: requested }), applied_qty: applied, source_ruling_id: command.source_ruling_id },
   });
   return receipt;
 }

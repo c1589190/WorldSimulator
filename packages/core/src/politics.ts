@@ -135,7 +135,7 @@ export interface PoliticalMatter {
 
 export interface Formation {
   country: Id;
-  appointments: { office: Id; appointment: Id; person: Id }[];
+  appointments: { office: Id; appointment: Id; person: Id; hours?: number }[];
   grants: PoliticalGrant[];
   revoke: Id[];
 }
@@ -224,6 +224,8 @@ export interface ElectedSeat {
 }
 
 export interface Election {
+  reach?: import("./outreach.js").ReachRule;
+  frozen_reach?: ReturnType<typeof import("./outreach.js").freezeReach>;
   id: Id;
   title: string;
   jurisdiction: Id;
@@ -249,6 +251,7 @@ export interface Election {
   certified?: string;
   seated?: string;
   evidence: { revision: number; date: string; ballots: DistrictBallots[]; results: ElectedSeat[]; source: string; rule: ElectionRule;
+    frozen_reach?: Election["frozen_reach"];
     signals?: CampaignSignal[]; candidates?: Candidate[]; groups?: Electorate[]; districts?: ElectionDistrict[]; seed?: string }[];
 }
 
@@ -277,7 +280,7 @@ export type PoliticalAction =
   | { kind: "count_vote"; matter: Id }
   | { kind: "enact_matter"; matter: Id }
   | { kind: "record_maintenance"; matter: Id; offer: Id; status: "verified" | "missed"; source: string }
-  | { kind: "announce"; election: Omit<Election, "phase" | "results" | "certified" | "seated" | "evidence" | "revision"> }
+  | { kind: "announce"; election: Omit<Election, "frozen_reach" | "phase" | "results" | "certified" | "seated" | "evidence" | "revision"> }
   | { kind: "nominate"; election: Id; candidates: Candidate[] }
   | { kind: "election_input"; election: Id; ballots?: DistrictBallots[]; archived_awards?: ElectedSeat[]; groups?: Electorate[];
       signals?: CampaignSignal[]; seed?: string; coverage?: Election["coverage"]; national_total?: number; official_lists?: Election["official_lists"] }

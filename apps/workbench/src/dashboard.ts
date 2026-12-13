@@ -1,4 +1,5 @@
 import { mountDecisionWorkflow } from "./decision-workflow.js";
+import { mountAdjudication } from "./political-adjudication.js";
 import type { CanonicalWorldSnapshot, WorldCommand } from "@worldsim/core";
 import { text } from "./atlas-windows.js";
 import type {
@@ -47,13 +48,14 @@ function selectOptions(element: HTMLSelectElement, options: ReadonlyArray<{ id: 
 
 function draftFrom(input: AdjudicationInput): TurnBundle {
   return {
-    ...input.anchor, bundle_id: `workbench/${input.anchor.turn}`, rules_version: "workbench@0.1.0", gm_mode: "llm",
-    loaded_skills: ["gm-turn-adjudication@0.2.0"],
+    ...input.anchor, bundle_id: `workbench/${input.anchor.turn}`, rules_version: input.economy_rules_version ?? "workbench@0.1.0",
+    gm_mode: "human", loaded_skills: [],
     frozen_submission_hashes: input.submissions.map(record => record.content_hash), rulings: [], commands: [],
   };
 }
 
-export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["audience"], onFork: (branch: string) => void) {
+export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["audience"], onFork: (branch: string) => void,
+  openCountry: (country: string, matter?: string, jurisdiction?: string) => void = () => {}) {
   const subscription = new AbortController();
   const listen = (node: HTMLElement, type: string, handler: () => unknown) =>
     node.addEventListener(type, handler, { signal: subscription.signal });
@@ -82,6 +84,36 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   let revision = "";
   let busy = false;
   let digest: string | undefined;
+  let dirty = false;
+  let loadedReview: string | undefined;
+  const desk = isHost ? mountAdjudication(byId("political-adjudication"), client, {
+    openCountry,
+    outbox() { void workflow?.refresh(true); byId("host-workflow").scrollIntoView({ block: "start" }); },
+    attach(uses, mode) {
+      if (!input.value) return;
+      const draft = parseBundle();
+      const preserveEdits = dirty;
+      input.value = JSON.stringify({ ...draft, bundle: { ...draft.bundle, gm_mode: mode,
+        skill_uses: uses, loaded_skills: uses.map(use => use.name + "@" + use.version) } }, null, 2);
+      input.dispatchEvent(new Event("input"));
+      dirty = preserveEdits;
+    },
+    edited: () => dirty,
+    load(current, explicit) {
+      if (explicit) dirty = false;
+      digest = undefined;
+      if (!dirty && current && status?.round?.frozen && current.base_node_hash === status.node_hash) {
+        if (explicit || current.review_digest !== loadedReview) {
+          loadedReview = current.review_digest;
+          input.value = JSON.stringify({ bundle: current.bundle, rules: current.rules }, null, 2);
+          renderConflicts(current.bundle.commands);
+        }
+        if (!current.stale && current.decision?.decision === "approve") digest = current.bundle_digest;
+        if (explicit) input.focus();
+      }
+      toggle();
+    },
+  }) : undefined;
   const isActive = () => !subscription.signal.aborted;
   turn.hidden = !isHost;
   const defaultDeadline = new Date(Date.now() + 3600_000 - new Date().getTimezoneOffset() * 60_000);
@@ -196,6 +228,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     if (isActive()) onFork(branch);
   }));
   listen(input, "input", () => {
+    dirty = true;
     digest = undefined;
     preview.replaceChildren();
     try { renderConflicts(parseBundle().bundle.commands ?? []); }
@@ -212,7 +245,12 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     const result = await client.call<TurnPreviewResult>("simulate_turn", draft);
     if (!isActive() || input.value !== textAtPreview || status?.node_hash !== base.node_hash) return;
     renderPreview(result, base.snapshot);
-    if (result.kind === "valid") digest = result.bundle_digest;
+    if (result.kind === "valid") {
+      if (result.review_digest) {
+        dirty = false;
+        await desk?.refresh();
+      } else digest = result.bundle_digest;
+    }
   }));
   listen(publish, "click", () => run(async () => {
     if (!digest) return;
@@ -230,6 +268,8 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     if (revision !== key) {
       revision = key;
       digest = undefined;
+      loadedReview = undefined;
+      dirty = false;
       input.value = "";
       preview.replaceChildren();
       groups.replaceChildren();
@@ -251,6 +291,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
         if (isActive() && revision === key) turnStatus.textContent = error instanceof Error ? error.message : "时间线读取失败";
       });
     }
+    desk?.update(next);
     toggle();
   }
 
@@ -265,9 +306,11 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
   }
   return {
     update,
+    refreshHost() { void desk?.refresh(); void workflow?.refresh(); },
     setSeatPage(page: "tasks" | "messages") { workflow?.setSeatPage(page); },
     close() {
       subscription.abort();
+      desk?.close();
       workflow?.close();
       turn.hidden = true;
       reset();

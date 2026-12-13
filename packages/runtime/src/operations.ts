@@ -1,6 +1,8 @@
+import { regionalPlanSchema } from "./regions.js";
 import { governmentChangeSchema, governmentStepSchema } from "./government-schema.js";
 import { politicalInputSchema, voteRuleSchema } from "./political-schema.js";
 import type { GovernmentChange, PoliticalInput } from "@worldsim/core";
+import { checklistSchema, configureSchema, confirmationSchema, modelSourceSchema, reviewSchema, routeSchema, skillUseSchema } from "./adjudication-schema.js";
 import { decisionIntentSchema } from "./decision-intent.js";
 import { preflightInputSchema } from "./decision-preflight.js";
 import { agreementTermsSchema } from "./trade-agreement-schema.js";
@@ -9,6 +11,7 @@ import type { ScenarioEvent, TurnBundle, TurnRules } from "./contracts.js";
 import type { CampaignRuntime } from "./service.js";
 import { RuntimeError } from "./visibility.js";
 import { freightSections } from "./freight-view.js";
+import { receiptSections } from "./receipt-page.js";
 import { transportModes, transportPurposes, transportRanges, transportSections } from "./transport-view.js";
 import { mapAuditSchema, mapChangeSchema, mapCommitSchema, mapDraftRefSchema, mapInfrastructureSchema, mapPathSchema, mapPositionSchema,
   mapRegionSchema, mapSummarySchema } from "./map-schema.js";
@@ -21,13 +24,12 @@ const record = z.record(z.string(), z.unknown());
 const decision = decisionIntentSchema.extend({
   ...anchor, seat_id: id, submission_id: id,
   political_identity: z.strictObject({ office: id, appointment: id, person: id, case_id: id.optional() }).optional(),
-  model_source: z.strictObject({ requested_model: id, reported_model: id.optional(), request_id: id.optional(),
-    message_ids: z.array(id).max(100).optional(), memory_version: id.optional(), prompt_version: id.optional() }).optional(),
+  model_source: modelSourceSchema.optional(),
 });
 const bundle = z.strictObject({
   ...anchor, bundle_id: id, rules_version: id, gm_mode: z.enum(["human", "llm", "hybrid"]),
   frozen_submission_hashes: z.array(hash), loaded_skills: z.array(z.string()),
-  rulings: z.array(record), commands: z.array(record),
+  rulings: z.array(record), commands: z.array(record), skill_uses: z.array(skillUseSchema).optional(),
 });
 
 export type Role = "host" | "seat" | "spectator";
@@ -169,6 +171,20 @@ export const operations: Readonly<Record<string, Operation>> = {
   }), (r, t, a) => { r.restrictSeatViews(t, a.seat_id, a.allowed); return { seat_id: a.seat_id }; }),
   query_politics: operation(all, "读取节点上的议会、选举与职权，席位仅可读取实收材料", true, govPosition,
     (r, t, a) => r.queryPolitics(t, a)),
+  gm_confirm_regional_plan: operation(gm, "活动前按主体和事项核准本回合地方代表、交接与代管", false, regionalPlanSchema,
+    (r,t,a) => r.confirmRegionalPlan(t,a)),
+  gm_configure_adjudication: operation(gm, "提交或确认本分支的政治审签席位、代管人与规程", false, configureSchema,
+    (r, t, a) => r.configureAdjudication(t, a)),
+  gm_adjudication_status: operation(gm, "查看办理来源、议程、待办、规程记录与当前试算差异", true, atBranch,
+    (r, t, a) => r.adjudicationStatus(t, a.branch)),
+  gm_route_case: operation(gm, "按案件版本立案、合案、转询、暂缓、驳回或仅记录意见", false, routeSchema,
+    (r, t, a) => r.routeCase(t, a)),
+  gm_prepare_checklist: operation(gm, "调阅本轮初裁或试算复核材料及选用的规程正文", false, checklistSchema,
+    (r, t, a) => r.prepareChecklist(t, a)),
+  gm_confirm_checklist: operation(gm, "登记本次主持查阅的精确版本和确认标识", false, confirmationSchema,
+    (r, t, a) => r.confirmChecklist(t, a)),
+  gm_review_turn: operation(gm, "针对试算摘要明确批准、退回重算或保留待审并说明理由", false, reviewSchema,
+    (r, t, a) => r.reviewTurn(t, a)),
   gm_stage_political_agenda: operation(gm, "为获准决策人生成议事通知草稿", false,
     atBranch.extend({ matter: id, actors: z.array(id).min(1).max(128) }),
     (r, t, a) => r.stagePoliticalAgenda(t, a.branch, a.matter, a.actors)),
@@ -180,9 +196,11 @@ export const operations: Readonly<Record<string, Operation>> = {
   seat_political_inbox: operation(seat, "读取本席已获准的多身份政治待办", true, noArgs,
     (r, t) => r.seatPoliticalInbox(t)),
   seat_submit_political: operation(seat, "按实收议事通知和委托提交结构化动作", false,
-    z.strictObject({ message_id: hash, request_id: id, grant: id, input: politicalInputSchema }),
-    (r, t, a) => r.submitPolitical(t, { ...a, input: a.input as PoliticalInput })),
+    z.strictObject({ message_id: hash, request_id: id, grant: id, input: politicalInputSchema, model_source: modelSourceSchema.optional() }),
+    (r, t, a) => r.submitPolitical(t, { ...a, input: a.input as PoliticalInput } as Parameters<CampaignRuntime["submitPolitical"]>[1])),
   gm_query_government: operation(all, "按世界节点读取获准的政府编制", true, govPosition, (r, t, a) => r.queryGovernment(t, a)),
+  gm_query_personnel: operation(gm, "按历史节点核对岗位、人力、任期和指定议题的人物证据", true,
+    govPosition.extend({ country: id, person: id.optional(), issue: id.optional() }), (r,t,a) => r.queryPersonnel(t,a)),
   gm_search_government_nodes: operation(all, "查找获准的政府机构、职位、人物和政治事项", true, govPosition.extend({ query: z.string().max(160) }),
     (r, t, a) => r.searchGovernmentNodes(t, a, a.query)),
   gm_query_political_case: operation(gm, "查看政治事项的程序、证据和生效状态", true,
@@ -223,6 +241,8 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_revise_delivery_draft: operation(gm, "修改 GM 说明并保留原草稿版本", false,
     z.strictObject({ version: draftVersion, note: z.string().max(16000) }), (r, t, a) => r.reviseDelivery(t, a.version, a.note)),
   gm_cancel_delivery_draft: operation(gm, "取消指定待发版本", false, draftVersion, (r, t, a) => r.cancelDelivery(t, a)),
+  gm_publish_deliveries: operation(gm, "一次确认并投递列出的邀请、活动、简报或回执，失效项单列",
+    false, draftSelection.extend({ branch }), (r, t, a) => r.publishDeliveries(t, a.branch, a.versions)),
   gm_approve_delivery: operation(gm, "确认明确列出的草稿版本", false, draftSelection, (r, t, a) => r.approveDeliveries(t, a.versions)),
   gm_deliver: operation(gm, "将已确认版本正式发送到决策人收件箱", false, draftSelection, (r, t, a) => r.deliver(t, a.versions)),
   gm_open_intake: operation(gm, "核对投递后开放受理并设置截止", false,
@@ -259,7 +279,7 @@ export const operations: Readonly<Record<string, Operation>> = {
   seat_query_capabilities: operation(seat, "查看依照实发资料与权限计算的可用查询、节点和联系对象", true, noArgs,
     (r, t) => r.seatCapabilities(t)),
   seat_query_public_activity: operation(seat, "按本席实发活动简报查看公开机构、行情、宏观概况和班期", true,
-    atBranch.extend({ market_id: id.optional() }), (r, t, a) => r.seatPublicActivity(t, a.branch, a.market_id)),
+    atBranch.extend({ market_id: id.optional(), market_only: z.boolean().optional() }), (r, t, a) => r.seatPublicActivity(t, a.branch, a.market_id, a.market_only)),
   seat_preflight_decision: operation(seat, "按行动简报检查结构化条款的字段、单位与已公布授权", true, preflightInputSchema,
     (r, t, a) => r.preflightDecision(t, a.base_node_hash, a.command)),
   seat_context: operation(seat, "获取独立的决策上下文标识", true, noArgs, (r, t) => r.seatContext(t)),
@@ -286,17 +306,38 @@ export const operations: Readonly<Record<string, Operation>> = {
     phase_id: id, after: z.number().int().nonnegative().default(0), after_answer: z.number().int().nonnegative().optional(),
     timeout_ms: z.number().int().min(0).max(60_000).optional(),
   }), (r, t, a, context) => r.waitForSeatLetters(t, a.branch, { ...a, signal: context?.signal })),
+  gm_wait_host_events: operation(gm, "等待本次推演的新提问与阶段进度，使用返回游标继续等待", true, atBranch.extend({
+    run_id: id, timeout_ms: z.number().int().min(0).max(3_600_000).optional(),
+    cursor: z.strictObject({ campaign: hash, branch, run_id: id, question_after: z.number().int().nonnegative(),
+      history_through: z.number().int().nonnegative(), history_answers_through: z.number().int().nonnegative(), events: z.array(id).max(4096) }).optional(),
+  }), (r, t, a, context) => r.waitForHostEvents(t, a.branch, { ...a, signal: context?.signal })),
   gm_announce_mail_cutoff: operation(gm, "公告不可延长的通信收尾截止", false, atBranch.extend({
     phase_id: id, tail_ms: z.number().int().min(0).max(300_000),
   }), (r, t, a) => r.announceMailCutoff(t, a.branch, a.phase_id, a.tail_ms)),
+  gm_open_political_mail: operation(gm, "为当前已审发议题开启正式通信", false,
+    atBranch.extend({ matter: id, deadline: z.iso.datetime() }), (r,t,a) => r.openPoliticalMail(t,a.branch,a.matter,a.deadline)),
+  gm_close_political_mail: operation(gm, "结束议事通信", false, atBranch.extend({ phase_id: id }),
+    (r,t,a) => r.closePoliticalMail(t,a.branch,a.phase_id)),
+  seat_consultation_context: operation(seat, "读取本参与者的近期活动、往来与主持材料", true, noArgs,
+    (r,t) => r.consultationContext(t)),
+  seat_confirm_answers: operation(seat, "记录成功模型请求所含的答复序号", false,
+    z.strictObject({ phase_id: id, sequences: z.array(z.number().int().positive()).min(1).max(128) }),
+    (r,t,a) => r.confirmAnswers(t,a.phase_id,a.sequences)),
+  seat_wait_gm: operation(seat, "在当前通信窗口等待自己问题的新答复", true,
+    z.strictObject({ phase_id: id, question_id: id, after: z.number().int().nonnegative().default(0),
+      timeout_ms: z.number().int().min(0).max(60000) }),
+    (r,t,a,ctx) => r.waitForGmAnswer(t,{ ...a, signal: ctx?.signal })),
   seat_ask_gm: operation(seat, "向主持私密提问", false, z.strictObject({
-    request_id: id, phase_id: id, category: z.enum(["rules", "tool", "briefing", "budget"]),
+    request_id: id, phase_id: id, category: z.enum(["rules", "tool", "briefing", "inquiry", "budget"]),
     text: z.string().trim().min(1).max(8000), message_id: id.optional(),
     budget: z.strictObject({ title: z.string().trim().min(1).max(160), monthly_ceiling: z.number().positive() }).optional(),
   }), (r, t, a) => r.askGm(t, a)),
   seat_list_gm_questions: operation(seat, "读取当前参与者的提问与答复", true, z.strictObject({
-    after: z.number().int().nonnegative().optional(),
-  }), (r, t, a) => r.seatQuestions(t, a.after)),
+    after: z.number().int().nonnegative().optional(), phase_id: id.optional(),
+  }), (r, t, a) => r.seatQuestions(t, a.after, a.phase_id)),
+  seat_model_inbox: operation(seat, "一次读取未处理席间信件和本阶段新主持答复", true, z.strictObject({
+    phase_id: id, after: z.number().int().nonnegative(),
+  }), (r, t, a) => r.seatModelInbox(t, a.phase_id, a.after)),
   gm_list_questions: operation(gm, "列出当前分支的席位问答", true, atBranch, (r, t, a) => r.gmQuestions(t, a.branch)),
   seat_propose_trade_agreement: operation(seat, "提出需双方签署及 GM 审签的过境清算条款", false, z.strictObject({
     request_id: id, recipient: id, terms: agreementTermsSchema,
@@ -316,6 +357,8 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_resolve_question: operation(gm, "答复、转正式投递或延后席位提问", false, z.strictObject({
     question_id: id, request_id: id, disposition: z.enum(["answered", "forwarded", "deferred"]),
     text: z.string().trim().min(1).max(8000), draft_id: id.optional(),
+    source: z.strictObject({ kind: z.enum(["record", "interview", "report", "estimate"]),
+      origin: z.string().trim().min(1).max(500), date: z.iso.date(), revisit: z.iso.date().optional() }).optional(),
   }), (r, t, { question_id, ...resolution }) => r.resolveGmQuestion(t, question_id, resolution)),
   seat_query_scoped: operation(seat, "在本席冻结视角内查账", true, z.strictObject({
     view: z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map"]),
@@ -333,6 +376,16 @@ export const operations: Readonly<Record<string, Operation>> = {
   seat_get_history: operation(seat, "读取当前分支祖先节点上本席的简报原文", true, noArgs, (r, t) => r.history(t)),
   seat_get_receipt: operation(seat, "读取祖先节点绑定的本席确定性事实回执", true, atNode,
     (r, t, a) => r.readReceipt(t, a.node_hash)),
+  seat_query_receipt: operation(seat, "按项目、批次、续页读取本席有效实发的结算证据", true, atNode.extend({
+    section: z.enum(receiptSections).optional(), item_id: id.optional(), batch_id: id.optional(),
+    cursor: id.optional(), limit: z.number().int().min(1).max(100).optional(),
+  }), (r, t, { node_hash, ...query }) => r.modelReceiptPage(t, node_hash, query)),
+  seat_model_history: operation(seat, "获取本席有效实发的模型历史索引、回执小结及续办事项", true, z.strictObject({
+    reference: z.boolean().optional(), include_facts: z.boolean().optional(),
+  }), (r, t, a) => r.modelHistory(t, a.reference, a.include_facts)),
+  seat_model_document: operation(seat, "查阅本席有效实发的说明、战报或活动记录", true, z.strictObject({
+    message_id: id,
+  }), (r, t, a) => r.modelDocument(t, a.message_id)),
   seat_carry_items: operation(seat, "读取已实发、可在后续月份重新确认的原单条款", true, noArgs, (r, t) => r.seatCarryItems(t)),
   seat_get_narrative: operation(seat, "读取祖先节点上本席的指定战报版本", true,
     z.strictObject({ node_hash: hash, version: z.number().int().positive() }), (r, t, a) => r.readNarrative(t, a.node_hash, a.version)),
@@ -342,6 +395,7 @@ export const operations: Readonly<Record<string, Operation>> = {
       deadline: z.iso.datetime(),
       seat_ids: z.array(id).min(1).max(200).optional(),
       include_political_actors: z.boolean().optional(),
+      notes: z.record(id,z.string().max(16000)).optional(),
       auto_deliver: z.boolean().optional(),
     }),
     (r, t, a) => r.openActivityRound(t, a.branch, a)),
@@ -375,14 +429,7 @@ export const operations: Readonly<Record<string, Operation>> = {
           visibility: z.enum(["public", "direct", "gm_only"]),
         })).max(12),
         summary: z.string().max(1000).optional(),
-        model_source: z.strictObject({
-          requested_model: id,
-          reported_model: id.optional(),
-          request_id: id.optional(),
-          message_ids: z.array(id).max(100).optional(),
-          memory_version: id.optional(),
-          prompt_version: id.optional(),
-        }).optional(),
+        model_source: modelSourceSchema.optional(),
       }),
     }),
     (r, t, a) => r.submitActivity(t, a.activity as Parameters<CampaignRuntime["submitActivity"]>[1])),

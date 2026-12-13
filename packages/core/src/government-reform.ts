@@ -1,3 +1,8 @@
+import { activeAppointment, isPoliticalDate, requireRule } from "./government-rules.js";
+export { GovernmentError, activeAppointment, isPoliticalDate } from "./government-rules.js";
+import { commitmentAccounts } from "./commitments.js";
+import { effectiveFiscalMonth, scheduleFiscalChange } from "./period-state.js";
+import { applyPersonnel, validatePersonnel } from "./personnel-reform.js";
 import { applyPoliticalActions } from "./political-reform.js";
 import type { Government, GovernmentAppointment, GovernmentCase, GovernmentChange, GovernmentEffect, GovernmentNode,
   GovernmentOperation, GovernmentPower, GovernmentProcedureStep, GovernmentRegister, GovernmentVote, PoliticalRole } from "./government.js";
@@ -6,33 +11,11 @@ import type { CountryEconomicRegime } from "./state-economy.js";
 import { copyWorld, lookup, orderedValues } from "./state.js";
 
 type ReadGovernment = NonNullable<CanonicalWorldSnapshot["government"]>["countries"][string];
-type ReadAppointment = ReadGovernment["appointments"][string];
 type ReadCase = ReadGovernment["cases"][string];
-
-export class GovernmentError extends Error {
-  constructor(readonly field: string, message: string) {
-    super(message);
-    this.name = "GovernmentError";
-  }
-}
-
-function requireRule(condition: unknown, field: string, message: string): asserts condition {
-  if (!condition) throw new GovernmentError(field, message);
-}
 
 function emptyGovernment(country: string): Government {
   return { country, legacy_seats: [], nodes: {}, people: {}, appointments: {}, relations: {},
     powers: {}, procedures: {}, cases: {}, successions: [], mandate_sources: {} };
-}
-
-export function isPoliticalDate(date: string): boolean {
-  const parsed = new Date(date);
-  return /^\d{4}-\d{2}-\d{2}$/u.test(date) && !Number.isNaN(+parsed) && parsed.toISOString().slice(0, 10) === date;
-}
-
-export function activeAppointment(government: ReadGovernment, office: string, date: string): ReadAppointment | undefined {
-  return Object.values(government.appointments).find(item => item.office === office &&
-    item.from <= date && (item.until === undefined || date < item.until));
 }
 
 export function politicalCaseStatus(record: ReadCase, date: string): "pending" | "rejected" | "passed" | "applied" | "expired" | "handover" {
@@ -176,6 +159,8 @@ function validateAppointments(government: Government): void {
       (item.kind === "vacant" ? item.person === null : item.person && lookup(government.people, item.person)) &&
       (item.kind !== "acting" || (item.until && item.powers?.length)),
     `appointment/${item.id}`, "任职者、日期、代理权限或职务无效");
+    requireRule(item.hours === undefined || (item.kind !== "vacant" && Number.isSafeInteger(item.hours) && item.hours > 0),
+      `appointment/${item.id}`, "只有在任者可分配正整数工时");
     if (item.until === item.from) continue;
     const entries = offices.get(item.office) ?? [];
     entries.push(item);
@@ -258,11 +243,14 @@ function retireNode(government: Government, operation: Extract<GovernmentEffect,
   target.operational = false;
 }
 
-export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: GovernmentChange): CanonicalWorldSnapshot {
+/** 运行时传入当期起始日。null 仅供旧档重放，省略参数供独立建制使用。 */
+export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: GovernmentChange, periodStart?: string | null): CanonicalWorldSnapshot {
   const change = JSON.parse(canonicalizeJson(input)) as GovernmentChange;
   requireRule(isPoliticalDate(change.date) && change.reason.trim() && change.evidence.source.trim(),
     "change", "需要有效政治日期、依据和原因");
   const world = copyWorld(snapshot);
+  const first = periodStart ? effectiveFiscalMonth(world, periodStart, change.date) : undefined;
+  const next = (world.economy_month ?? world.tick * 3) + 1;
   if (change.political?.length && !change.operations.length) {
     applyPoliticalActions(world, change.country, change.date, change.evidence.source, change.political);
     return world;
@@ -356,8 +344,15 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         else if (item.access !== undefined) node.access = item.access;
         break;
       }
+      case "register_pool": case "identify_person": case "record_connection": case "end_connection":
+      case "move_person": case "move_group":
+        requireRule((item.kind !== "move_person" && item.kind !== "move_group") || enacted, "personnel", "人员流动须先经批准程序");
+        applyPersonnel(world,government,item,change);
+        break;
       case "put_person": government.people[item.person.id] = item.person; break;
       case "assign": {
+        const profile = item.appointment.person && lookup(government.personnel?.profiles ?? {},item.appointment.person);
+        requireRule(!profile || profile.status === "available", "person/" + item.appointment.person, "暂离或退出人员不能在任");
         requireRule(!lookup(government.appointments, item.appointment.id) && item.appointment.from === change.date &&
           isActiveNode(government, item.appointment.office), `appointment/${item.appointment.id}`, "任职编号、职位或生效日无效");
         government.appointments[item.appointment.id] = item.appointment;
@@ -422,13 +417,21 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
           mandate.starts_at_tick >= world.tick &&
           (mandate.ends_before_tick === null || mandate.ends_before_tick > mandate.starts_at_tick),
         `mandate/${mandate.id}`, "授权须有批准依据、有效受托主体和正确生效期");
+        if (periodStart !== null && mandate.action === "political_commitment") {
+          const terms = commitmentAccounts(world, mandate)?.terms;
+          const from = first ?? next;
+          requireRule(terms && terms.issue?.trim() && terms.purpose?.trim() && typeof terms.revocable === "boolean" &&
+            Number.isSafeInteger(terms.until_month) && terms.until_month > from &&
+            Number.isFinite(mandate.params.maximum) && mandate.params.maximum! > 0,
+            "mandate/" + mandate.id, "出资授权的账户、原币、上限或有效期不符");
+          world.mandates[mandate.id] = { ...mandate, commitment_from_month: from };
+        } else world.mandates[mandate.id] = mandate;
         const previousOffice = government.mandate_sources[mandate.id]?.office;
         if (previousOffice && previousOffice !== item.office) {
           const priorAccess = government.nodes[previousOffice]?.access;
           if (priorAccess) priorAccess.mandate_ids = priorAccess.mandate_ids.filter(id => id !== mandate.id);
         }
         if (office?.access && !office.access.mandate_ids.includes(mandate.id)) office.access.mandate_ids.push(mandate.id);
-        world.mandates[mandate.id] = mandate;
         government.mandate_sources[mandate.id] = { case_id: enacted.id, ...(item.office ? { office: item.office } : {}) };
         break;
       }
@@ -447,32 +450,50 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         const treasury = lookup(world.actors, item.tax_code.treasury_id);
         requireRule((enacted || change.mode === "initialize") && treasury?.actor_type === "organization" && treasury.country_id === change.country,
           "state_economy/tax_code", "税法变更须经批准程序且国库账户属于本国");
-        ensureRegime(world, change.country).tax_code = JSON.parse(canonicalizeJson(item.tax_code));
+        const regime = ensureRegime(world, change.country);
+        if (first !== undefined) scheduleFiscalChange(regime, first, next, { kind: "tax", month: first, value: item.tax_code });
+        else regime.tax_code = JSON.parse(canonicalizeJson(item.tax_code));
         break;
       }
       case "enact_budget": {
-        const previous = world.state_economy?.[change.country]?.budget;
+        const regime = ensureRegime(world, change.country);
+        const month = item.budget?.effective_from_month ?? first ?? next;
+        const previous = regime.pending_fiscal?.slice().reverse().find(row => row.kind === "budget" && row.month <= month);
+        const priorBudget = previous?.kind === "budget" ? previous.value : regime.budget;
         if (item.budget !== null) {
           const treasury = lookup(world.actors, item.budget.treasury_id);
           requireRule((enacted || change.mode === "initialize") && treasury?.actor_type === "organization" && treasury.country_id === change.country,
             "state_economy/budget", "预算案须经批准程序且国库账户属于本国");
+          const applications = new Set<string>();
+          for (const line of item.budget.lines) if (line.kind === "public_works" && line.application) {
+            const app = line.application;
+            requireRule(!applications.has(app.id) && !line.good_id && !line.wage_transfer_pop_id &&
+              isActiveNode(government, app.office)?.kind === "office" && lookup(world.actors, line.contractor_id) &&
+              Number.isFinite(app.amount) && Number.isFinite(app.amount_per_hour) && app.amount > 0 && app.amount_per_hour > 0,
+              "administration", "工程复核仅适用于有责任岗位和独立凭据的现金合同");
+            applications.add(app.id);
+          }
           const matterId = item.budget.legislative_matter_id;
           const matter = matterId && lookup(world.politics?.matters ?? {}, matterId);
-          requireRule(change.mode === "initialize" || (!matterId && !previous?.legislative_matter_id) ||
-            (matter && matterId !== previous?.legislative_matter_id && matter.kind === "budget" &&
+          requireRule(change.mode === "initialize" || (!matterId && !priorBudget?.legislative_matter_id) ||
+            (matter && matterId !== priorBudget?.legislative_matter_id && matter.kind === "budget" &&
               matter.budget_authority === "standing_budget" && matter.phase === "enacted" &&
               world.politics?.jurisdictions[matter.jurisdiction]?.country === change.country &&
               item.budget.lines.reduce((sum, line) => sum + line.monthly_cap, 0) <= (matter.budget ?? 0)),
             "state_economy/budget", "预算生效或修订须关联同国已生效的国库预算案");
-          ensureRegime(world, change.country).budget = {
+          const budget = {
             ...JSON.parse(canonicalizeJson(item.budget)),
             enacted_case_id: enacted?.id ?? item.budget.enacted_case_id,
           };
+          if (first !== undefined) {
+            scheduleFiscalChange(regime, first, next, { kind: "budget", month, value: budget });
+          } else regime.budget = budget;
         } else {
           requireRule(enacted || change.mode === "initialize", "state_economy/budget", "终止预算须经批准程序");
-          requireRule(!previous?.legislative_matter_id || change.mode === "initialize", "state_economy/budget",
+          requireRule(!priorBudget?.legislative_matter_id || change.mode === "initialize", "state_economy/budget",
             "法定预算应以新预算案或预算期限结束");
-          ensureRegime(world, change.country).budget = null;
+          if (first !== undefined) scheduleFiscalChange(regime, first, next, { kind: "budget", month: first, value: null });
+          else regime.budget = null;
         }
         break;
       }
@@ -480,12 +501,28 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         const issuer = item.central_bank.issuer_org_id ? lookup(world.actors, item.central_bank.issuer_org_id) : undefined;
         requireRule((enacted || change.mode === "initialize") && (!item.central_bank.issuer_org_id || issuer?.country_id === change.country),
           "state_economy/central_bank", "央行制度变更须经批准程序且发行主体属于本国");
-        ensureRegime(world, change.country).central_bank = JSON.parse(canonicalizeJson(item.central_bank));
+        const regime = ensureRegime(world, change.country);
+        if (first !== undefined) {
+          requireRule(!issuer || issuer.actor_type === "organization" && issuer.org_kind === "issuer",
+            "state_economy/central_bank", "发行主体必须是本国货币发行机构");
+          scheduleFiscalChange(regime, first, next, { kind: "bank", month: first, value: item.central_bank });
+        } else regime.central_bank = JSON.parse(canonicalizeJson(item.central_bank));
         break;
       }
       case "set_market_regulation": {
         requireRule(enacted || change.mode === "initialize", "state_economy/regulation", "市场监管法案须经批准程序");
-        ensureRegime(world, change.country).regulation = JSON.parse(canonicalizeJson(item.regulation));
+        const regime = ensureRegime(world, change.country);
+        if (first !== undefined) {
+          const rule = item.regulation;
+          const owners = [...rule.public_pricing_owners ?? [], ...Object.keys(rule.open_offer_shares ?? {})];
+          requireRule(owners.every(id => lookup(world.actors, id)?.country_id === change.country) &&
+            (rule.wage_priority_zones ?? []).every(id => lookup(world.market_zones, id)?.country_id === change.country) &&
+            (rule.reserve_rules ?? []).every(r => {
+              const grant = lookup(world.mandates, r.mandate_id);
+              return grant && lookup(world.actors, grant.principal_id)?.country_id === change.country && lookup(world.commodities, r.good_id);
+            }), "state_economy/regulation", "监管主体、市场和放储权限须在本国有效范围内");
+          scheduleFiscalChange(regime, first, next, { kind: "regulation", month: first, value: rule });
+        } else regime.regulation = JSON.parse(canonicalizeJson(item.regulation));
         break;
       }
       case "set_state_holding": {
@@ -493,11 +530,14 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
           const org = lookup(world.actors, item.org_id);
           requireRule((enacted || change.mode === "initialize") && org?.actor_type === "organization" && org.country_id === change.country,
             "state_economy/state_holding", "国有控股主体须属于本国机构");
-          ensureRegime(world, change.country).state_holding_org_id = item.org_id;
+
         } else {
           requireRule(enacted || change.mode === "initialize", "state_economy/state_holding", "撤销国有控股须经批准程序");
-          delete ensureRegime(world, change.country).state_holding_org_id;
         }
+        const regime = ensureRegime(world, change.country);
+        if (first !== undefined) scheduleFiscalChange(regime, first, next, { kind: "holding", month: first, value: item.org_id });
+        else if (item.org_id !== null) regime.state_holding_org_id = item.org_id;
+        else delete regime.state_holding_org_id;
         break;
       }
     }
@@ -505,6 +545,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
   if (enacted) enacted.applied = change.date;
   validateTree(government);
   validateAppointments(government);
+  validatePersonnel(world,government,change.date);
   for (const node of Object.values(government.nodes)) {
     const access = node.access;
     if (!access || node.retired) continue;

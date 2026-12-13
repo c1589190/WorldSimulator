@@ -1,3 +1,4 @@
+import { operationIndex } from "./state.js";
 import type { Actor, CreditPool, Id, Organization, Pop, ProductionUnit } from "./domain.js";
 import { effectiveMandates } from "./authority.js";
 import { depositCash, lendingCapacity, originateLoan, spendableMoney, transferMoney } from "./finance.js";
@@ -102,7 +103,7 @@ function liveGoodsParity(world: WorldState, baseCurrency: Id, targetCurrency: Id
   return count > 0 ? Math.exp(logSum / count) : undefined;
 }
 
-function payableObligations(world: WorldState, pop: Pop): number {
+export function payableObligations(world: WorldState, pop: Actor): number {
   let reserve = 0;
   for (const claim of orderedValues(world.claims)) {
     if (claim.payer_id !== pop.id || claim.asset !== "money") continue;
@@ -159,7 +160,7 @@ function convert(world: WorldState, from: Actor, to: Actor, request: number, jou
   const supply = spendableMoney(window, world);
   const payment = { category: "fx" as const, currency: to.currency, recipient: to, perUnit: 1 };
   const payable = payableQuantity(world, from, [payment], qty, spendableMoney(from, world));
-  const reference = `WEALTH/${economicTick(world)}/${world.op_log.length}`;
+  const reference = `WEALTH/${economicTick(world)}/${operationIndex(world)}`;
   const settlement = payable.qty > 0 ? settlePayments(world, from, [payment], payable.qty, journal, reference) : undefined;
   if (settlement) {
     fx.push({ code: to.currency, reserve_id: window.id, demand: qty, supply });
@@ -401,7 +402,7 @@ export function allocateHouseholdCapital(world: WorldState, policies: EconomyPol
           ? Math.min(quote * 0.95, Math.max(unitCost * 1.10, (unitCost + quote) * 0.5))
           : undefined;
         result.sell.push({ seller_id: pop.id, zone: zone.id, good: good.id, qty, forced, ...(askFloor !== undefined && { minimum_price: askFloor }) });
-        if (forced) world.op_log.push({ op_id: `MARGIN/${economicTick(world)}/${world.op_log.length}`, tick: world.tick,
+        if (forced) world.op_log.push({ op_id: `MARGIN/${economicTick(world)}/${operationIndex(world)}`, tick: world.tick,
           actor_id: pop.id, mandate_id: null, op_type: "ForcedInventorySale", summary: "商业存货跌破维持担保比例，提交现货卖单",
           payload: { good: good.id, qty, secured_debt: collateral, marked_value: qty * quote } });
         if (forced) continue;
@@ -496,7 +497,7 @@ export function allocateHouseholdCapital(world: WorldState, policies: EconomyPol
         const desiredQty = arb ? Math.min(arb.max_qty, (budget + credit) / arb.landed_cost) : (budget + credit) / option.quote;
         result.buy.push({ buyer_id: pop.id, zone: zone.id, good: option.good, purpose: "inventory_position",
           priority_tier: 2, intent_seq: 0, budget: budget + credit, max_price: maxPrice, desired_qty: desiredQty });
-        world.op_log.push({ op_id: `STOCK/${economicTick(world)}/${world.op_log.length}`, tick: world.tick, actor_id: pop.id,
+        world.op_log.push({ op_id: `STOCK/${economicTick(world)}/${operationIndex(world)}`, tick: world.tick, actor_id: pop.id,
           mandate_id: null, op_type: "HouseholdInventoryOrder",
           summary: arb ? "住户将可用资本用于跨区商品套利" : "住户将可用资本用于现货持仓",
           payload: { good: option.good, budget: budget + credit, expected_return: option.rate, month: economicTick(world),

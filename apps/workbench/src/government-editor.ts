@@ -1,7 +1,7 @@
-import { politicalCaseStatus } from "@worldsim/core";
+import { politicalCaseStatus, staffingReport } from "@worldsim/core";
 import type {
   Government, GovernmentAppointment, GovernmentCase, GovernmentChange, GovernmentEffect, GovernmentNode,
-  GovernmentOperation, GovernmentTemplate, GovernmentVote, PoliticalRole,
+  GovernmentOperation, GovernmentTemplate, GovernmentVote, PoliticalRole, PersonnelEvent, PersonnelLink, PersonnelProfile,
 } from "@worldsim/core";
 import type { CampaignRuntime, GovernmentDraft, GovernmentPreview } from "@worldsim/runtime";
 import { text } from "./atlas-windows.js";
@@ -23,8 +23,22 @@ const roles: Record<PoliticalRole, string> = {
 };
 const kinds = { institution: "机构", body: "集体机关", office: "职务", unit: "单位" };
 const tenancy = { incumbent: "正式任职", acting: "代理", vacant: "明确空缺" };
+const movement: Record<PersonnelEvent["type"], string> = {
+  appoint: "上任", transfer: "调任", dismiss: "免职", leave: "暂离", reinstate: "复职",
+  retire: "退休", death: "死亡", register: "登记干部组", identify: "具名登记", graduate: "毕业补入",
+};
+const availability: Record<PersonnelProfile["status"], string> = {
+  available: "可任用", leave: "暂离", retired: "退休", dead: "死亡",
+};
+const linkKinds: Record<PersonnelLink["relation"], string> = {
+  recommend: "推荐", support: "支持", disagree: "分歧", colleague: "共事",
+};
+const basis: Record<PersonnelLink["basis"], string> = {
+  fact: "已核实", assessment: "判断", allegation: "待核实指控",
+};
 const results = { passed: "通过", rejected: "否决", waived: "已免除" };
 const categories: Record<string, string> = {
+  pool: "干部组", profile: "具名人员", connection: "人物关系", personnel: "人员流动",
   node: "编制", person: "人物", appointment: "任期", relation: "关系", power: "职权",
   case: "政治事项", "effective-case": "程序状态", mandate: "执行授权", seat: "决策席",
   template: "模板", "government-template": "生效模板", procedure: "政治程序", succession: "组织承继",
@@ -82,6 +96,21 @@ function operationLabel(operation: GovernmentOperation, names: (id: string) => s
   switch (operation.kind) {
     case "put_node": return "新增编制 · " + operation.node.name;
     case "edit_node": return "调整编制 · " + names(operation.node) + (operation.name ? " → " + operation.name : "");
+    case "register_pool": return "登记干部组 · " + operation.pool.id + " · " + operation.pool.available + " 人";
+    case "identify_person": return "具名登记 · " + names(operation.person) + " · " + operation.pool;
+    case "record_connection": return [names(operation.link.source_person), linkKinds[operation.link.relation],
+      names(operation.link.target), operation.link.issue, basis[operation.link.basis]].join(" · ");
+    case "end_connection": return "结束人物关系 · " + operation.link;
+    case "move_person": {
+      const m = operation.move;
+      return [movement[m.type], names(m.person), "from" in m && "原任期 " + m.from,
+        "to" in m && m.to && names(m.to.office) + " · 每月 " + m.to.hours + " 小时",
+        "pool" in m && m.pool].filter(Boolean).join(" · ");
+    }
+    case "move_group": {
+      const m = operation.move;
+      return [movement[m.type],m.pool,"to" in m && "转入 " + m.to,m.count + " 人"].filter(Boolean).join(" · ");
+    }
     case "put_person": return "登记人物 · " + operation.person.name;
     case "assign": return tenancy[operation.appointment.kind] + " · " + names(operation.appointment.office) + " / " +
       (operation.appointment.person ? names(operation.appointment.person) : "空缺");
@@ -113,6 +142,18 @@ function changeValue(value: unknown, names: (id: string) => string): string {
   if (typeof value !== "object") return String(value);
   const row = value as Record<string, unknown>;
   const id = (item: unknown) => typeof item === "string" ? names(item) : "—";
+  if (typeof row.sequence === "number") {
+    const e = value as PersonnelEvent;
+    return [e.date + " 第 " + e.sequence + " 项",movement[e.type],e.person && names(e.person),
+      e.count + " 人",e.from_pool && "原组 " + e.from_pool,e.to_pool && "转至 " + e.to_pool,
+      e.exit && "现役减少 " + e.exit.count + " 人 · 人口组 " + e.exit.pop,e.evidence.source].filter(Boolean).join(" · ");
+  }
+  if (typeof row.available === "number") return [id(row.department), row.region, row.grade,
+    "未具名可用 " + row.available + " 人", "暂离 " + row.on_leave + " 人"].join(" · ");
+  if (typeof row.monthly_hours === "number") return [id(row.person), row.pool,
+    availability[row.status as PersonnelProfile["status"]], row.monthly_hours + " 小时/月"].join(" · ");
+  if (typeof row.source_person === "string") return [id(row.source_person),linkKinds[row.relation as PersonnelLink["relation"]],
+    id(row.target),row.issue,basis[row.basis as PersonnelLink["basis"]],row.from,row.until ?? "持续"].join(" · ");
   if (typeof row.appointment === "string" && typeof row.person === "string") {
     const seat = row.seat as { actor_ids?: string[]; mandate_ids?: string[] } | undefined;
     const scope = row.scope as { allowed_query_views?: string[] } | undefined;
@@ -152,6 +193,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
   const collapsed = new Set<string>();
   let law = false;
   let search = "";
+  let showPersonnel = false;
   let busy = false;
   let pendingPosition: [country: string | undefined, node: string | undefined] | undefined;
   let revision = 0;
@@ -177,6 +219,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
   const body = document.createElement("div");
   root.replaceChildren(status, body);
   const isGM = () => audience === "host" && !historical;
+  const procedureOnly = () => politicalView?.adjudication_enabled === true;
   const state = () => view?.government ?? null;
   const nodes = () => Object.values(state()?.nodes ?? {});
   const names = (id: string) => {
@@ -239,6 +282,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       drafts = list;
     }
     if (!state() && operations.length === 0) workflow = "initialize";
+    if (procedureOnly() && state() && (workflow === "correction" || workflow === "initialize")) workflow = "proposal";
     status.textContent = "";
     render();
   }
@@ -367,7 +411,8 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const people = Object.values(government.appointments).filter(value => value.office === item.id);
     for (const value of people) {
       summary.append(text("p", [tenancy[value.kind], value.person ? names(value.person) : "空缺", value.from,
-        value.until ?? "持续", value.powers?.map(role => roles[role]).join("、")].filter(Boolean).join(" · ")));
+        value.until ?? "持续", value.hours && value.hours + " 小时/月",
+        value.powers?.map(role => roles[role]).join("、"),value.evidence.source].filter(Boolean).join(" · ")));
     }
     for (const relation of Object.values(government.relations).filter(value => value.from === item.id || value.to === item.id)) {
       const labels = { member: "成员", appoints: "任命", oversees: "监督", co_approves: "共同批准", delegates: "委托" };
@@ -377,6 +422,142 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       summary.append(text("p", [roles[power.role], power.subject, power.from, power.until].filter(Boolean).join(" · ")));
     }
     return summary;
+  }
+
+  function personnelPanel(gov: Government, asOf: string) {
+    const report = staffingReport(gov,asOf);
+    const panel = document.createElement("details");
+    panel.className = "government-personnel";
+    panel.open = showPersonnel;
+    panel.addEventListener("toggle", () => { if (panel.isConnected) showPersonnel = panel.open; });
+    panel.append(text("summary", "人员与岗位 · " + report.holders + " 人在任 · " + report.vacant + " 个空缺"));
+    const coverage = report.coverage === null ? "无岗位" : (report.coverage * 100).toFixed(1) + "%";
+    panel.append(text("p", "共 " + report.offices + " 岗 · 资料覆盖率 " + coverage + " · " + report.date));
+    const counts = document.createElement("dl");
+    for (const [label, count] of [["实任",report.incumbent],["代理",report.acting],
+      ["空缺",report.vacant],["未核实",report.unknown]] as const) {
+      const pair = document.createElement("div");
+      pair.append(text("dt",label),text("dd",String(count)));
+      counts.append(pair);
+    }
+    panel.append(counts);
+    const gaps = report.seats.filter(s => s.kind === "vacant" || s.kind === "unknown");
+    if (gaps.length) {
+      const list = document.createElement("details");
+      list.append(text("summary","查空缺及未核实岗位"));
+      for (const gap of gaps) list.append(button(names(gap.office) + (gap.kind === "vacant" ? " · 空缺" : " · 未核实"),
+        () => { selected = gap.office; render(); }));
+      panel.append(list);
+    }
+    if (report.untracked_holders) panel.append(text("p", "另有 " + report.untracked_holders + " 名在任者尚未与干部组核对。"));
+    const pools: OptionItem[] = report.pools.map(p => [p.id,names(p.department) + " · " + p.id]);
+    if (pools.length) {
+      panel.append(text("h4","在册可用 " + report.available + " 人 · 暂离 " + report.on_leave + " 人"));
+      const selector = select([["","全部干部组"],...pools]);
+      const rows = document.createElement("div");
+      const inspect = () => {
+        rows.replaceChildren();
+        for (const p of report.pools.filter(p => !selector.value || p.id === selector.value)) {
+          const details = document.createElement("details");
+          details.open = !!selector.value;
+          details.append(text("summary", names(p.department) + " · " + p.id + " · 可用 " + p.total_available + " 人"),
+            text("p", [p.region,p.grade,p.training,"经验 " + p.experience_months + " 个月"].join(" · ")),
+            text("p", "未具名 " + p.available + " 人 · 具名 " + p.named + " 人 · 暂离 " + p.total_on_leave + " 人"),
+            text("p", "具名在任工时 " + (p.assigned_hours === null ? "未登记" : p.assigned_hours + " 小时/月")),
+            text("p", "依据 " + p.evidence.source));
+          const b = p.balance;
+          details.append(text("p", "从登记至今 · 期初 " + b.opening + "，毕业 " + b.graduated + "，调入 " + b.incoming +
+            "，调出 " + b.outgoing + "，暂离 " + b.leave + "，复职 " + b.reinstated +
+            "，可用人员退出 " + (b.retired + b.deceased) + "，暂离期间退出 " + b.exited_on_leave + "。"));
+          for (const entry of report.people.filter(person => person.pool === p.id)) {
+            const item = document.createElement("details");
+            item.append(text("summary", names(entry.person) + " · " + availability[entry.status] + " · " + entry.assignments + " 职"),
+              text("p", [entry.training, "登记前经验 " + entry.prior_months + " 个月",
+                "登记后任职 " + entry.service_days + " 天",entry.evidence.source].join(" · ")),
+              text("p", "每月已分配 " + (entry.assigned_hours ?? "未知") + " / " + entry.monthly_hours + " 小时"));
+            const terms = Object.values(gov.appointments).filter(t=>t.person === entry.person && t.from <= asOf)
+              .sort((a,b)=>a.from.localeCompare(b.from));
+            for (const t of terms) item.append(text("p", [names(t.office),tenancy[t.kind],t.from,t.until ?? "持续",
+              t.hours && t.hours + " 小时/月",t.evidence.source].filter(Boolean).join(" · ")));
+            for (const link of Object.values(gov.personnel?.links ?? {}).filter(l =>
+              l.source_person === entry.person || (l.target_kind === "person" && l.target === entry.person))) {
+              item.append(text("p", changeValue(link,names) + " · " + link.evidence.source));
+            }
+            details.append(item);
+          }
+          rows.append(details);
+        }
+        const history = document.createElement("details");
+        history.append(text("summary","人员流动记录"));
+        for (const event of [...gov.personnel!.events].reverse()) {
+          if (selector.value && event.from_pool !== selector.value && event.to_pool !== selector.value) continue;
+          const offices = [...event.ended ?? [], ...event.started ? [event.started] : []]
+            .map(id => names(gov.appointments[id]!.office));
+          history.append(text("p",[changeValue(event,names),offices.join(" → "),event.reason,event.case_id].filter(Boolean).join(" · ")));
+        }
+        rows.append(history);
+      };
+      selector.addEventListener("change",inspect);
+      inspect();
+      panel.append(field("筛选干部组",selector),rows);
+    }
+    if (isGM() && workflow === "proposal" && pools.length) {
+      const available = report.people.filter(p=>p.status==="available" || p.status==="leave");
+      const person = select(available.map(p=>[p.person,names(p.person) + " · " + availability[p.status]]));
+      const action = select(["transfer","appoint","dismiss","leave","reinstate","retire","death"]
+        .map(id=>[id,movement[id as PersonnelEvent["type"]]]));
+      const from = select([]);
+      const to = select(nodeOptions(n=>n.kind==="office" && !n.retired && n.operational && !appointmentAt(gov,n.id,date)?.person));
+      const targetPool = select([["","保留原干部组"],...pools]);
+      const hours = input("", "number");
+      hours.min = "1";
+      const sourceField = field("原任期",from), targetField = field("新任职位",to);
+      const poolField = field("调入干部组",targetPool), hourField = field("新任每月工时",hours);
+      const sync = () => {
+        const current = Object.values(gov.appointments).filter(t => t.person === person.value &&
+          t.from<=date && (!t.until || date<t.until));
+        from.replaceChildren(...current.map(t=>new Option(names(t.office) + " · " + t.from,t.id)));
+        sourceField.hidden = !["dismiss","transfer"].includes(action.value);
+        targetField.hidden = hourField.hidden = !["appoint","transfer"].includes(action.value);
+        poolField.hidden = action.value!=="transfer";
+        hours.value = String(current[0]?.hours ?? gov.personnel?.profiles[person.value]?.monthly_hours ?? "");
+      };
+      person.addEventListener("change",sync);
+      action.addEventListener("change",sync);
+      sync();
+      const stage = button("加入人事方案",()=>{
+        if (!person.value || (!sourceField.hidden && !from.value) ||
+          (!targetField.hidden && (!to.value || !Number.isInteger(hours.valueAsNumber) || hours.valueAsNumber < 1))) {
+          status.textContent = "请核对人员、任期、目标岗位和工时。";
+          return;
+        }
+        const key = {id:crypto.randomUUID(),person:person.value};
+        const target = {id:crypto.randomUUID(),office:to.value,hours:hours.valueAsNumber};
+        const type = action.value;
+        if (type==="transfer") queue({kind:"move_person",move:{...key,type,from:from.value,to:target,
+          ...(targetPool.value && {pool:targetPool.value})}});
+        else if (type==="appoint") queue({kind:"move_person",move:{...key,type,to:target}});
+        else if (type==="dismiss") queue({kind:"move_person",move:{...key,type,from:from.value}});
+        else if (type==="leave" || type==="reinstate" || type==="retire" || type==="death") {
+          queue({kind:"move_person",move:{...key,type}});
+        }
+      });
+      if (available.length) panel.append(section("人员变动",field("干部",person),field("人事操作",action),
+        sourceField,targetField,poolField,hourField,stage));
+      const groupFrom = select(pools), groupTo = select(pools);
+      const count = input("", "number");
+      count.min = "1";
+      panel.append(section("调动未具名人员",field("调出组",groupFrom),field("调入组",groupTo),field("调动人数",count),
+        button("加入成组调动",()=>{
+          if (groupFrom.value === groupTo.value || !Number.isInteger(count.valueAsNumber) || count.valueAsNumber<1) {
+            status.textContent="请选择不同干部组并填写正整数人数。";
+            return;
+          }
+          queue({kind:"move_group",move:{id:crypto.randomUUID(),type:"transfer",
+            pool:groupFrom.value,to:groupTo.value,count:count.valueAsNumber}});
+        })));
+    }
+    return panel;
   }
 
   function appointmentEditor(item: GovernmentNode) {
@@ -392,15 +573,18 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const personField = field("任职者", person);
     const nameField = field("新人物姓名", newName);
     const expires = field("任期结束日", until);
+    const hours = input("", "number", "未登记");
+    hours.min = "1";
+    const hoursField = field("每月任职工时",hours);
     const sync = () => {
-      personField.hidden = kind.value === "vacant";
+      hoursField.hidden = personField.hidden = kind.value === "vacant";
       nameField.hidden = kind.value === "vacant" || person.value !== "@new";
       powers.hidden = kind.value !== "acting";
     };
     kind.addEventListener("change", sync);
     person.addEventListener("change", sync);
     sync();
-    return section("任免", field("任免方式", kind), personField, nameField, expires, powers, button("加入任免批次", () => {
+    return section("任免", field("任免方式", kind), personField, nameField, hoursField, expires, powers, button("加入任免批次", () => {
       const action = kind.value as GovernmentAppointment["kind"];
       if (action !== "vacant" && (!person.value || (person.value === "@new" && !newName.value.trim()))) {
         status.textContent = "请选择或登记任职者。";
@@ -425,6 +609,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       }
       changes.push({ kind: "assign", appointment: {
         id: item.id + "-" + crypto.randomUUID(), office: item.id, person: action === "vacant" ? null : personId,
+        ...(action !== "vacant" && hours.value && { hours: hours.valueAsNumber }),
         from: date, kind: action, evidence: evidence(), ...(until.value ? { until: until.value } : {}),
         ...(action === "acting" ? { powers: allowed } : {}),
       } });
@@ -746,13 +931,13 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
         if (!closed) status.textContent = "已载入新基点。请复核操作和日期，再保存新版草稿。";
       })));
     }
-    if (result.will_reopen_intake) panel.append(text("p", "发布后旧收单计划失效。主持需要重新整备收单。已收 " +
-      result.retained_submissions + " 份原单将保留。"));
+    if (result.will_reopen_intake) panel.append(text("p", "发布后旧收单计划、试算和审签失效。已收 " +
+      result.retained_submissions + " 份原单留档。请核对有效委托，换绑并审发交接，再重新整备和收单。", "result-error"));
     panel.append(text("p", "本经济期结算边界 " + result.next_economic_date));
     if (result.recipients.length) panel.append(text("p", "待核对的通知席位 " + result.recipients.map(names).join("、")));
     for (const delta of result.delta) {
-      const [category, id] = delta.path.split("/", 2);
-      panel.append(section((categories[category!] ?? category) + " · " + names(id ?? ""),
+      const [category, ...parts] = delta.path.split("/");
+      panel.append(section((categories[category!] ?? category) + " · " + names(parts.join("/")),
         text("p", "原有 · " + changeValue(delta.before, names)),
         text("p", "拟变更 · " + changeValue(delta.after, names))));
     }
@@ -774,14 +959,16 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
   }
 
   function editor() {
-    const localDrafts = drafts.filter(item => item.change.country === country && !item.change.political?.length);
+    if (procedureOnly() && !state()) return [text("p", "本分支已启用政治审签，开局缺少该国政府编制。")];
+    const localDrafts = drafts.filter(item => item.change.country === country && !item.change.political?.length &&
+      (!procedureOnly() || item.change.mode === "procedure" || item.change.mode === "enact"));
     const draftList = select([["", "新建政府草稿"], ...localDrafts.map(draft => [draft.draft_id,
       "v" + draft.version + " · " + draft.change.date + " · " + draft.change.reason] as const)], reference?.draft_id ?? "");
     const draftActions = section("政府草稿", field("已保存草稿", draftList));
     draftList.addEventListener("change", () => {
       if (!draftList.value) {
         reference = undefined; operations = []; preview = undefined; reason = ""; source = ""; caseId = "";
-        workflow = state() ? "correction" : "initialize"; render(); return;
+        workflow = state() ? (procedureOnly() ? "proposal" : "correction") : "initialize"; render(); return;
       }
       run(async () => {
         const draft = await client.call<GovernmentDraft>("gm_get_government_draft", { draft_id: draftList.value });
@@ -796,8 +983,9 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       reference = undefined; invalidate(); render(); status.textContent = "已复制操作，请保存为新草稿。";
     }));
     const workflowChoices: OptionItem[] = state() ?
-      [["correction", "资料修正"], ["proposal", "提出政治方案"], ["step", "登记政治程序"], ["enact", "发布已批准方案"]] :
+      [["proposal", "提出政治方案"], ["step", "登记政治程序"], ["enact", "发布已批准方案"]] :
       [["initialize", "初始化编制"]];
+    if (state() && !procedureOnly()) workflowChoices.unshift(["correction", "资料修正"]);
     const mode = select(workflowChoices, workflow);
     const effective = input(date, "date");
     const support = input(source);
@@ -912,6 +1100,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const selectedItem = state()?.nodes[selected];
     const content = document.createElement("div");
     content.className = "government-inspector";
+    if (view.government && audience !== "seat") content.append(personnelPanel(view.government,view.as_of_date ?? view.sim_date));
     if (selectedItem) {
       content.append(details(selectedItem));
       if (selectedItem.kind === "office" && politicalView?.politics) {
@@ -946,6 +1135,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       for (const record of cases) {
         const item = document.createElement("details");
         item.append(text("summary", record.title + " · " + caseState(record, view.as_of_date ?? view.sim_date)),
+          text("p", "程序案号 " + record.id),
           text("p", "提案 " + names(record.proposal_office) + " · " + names(record.proposal_person) + " · " + record.opened),
           text("p", "依据 " + record.evidence.source));
         for (const step of record.records) item.append(text("p", step.date + " · " + step.step + " · " + results[step.outcome]));

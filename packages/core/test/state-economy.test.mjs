@@ -786,3 +786,147 @@ test("生效过境条款使用现有运力，并以双方选择的币种清算�
   assert.ok(closed.logistics.settlements.flatMap(row => row.payments).some(payment =>
     payment.agreement_id === "bilateral" && payment.invoice_currency === "B" && payment.recipient_currency === "A"));
 });
+
+const allocationId = "allocation/bill/bridge";
+function grantWorld(monthly_cap = 20) {
+  const world = newWorld();
+  zone(world, "home", "HOME", "A", { food: 1 });
+  commodity(world, "food", 1, "L1");
+  addMonetary(world);
+  organization(world, "treasury", "home", 120, { org_kind: "state" });
+  organization(world, "issuer", "home", 0, { org_kind: "issuer" });
+  organization(world, "town", "home", 0, { org_kind: "state" });
+  world.state_economy = { HOME: defaultRegime("HOME", "treasury", "issuer", { budget: {
+    budget_id: "budget", enacted_case_id: null, effective_from_month: 1, expires_after_month: null,
+    treasury_id: "treasury", debt_ceiling: 0, lines: [{ kind: "local_grant", commitment_id: "bridge", monthly_cap, priority: 1 }],
+  } }) };
+  mandate(world, allocationId, "treasury", "transfer_money", "treasury");
+  world.mandates[allocationId].params.maximum = 30;
+  world.politics = { jurisdictions: {}, actors: {}, chambers: {}, caucuses: {}, seats: {}, terms: {}, grants: {}, elections: {},
+    matters: { bill: { id: "bill", kind: "budget", phase: "enacted", revision: 2,
+      offers: [{ id: "bridge", jurisdiction: "town", status: "accepted", payer: "treasury", recipient: "town",
+        amount: 30, mandate: allocationId }] } } };
+  return world;
+}
+
+const grantOptions = { economy_version: DYNAMIC, start_date: START_DATE, months: 3,
+  authority: { seats: {}, host_operator_ids: ["gm"] } };
+const grantOrder = (step, qty, policy = "strict") => ({
+  cmd_id: "manual", source_ruling_id: "gm-order", source_type: "gm_override", op_type: "TransferMoney",
+  payload: { recipient: "town", qty }, apply_phase: "pre_stage1", economic_substep: step, quantity_policy: policy,
+  authority_claim: { seat_id: null, operator_id: "gm", principal_id: "treasury", actor_id: "treasury",
+    effective_tick: 1, mandate_id: allocationId, target_id: "treasury" },
+});
+
+test("地方拨款须有已生效的预算与唯一有效授权，不能选中同名承诺", async () => {
+  for (const [reason, alter] of [
+    ["协商中", w => w.politics.matters.bill.phase = "negotiation"],
+    ["未授予", w => delete w.mandates[allocationId]],
+    ["已撤销", w => w.mandates[allocationId].active = false],
+    ["未到期", w => w.mandates[allocationId].starts_at_tick = 2],
+    ["错账户", w => w.mandates[allocationId].target_ref = "town"],
+    ["同名", w => {
+      const other = structuredClone(w.politics.matters.bill);
+      other.id = "other";
+      other.offers[0].mandate = "allocation/other/bridge";
+      w.mandates[other.offers[0].mandate] = { ...w.mandates[allocationId], id: other.offers[0].mandate };
+      w.politics.matters.other = other;
+    }],
+  ]) {
+    const w = grantWorld();
+    alter(w);
+    const trial = await simulateTurn(w, grantOptions);
+    assert.equal(trial.snapshot.actors.town.cash, 0, reason);
+    if (reason === "同名") {
+      w.state_economy.HOME.budget.legislative_matter_id = "bill";
+      const named = await simulateTurn(w, grantOptions);
+      assert.equal(named.snapshot.actors.town.cash, 30);
+      assert.deepEqual(named.snapshot.op_log.filter(op => op.op_type === "TransferMoney")
+        .map(op => [op.mandate_id, op.payload.revision]), [[allocationId, 2], [allocationId, 2]]);
+    }
+  }
+});
+
+test("地方拨款按授权上限和原币最小单位支付，不得四舍五入扩大申请或余额", async () => {
+  const w = grantWorld();
+  w.mandates[allocationId].params.maximum = 10.007;
+  await assert.rejects(simulateTurn(w, { ...grantOptions, commands: [grantOrder(1, 9.999)] }), /最小单位/);
+  const trial = await simulateTurn(w, { ...grantOptions, commands: [grantOrder(1, 9.999, "best_effort")] });
+  assert.equal(trial.receipts[0].approved_qty, 9.99);
+  assert.equal(trial.receipts[0].applied_qty, 9.99);
+  assert.equal(trial.snapshot.actors.town.cash, 10);
+  assertCleanConservation(trial);
+});
+
+test("地方拨款累计限额跨月、跨回合，自动和手动共用已付记录", async () => {
+  const base = grantWorld(30);
+  const auto = await simulateTurn(base, grantOptions);
+  assertCleanConservation(auto);
+  assert.equal(auto.snapshot.actors.town.cash, 30);
+  assert.equal(base.actors.town.cash, 0);
+  const legacy = await simulateTurn(base, { ...grantOptions, allocation_version: 1 });
+  assert.equal(legacy.snapshot.actors.town.cash, 90, "旧局仍按原规则复算");
+  const first = await simulateTurn(grantWorld(), { ...grantOptions, months: 1 });
+  const continued = await simulateTurn(first.snapshot, { ...grantOptions, start_date: "1936-02-01", months: 2 });
+  assert.equal(continued.snapshot.actors.town.cash, 30);
+  assert.deepEqual(continued.snapshot.fiscal_reports.map(r => r.spend_local_grant), [20, 10, 0]);
+  await assert.rejects(simulateTurn(grantWorld(), { ...grantOptions, commands: [grantOrder(2, 20)] }), /额度/);
+  for (const [step, amount, actual] of [[1, 20, 20], [2, 20, 10], [3, 20, 0]]) {
+    const trial = await simulateTurn(grantWorld(), { ...grantOptions, commands: [grantOrder(step, amount, "best_effort")] });
+    assertCleanConservation(trial);
+    assert.equal(trial.receipts[0].applied_qty, actual);
+    assert.equal(trial.snapshot.actors.town.cash, 30);
+    assert.equal(trial.snapshot.fiscal_reports.reduce((sum, r) => sum + r.spend_local_grant, 0), 30);
+    assert.equal(trial.snapshot.op_log.filter(o => o.mandate_id === allocationId)
+      .reduce((sum, o) => sum + o.payload.applied_qty, 0), 30);
+  }
+});
+
+function monetizedBudget() {
+  const w = grantWorld(30);
+  w.actors.treasury.cash = 0;
+  w.politics.matters.bill.offers[0].amount = w.mandates[allocationId].params.maximum = 300;
+  w.state_economy.HOME.budget.debt_ceiling = 300;
+  w.state_economy.HOME.central_bank.monetization_limit_per_quarter = 30;
+  return w;
+}
+
+test("央行只在自然季度重置认购限额，跨季、年末与不同回合长度一致", async () => {
+  for (const [startMonth, cadence, expected] of [
+    [1, [3], [30, 0, 0]], [1, [1, 1, 1], [30, 0, 0]], [1, [2, 2], [30, 0, 0, 30]],
+    [2, [3], [30, 0, 30]], [12, [2], [30, 30]],
+  ]) {
+    let w = monetizedBudget();
+    let offset = startMonth - 1;
+    for (const months of cadence) {
+      const start_date = new Date(Date.UTC(1936, offset, 1)).toISOString().slice(0, 10);
+      const result = await simulateTurn(w, { ...grantOptions, start_date, months });
+      assertCleanConservation(result);
+      w = result.snapshot;
+      offset += months;
+    }
+    assert.deepEqual(w.fiscal_reports.map(r => r.bonds_sold_cb), expected, JSON.stringify(cadence));
+  }
+});
+
+test("逐券本金与直接发行在财政报告各计一次，回笼不得冲销尚未到期的债券", async () => {
+  const w = monetizedBudget();
+  for (const op of ["issue", "redeem"]) {
+    mandate(w, op, "issuer", "currency_" + op, "treasury");
+    w.mandates[op].params.maximum = 100;
+  }
+  const run = (base, operation, amount, start_date) => simulateTurn(base, { ...grantOptions, months: 1, start_date,
+    policies: { treasury_money: [{ mandate_id: operation, treasury_id: "treasury", operation, amount }] } });
+  const mixed = await run(w, "issue", 10, START_DATE);
+  assert.equal(mixed.snapshot.actors.treasury.public_debt.issuer, 30);
+  assert.equal(mixed.snapshot.fiscal_reports[0].bonds_sold_cb, 20);
+  assert.equal(mixed.snapshot.fiscal_reports[0].sovereign_debt_outstanding, 30);
+  const next = structuredClone(mixed.snapshot);
+  next.state_economy.HOME.budget = null;
+  next.actors.treasury.cash += 20;
+  next.actors.town.cash -= 20;
+  const redeemed = await run(next, "redeem", 10, "1936-02-01");
+  assert.equal(redeemed.snapshot.fiscal_reports.at(-1).sovereign_debt_outstanding, 20);
+  assert.equal(redeemed.snapshot.actors.issuer.public_bonds.treasury, 20);
+  await assert.rejects(run(next, "redeem", 15, "1936-02-01"), /本金/);
+});

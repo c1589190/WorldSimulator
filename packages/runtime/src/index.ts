@@ -1,5 +1,6 @@
 export { CampaignRuntime } from "./service.js";
 export { resolveCondition } from "./adjudication.js";
+export { suggestDecisionIntent } from "./decision-intent.js";
 export { createRuntimeServer } from "./http.js";
 export { createMcpServer } from "./mcp.js";
 export { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "./runtime-mcp-client.js";
@@ -18,3 +19,6 @@ export { politicalInputSchema } from "./political-schema.js";
 export type * from "./political-workspace.js";
 export { decisionCommandSchema, preflightInputSchema, structuredCommandAction, type StructuredDecisionCommand } from "./decision-preflight.js";
 export { agreementTermsSchema } from "./trade-agreement-schema.js";
+export type { Notice as SupportNotice } from "./support-briefing.js";
+export { regionalRosterSchema, type RegionalNotice, type RegionalPlan, type RegionalRequest, type RegionalRoster, type RegionalTask } from "./regions.js";
+export type { IndependentNode } from "./independent-node.js";

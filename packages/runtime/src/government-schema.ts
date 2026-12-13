@@ -19,7 +19,7 @@ const node = z.strictObject({
 });
 const person = z.strictObject({ id, name: words, evidence });
 const appointment = z.strictObject({ id, office: id, person: id.nullable(), kind: z.enum(["incumbent", "acting", "vacant"]),
-  from: date, until: date.optional(), powers: z.array(role).optional(), evidence });
+  from: date, until: date.optional(), powers: z.array(role).optional(), hours: count.optional(), evidence });
 const relation = z.strictObject({ id, type: z.enum(["appoints", "member", "oversees", "co_approves", "delegates"]),
   from: id, to: id, weight: count.optional(), evidence });
 const power = z.strictObject({ id, node: id, role, subject: id, jurisdiction: ids.optional(),
@@ -31,7 +31,13 @@ const procedure = z.strictObject({ id, subject: id, evidence, deadline_days: cou
 })).min(1).max(32) });
 const mandate = z.strictObject({ id, principal_id: id, agent_id: id, target_ref: id, action: id, active: z.boolean(),
   starts_at_tick: z.number().int().nonnegative(), ends_before_tick: count.nullable(), priority: z.number().int(),
-  fee_rate: z.number().min(0).max(1), params: z.record(id, z.number()) });
+  fee_rate: z.number().min(0).max(1), params: z.record(id, z.number()),
+  commitment_terms: z.strictObject({ issue: id, purpose: id, recipient: id, currency: id,
+    until_month: count, revocable: z.boolean() }).optional(),
+}).refine(m => m.action === "political_commitment"
+  ? !!m.commitment_terms && m.principal_id === m.target_ref && m.commitment_terms.recipient !== m.target_ref &&
+    Number.isFinite(m.params.maximum) && m.params.maximum! > 0
+  : !m.commitment_terms, "政治出资须有明确的付款主体、承诺条款及金额上限");
 const nonnegative = z.number().nonnegative();
 const moneyById = z.record(id, nonnegative);
 const budgetLine = { priority: z.number().int().nonnegative(), monthly_cap: nonnegative };
@@ -45,13 +51,41 @@ const standingBudget = z.strictObject({
     z.strictObject({ ...budgetLine, kind: z.literal("social_transfer"), max_l1_satisfaction: nonnegative.max(1), per_capita_amount: nonnegative }),
     z.strictObject({ ...budgetLine, kind: z.literal("procurement"), good_id: id, qty: nonnegative, max_price: nonnegative,
       delivery_months: count, to_reserve: z.boolean().optional() }),
-    z.strictObject({ ...budgetLine, kind: z.literal("public_works"), contractor_id: id, target_link_id: id.optional(),
+    z.strictObject({ ...budgetLine, kind: z.literal("public_works"), contractor_id: id,
+      application: z.strictObject({ id, office: id, subject: id, amount: z.number().positive(), amount_per_hour: z.number().positive() }).optional(), target_link_id: id.optional(),
       capacity_gain_per_unit: nonnegative.optional(), good_id: id.optional(), qty: nonnegative.optional(),
       max_price: nonnegative.optional(), wage_transfer_pop_id: id.optional(), wage_share: nonnegative.max(1).optional() }),
     z.strictObject({ ...budgetLine, kind: z.literal("local_grant"), commitment_id: id }),
   ])).max(512),
 });
+const posting = z.strictObject({ id, office: id, hours: count, until: date.optional(),
+  acting_powers: z.array(role).min(1).max(6).optional() });
+const personMove = z.discriminatedUnion("type", [
+  z.strictObject({ id, person: id, type: z.literal("appoint"), to: posting }),
+  z.strictObject({ id, person: id, type: z.literal("transfer"), from: id, to: posting, pool: id.optional() }),
+  z.strictObject({ id, person: id, type: z.literal("dismiss"), from: id }),
+  z.strictObject({ id, person: id, type: z.literal("reinstate"), to: posting.optional() }),
+  z.strictObject({ id, person: id, type: z.enum(["leave","retire","death"]) }),
+]);
+const groupMove = z.discriminatedUnion("type", [
+  z.strictObject({ id, pool: id, count, type: z.literal("transfer"), to: id }),
+  z.strictObject({ id, pool: id, count, type: z.enum(["graduate","leave","reinstate","retire","death"]) }),
+]);
 const effects = [
+  z.strictObject({ kind: z.literal("register_pool"), pool: z.strictObject({
+    id, department: id, region: id, grade: id, training: words, experience_months: z.int().nonnegative(),
+    available: z.int().nonnegative(), force_id: id.optional(),
+  }) }),
+  z.strictObject({ kind: z.literal("identify_person"), person: id, pool: id, monthly_hours: count,
+    prior_months: z.int().nonnegative().optional(), training: words.optional() }),
+  z.strictObject({ kind: z.literal("record_connection"), link: z.strictObject({
+    id, source_person: id, target_kind: z.enum(["person","actor"]), target: id, issue: id,
+    relation: z.enum(["recommend","support","colleague","disagree"]), basis: z.enum(["fact","allegation","assessment"]),
+    from: date, until: date.optional(), commitment: id.optional(), evidence,
+  }) }),
+  z.strictObject({ kind: z.literal("end_connection"), link: id }),
+  z.strictObject({ kind: z.literal("move_person"), move: personMove }),
+  z.strictObject({ kind: z.literal("move_group"), move: groupMove }),
   z.strictObject({ kind: z.literal("put_node"), node }),
   z.strictObject({ kind: z.literal("edit_node"), node: id, name: words.optional(), parent: id.nullable().optional(),
     lawful: z.boolean().optional(), operational: z.boolean().optional(), jurisdiction: ids.optional(),
@@ -67,6 +101,21 @@ const effects = [
   z.strictObject({ kind: z.literal("issue_mandate"), mandate, office: id.optional() }),
   z.strictObject({ kind: z.literal("revoke_mandate"), mandate: id }),
   z.strictObject({ kind: z.literal("enact_budget"), budget: standingBudget.nullable() }),
+  z.strictObject({ kind: z.literal("set_state_holding"), org_id: id.nullable() }),
+  z.strictObject({ kind: z.literal("set_central_bank"), central_bank: z.strictObject({
+    issuer_org_id: z.union([id, z.literal("")]), policy_rate: nonnegative, discount_window_enabled: z.boolean(),
+    lolr_collateral_haircut: nonnegative.max(1), lolr_monthly_limit: nonnegative, min_reserve_ratio: nonnegative.max(1),
+    deposit_insurance: z.boolean(), monetization_limit_per_quarter: nonnegative, fx_regime: z.enum(["floating","managed","fixed"]),
+    fx_band: z.strictObject({ lower: z.number().positive().nullable(), upper: z.number().positive().nullable() })
+      .refine(b => b.lower === null || b.upper === null || b.lower <= b.upper).optional(),
+  }) }),
+  z.strictObject({ kind: z.literal("set_market_regulation"), regulation: z.strictObject({
+    minimum_wages: moneyById, wage_priority_zones: ids.optional(), collective_bargaining_weight: nonnegative.max(1).optional(),
+    ltv_limit: nonnegative.max(1).optional(), ban_inventory_investment: z.boolean().optional(), ban_portfolio_exchange: z.boolean().optional(),
+    open_offer_shares: z.record(id, nonnegative.max(1)).optional(), public_pricing_owners: ids.optional(),
+    reserve_rules: z.array(z.strictObject({ mandate_id: id, good_id: id, trigger_satisfaction: nonnegative.max(1),
+      trigger_price_ratio: nonnegative, maximum_release: nonnegative, share: nonnegative.max(1) })).optional(),
+  }) }),
   z.strictObject({ kind: z.literal("set_tax_code"), tax_code: z.strictObject({
     treasury_id: id, corporate_profit_tax: nonnegative.max(1), wealth_tax_rate: nonnegative.max(1).optional(),
     inventory_tax_rate: nonnegative.max(1).optional(), sales_tax_by_good: moneyById.optional(), sales_tax_by_tier: moneyById.optional(),

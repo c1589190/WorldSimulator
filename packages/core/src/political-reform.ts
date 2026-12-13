@@ -1,4 +1,7 @@
+import { validatePersonnel } from "./personnel-reform.js";
+import { freezeReach } from "./outreach.js";
 import { countElection, simulateBallots } from "./election-count.js";
+import { allocationPaid } from "./local-allocation.js";
 import { authorizePolitical, currentSeatTerms, effectiveGrants, isWithin, newPoliticalRegister, politicalChamberFor, putPolitical } from "./political-authority.js";
 import { isEffectiveTerm, lookupPolitical as lookup, politicalRule as require } from "./political-rules.js";
 import type { Election, FrozenVote, PoliticalAction, PoliticalMatter, PoliticalRecord, PoliticalRegister, SeatTerm } from "./politics.js";
@@ -81,6 +84,8 @@ function validateRegister(world: WorldState, state: PoliticalRegister) {
 
 function validateElection(world: WorldState, state: PoliticalRegister, election: Election, country: string) {
   const field = "election/" + election.id;
+  if (election.reach) require(election.reach.version === "reach/v2" &&
+    !election.signals.some(s => s.spending !== 0), field, "新传播规则不能叠加旧竞选分值");
   require(lookup(state.jurisdictions, election.jurisdiction)?.country === country &&
     election.nominations_close <= election.election_day && election.election_day <= election.takes_office,
   field, "选举辖区或日期无效");
@@ -238,8 +243,9 @@ function enactMatter(world: WorldState, state: PoliticalRegister, matter: Politi
       const next = Object.values(gov.appointments).filter(prior => prior.office === office.id && prior.from > date)
         .sort((a, b) => a.from.localeCompare(b.from))[0];
       gov.appointments[person.appointment] = { id: person.appointment, office: office.id, person: person.person,
-        from: date, ...(next ? { until: next.from } : {}), kind: "incumbent", evidence: { status: "verified", source: field } };
+        ...(person.hours !== undefined && { hours: person.hours }), from: date, ...(next ? { until: next.from } : {}), kind: "incumbent", evidence: { status: "verified", source: field } };
     }
+    validatePersonnel(world, gov, date);
     for (const id of formation.revoke) {
       const prior = requireRecord(state.grants, id, "grant");
       require(state.jurisdictions[prior.jurisdiction]?.country === formation.country && isEffectiveTerm(prior, date),
@@ -398,6 +404,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
         break;
       }
       case "announce": {
+        require(!("frozen_reach" in action.election), "election", "不得自行提供冻结证据");
         const election: Election = { ...action.election, phase: "announced", revision: 1, evidence: [] };
         validateElection(world, state, election, country);
         putPolitical(state.elections, election, "election");
@@ -429,11 +436,11 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
             const commitment = Object.values(state.matters).filter(matter => matter.phase === "enacted")
               .flatMap(matter => matter.offers).find(offer => offer.mandate === mandate && offer.jurisdiction === election.jurisdiction);
             require(commitment, "election/" + election.id, "财政绩效需要本辖区已生效的项目及命令回执");
-            const applied = world.op_log.filter(entry => entry.mandate_id === mandate && entry.op_type === "TransferMoney")
-              .reduce((total, entry) => total + Number(entry.payload.applied_qty ?? 0), 0);
+            const applied = allocationPaid(world, mandate);
             return { ...signal, observed_funding: { applied, authorized: commitment.amount,
               delta: Math.round(weight * Math.min(1, applied / commitment.amount)) } };
           });
+          if (election.reach) election.frozen_reach = freezeReach(world, election);
           election.ballots = simulateBallots(election);
         }
         validateElection(world, state, election, country);
@@ -447,6 +454,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
         election.phase = "certified";
         election.evidence.push({ revision: election.revision, date, ballots: election.ballots,
           results: election.results!, source, rule: election.rule, signals: election.signals, candidates: election.candidates,
+          ...(election.frozen_reach ? { frozen_reach: election.frozen_reach } : {}),
           groups: election.groups, districts: election.districts, ...(election.seed ? { seed: election.seed } : {}) });
         break;
       }
@@ -470,10 +478,12 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
             "office/" + target.id, "直选需要有效的法定职位和当选人");
           for (const term of Object.values(gov.appointments)) if (term.office === target.id && isEffectiveTerm(term, date)) term.until = date;
           const id = election.id + "/" + election.revision;
+          require(!lookup(gov.appointments, id), "appointment/" + id, "直选任期编号已占用");
           const next = Object.values(gov.appointments).filter(prior => prior.office === target.id && prior.from > date)
             .sort((a, b) => a.from.localeCompare(b.from))[0];
           gov.appointments[id] = { id, office: target.id, person: winner.person, from: date, ...(next ? { until: next.from } : {}),
             kind: "incumbent", evidence: { status: "verified", source: "election/" + election.id } };
+          validatePersonnel(world, gov, date);
           const authorized = election.candidates.find(item => item.person === winner.person)?.actor;
           if (authorized && election.office_permissions?.length) putPolitical(state.grants, {
             id: "elected/" + id, actor: authorized, jurisdiction: election.jurisdiction,
@@ -488,6 +498,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
       case "recount": {
         const election = electionFor(action.election, "frozen", "certified", "seated");
         election.ballots = action.ballots;
+        delete election.frozen_reach;
         if (action.archived_awards) election.archived_awards = action.archived_awards;
         else if (election.coverage === "complete") delete election.archived_awards;
         if (action.official_lists) election.official_lists = action.official_lists;

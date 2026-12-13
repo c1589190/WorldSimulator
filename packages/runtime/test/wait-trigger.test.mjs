@@ -230,7 +230,7 @@ test("MCP 与 CLI wait-trigger 端到端测试（decision 与 pilot-complete 模
     const anchor = openReviewedFixture(runtime, host, "main", cutoff);
     const cliUrlPromise = runWaitCli([
       "--url", mcpUrl,
-      "--token", host,
+      "--token=" + host,
       "--mode", "decision",
       "--timeout-ms", "10000",
       "--poll-ms", "200",
@@ -264,4 +264,169 @@ test("MCP 与 CLI wait-trigger 端到端测试（decision 与 pilot-complete 模
     await seatClient.close().catch(() => {});
     await httpServer.close();
   }
+});
+
+test("主持等待合并问题与阶段进度，重试无丢失，确认后继续等通信", async t => {
+  const { runtime, host, tokens, setNow } = harness(t);
+  const run_id = "first-run";
+  runtime.startHostRun(host, "main", run_id);
+  const idle = runtime.waitForHostEvents(host, "main", { run_id, timeout_ms: 1000 });
+  const activity = runtime.openActivityRound(host, "main", { seat_ids: ["war"], deadline: cutoff });
+  const phase_id = activity.activity_round_id;
+  const opened = await idle;
+  assert.deepEqual(opened.milestones.map(event => event.kind), ["opened"]);
+  await assert.rejects(runtime.waitForHostEvents(tokens.war, "main", { run_id, timeout_ms: 0 }), { code: "ERR_AUTHENTICATION" });
+  await assert.rejects(runtime.waitForHostEvents(host, "main", { run_id: "previous", timeout_ms: 0 }), { code: "ERR_STALE_ROUND" });
+
+  const ask = request_id => runtime.askGm(tokens.war, { phase_id, request_id, text: "规则问题", category: "rules" });
+  const pending = runtime.waitForHostEvents(host, "main", { run_id, cursor: opened.cursor, timeout_ms: 1000 });
+  const original = ask("one");
+  assert.equal((await pending).questions[0].question_id, original.question_id);
+  assert.equal(ask("one").question_id, original.question_id);
+  assert.throws(() => runtime.askGm(tokens.war, { phase_id: "wrong", request_id: "unsaved", text: "规则", category: "rules" }),
+    { code: "ERR_STALE_ROUND" });
+  runtime.submitActivity(tokens.war, {
+    branch: "main", base_node_hash: activity.base_node_hash, turn: activity.turn, activity_round_id: phase_id,
+    seat_id: "war", submission_id: "quiet", activity_status: "quiet", items: [],
+  });
+  const both = await runtime.waitForHostEvents(host, "main", { run_id, cursor: opened.cursor, timeout_ms: 0 });
+  assert.equal(both.questions.length, 1);
+  assert.deepEqual(both.milestones.map(event => event.kind), ["all_submitted"]);
+  const replay = await runtime.waitForHostEvents(host, "main", { run_id, cursor: opened.cursor, timeout_ms: 0 });
+  assert.deepEqual(replay, both);
+  assert.equal((await runtime.waitForHostEvents(host, "main", { run_id, cursor: both.cursor, timeout_ms: 10 })).reason, "wait_timeout");
+
+  for (let i = 0; i < 10; i++) ask("page-" + i);
+  const page = await runtime.waitForHostEvents(host, "main", { run_id, cursor: both.cursor, timeout_ms: 0 });
+  assert.equal(page.questions.length, 8);
+  assert.equal(page.more_questions, true);
+  const concurrent = ask("after-page");
+  const next = await runtime.waitForHostEvents(host, "main", { run_id, cursor: page.cursor, timeout_ms: 0 });
+  assert.deepEqual(next.questions.map(row => row.question.request_id), ["page-8", "page-9", "after-page"]);
+  assert.deepEqual(runtime.seatQuestions(tokens.export), []);
+  setNow(cutoff);
+  const expired = await runtime.waitForHostEvents(host, "main", { run_id, cursor: next.cursor, timeout_ms: 0 });
+  assert.deepEqual(expired.milestones.map(row => row.kind), ["cutoff_reached"]);
+  assert.equal((await runtime.waitForHostEvents(host, "main", { run_id, cursor: expired.cursor, timeout_ms: 5 })).reason, "wait_timeout");
+  const abort = new AbortController();
+  const cancelled = runtime.waitForHostEvents(host, "main", { run_id, cursor: expired.cursor, signal: abort.signal });
+  abort.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  runtime.closeActivityRound(host, "main", { activity_round_id: phase_id });
+  const decision = openReviewedFixture(runtime, host, "main", "2026-12-06T12:00:00.000Z", ["war"]);
+  const progress = await runtime.waitForHostEvents(host, "main", { run_id, cursor: expired.cursor, timeout_ms: 0 });
+  assert.deepEqual(progress.milestones.map(row => row.kind), ["closed", "opened"]);
+  assert.equal(progress.milestones[1].phase_id, decision.round_id);
+
+  runtime.resolveGmQuestion(host, concurrent.question_id, { request_id: "r", disposition: "answered", text: "答复" });
+  runtime.startHostRun(host, "main", "resumed");
+  const history = await runtime.waitForHostEvents(host, "main", { run_id: "resumed", cursor: page.cursor, timeout_ms: 0 });
+  assert.equal(history.questions.at(-1).question_id, concurrent.question_id);
+  assert.ok(history.milestones.every(event => event.phase === "decision"));
+  const invalidation = runtime.waitForHostEvents(host, "main", { run_id: "resumed", cursor: history.cursor, timeout_ms: 1000 });
+  runtime.cancelRoundPlan(host, decision.round_id);
+  assert.deepEqual((await invalidation).milestones.map(event => event.kind), ["invalidated"]);
+});
+
+test("本次运行的主持 CLI 忽略旧报告并通过 MCP 拿到两阶段提问", async t => {
+  const { directory, runtime, host, tokens } = harness(t);
+  const { publishHostRun } = await import("../../../scenarios/default/host-wait.mjs");
+  const server = createRuntimeServer(runtime);
+  server.server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await new Promise(resolve => server.server.once("listening", resolve));
+  const mcp = "http://127.0.0.1:" + server.server.address().port + "/mcp";
+  writeFileSync(join(directory, "credentials.json"), JSON.stringify({ host }), { mode: 0o600 });
+  writeFileSync(join(directory, "pilot-report.md"), "上次的结果");
+  await publishHostRun(directory, { run_id: "old", mcp }, { status: "pilot_complete" });
+  const common = ["--dir", directory, "--mode", "host", "--run-id", "current", "--timeout-ms", "3000"];
+  const wait = async cursor => {
+    const result = await runWaitCli([...common, ...(cursor ? ["--cursor", JSON.stringify(cursor)] : [])]);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const starting = wait();
+  runtime.startHostRun(host, "main", "current");
+  await publishHostRun(directory, { run_id: "current", mcp }, { status: "running" });
+  const activity = runtime.openActivityRound(host, "main", { seat_ids: ["war"], deadline: cutoff });
+  const phase = activity.activity_round_id;
+  const question = runtime.askGm(tokens.war, { phase_id: phase, request_id: "a", text: "活动问题", category: "rules" });
+  const first = await starting;
+  assert.equal(first.reason, "host_events");
+  assert.equal(first.questions[0].question_id, question.question_id);
+  runtime.resolveGmQuestion(host, question.question_id, { request_id: "a", text: "活动答复", disposition: "answered" });
+  assert.equal(runtime.seatQuestions(tokens.war)[0].answers[0].text, "活动答复");
+  runtime.closeActivityRound(host, "main", { activity_round_id: phase });
+  const round = openReviewedFixture(runtime, host, "main", cutoff, ["war"]);
+  const formal = runtime.askGm(tokens.war, { phase_id: round.round_id, request_id: "d", text: "正式问题", category: "briefing" });
+  const second = await wait(first.cursor);
+  assert.equal(second.questions[0].question_id, formal.question_id);
+  assert.ok(second.milestones.some(event => event.phase_id === round.round_id));
+  await publishHostRun(directory, { run_id: "current", mcp }, { status: "pilot_complete" });
+  assert.equal((await wait(second.cursor)).reason, "pilot_complete");
+  await publishHostRun(directory, { run_id: "current", mcp }, { status: "pilot_paused" });
+  assert.equal((await wait(second.cursor)).reason, "pilot_paused");
+  const dead = spawn(process.execPath, ["-e", ""]);
+  await new Promise(resolve => dead.once("exit", resolve));
+  writeFileSync(join(directory, "host-run.json"), JSON.stringify({ run_id: "current", mcp, status: "running", pid: dead.pid }));
+  const exited = await wait(second.cursor);
+  assert.equal(exited.reason, "process_exited");
+  assert.equal(exited.recovery_needed, true);
+  const finalMilestone = { id: round.round_id + "/frozen", kind: "frozen", phase_id: round.round_id, phase: "decision", turn: round.turn };
+  writeFileSync(join(directory, "host-run.json"), JSON.stringify({ run_id: "current", mcp: "http://127.0.0.1:1/mcp",
+    status: "pilot_complete", pid: dead.pid, milestones: [finalMilestone], question_sequence: second.cursor.question_after + 1,
+    cursor: { ...second.cursor, events: [], question_after: 0 } }));
+  const recovered = await wait(second.cursor);
+  assert.equal(recovered.reason, "pilot_complete");
+  assert.equal(recovered.recovery_needed, true);
+  assert.deepEqual(recovered.milestones, [finalMilestone]);
+  assert.equal(recovered.cursor.question_after, second.cursor.question_after);
+  const wrong = await wait({ ...second.cursor, campaign: "sha256:" + "f".repeat(64), question_after: 1000 });
+  assert.equal(wrong.recovery_needed, true);
+  assert.equal(wrong.cursor.campaign, second.cursor.campaign);
+  assert.equal(wrong.cursor.question_after, 0);
+  writeFileSync(join(directory, "host-run.json"), JSON.stringify({ run_id: "current", mcp: "http://127.0.0.1:1/mcp",
+    status: "pilot_complete", pid: dead.pid, milestones: [finalMilestone], question_sequence: 2 }));
+  const legacy = await wait({ ...second.cursor, question_after: 50 });
+  assert.equal(legacy.recovery_needed, true);
+  assert.equal(legacy.cursor, null);
+  runtime.freeze(host, "main", true, true);
+  runtime.resolveGmQuestion(host, formal.question_id, { request_id: "late-answer", text: "此答复仅留档", disposition: "answered" });
+  assert.deepEqual(runtime.seatModelInbox(tokens.war, round.round_id, 0).questions, []);
+  assert.equal(runtime.seatQuestions(tokens.war, 0, round.round_id)[0].answers[0].text, "此答复仅留档");
+});
+
+test("旧主持问题只在写运行启动时回填，问题和答复不改写", async t => {
+  const { directory, runtime, host, tokens } = harness(t);
+  const round = openReviewedFixture(runtime, host, "main", cutoff, ["war"]);
+  const initial = runtime.askGm(tokens.war, { phase_id: round.round_id, request_id: "first", text: "旧问题", category: "rules" });
+  runtime.resolveGmQuestion(host, initial.question_id, { request_id: "defer", text: "下步处理", disposition: "deferred" });
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(directory, "campaign.sqlite"));
+  t.after(() => db.close());
+  db.exec("DROP TABLE gm_question_arrivals");
+  assert.equal(runtime.gmQuestions(host, "main")[0].answers[0].disposition, "deferred");
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='gm_question_arrivals'").get(), undefined);
+  runtime.startHostRun(host, "main", "upgraded");
+  const inbox = await runtime.waitForHostEvents(host, "main", { run_id: "upgraded", timeout_ms: 0 });
+  assert.equal(inbox.questions[0].sequence, 1);
+  assert.equal(inbox.questions[0].question_id, initial.question_id);
+  assert.equal(inbox.questions[0].answers[0].text, "下步处理");
+});
+
+test("历史待答分页按首次快照的答复高水位稳定续读", async t => {
+  const { runtime, host, tokens } = harness(t);
+  runtime.startHostRun(host, "main", "history");
+  const activity = runtime.openActivityRound(host, "main", { seat_ids: ["war"], deadline: cutoff });
+  const questions = Array.from({ length: 9 }, (_, i) => runtime.askGm(tokens.war, {
+    phase_id: activity.activity_round_id, request_id: "history-" + i, text: "旧问题", category: "tool",
+  }));
+  const first = await runtime.waitForHostEvents(host, "main", { run_id: "history", timeout_ms: 0 });
+  assert.equal(first.questions.length, 8);
+  runtime.resolveGmQuestion(host, questions[8].question_id, {
+    request_id: "resolved-after-snapshot", text: "已处理", disposition: "answered",
+  });
+  const second = await runtime.waitForHostEvents(host, "main", { run_id: "history", cursor: first.cursor, timeout_ms: 0 });
+  assert.deepEqual(second.questions.map(question => question.question_id), [questions[8].question_id]);
+  assert.equal(second.questions[0].answers[0].disposition, "answered");
 });

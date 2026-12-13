@@ -8,8 +8,10 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { applyGovernmentChange, countElection, newWorld, simulateBallots, simulateTurn } from "@worldsim/core";
-import { actor, node, zone } from "../../core/test/fixtures.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { applyGovernmentChange, canonicalizeJson, countElection, newWorld, simulateBallots, simulateTurn } from "@worldsim/core";
+import { actor, mandate as makeMandate, node, zone } from "../../core/test/fixtures.mjs";
+import { openReviewedFixture } from "../../../scenarios/reviewed-fixture.mjs";
 import { CampaignRuntime, createRuntimeServer, RuntimeMcpClient, runtimeMcpUrl } from "../dist/index.js";
 
 const opening = "1936-04-01";
@@ -144,6 +146,21 @@ test("同一政治主体有两个身份，跨辖区、联合授权、审发、�
   assert.ok(commit(draft));
 });
 
+function standingGrant(snapshot, cap) {
+  const world = structuredClone(snapshot);
+  world.actors.issuer = actor("issuer", "US", { org_kind: "issuer" });
+  world.state_economy = { US: {
+    country_id: "US", tax_code: { corporate_profit_tax: 0, treasury_id: "state" },
+    central_bank: { issuer_org_id: "issuer", policy_rate: 0, discount_window_enabled: false,
+      lolr_collateral_haircut: 0, lolr_monthly_limit: 0, min_reserve_ratio: 0, deposit_insurance: false,
+      monetization_limit_per_quarter: 0, fx_regime: "fixed" },
+    budget: { budget_id: "annual", enacted_case_id: null, effective_from_month: 1, expires_after_month: null,
+      treasury_id: "state", debt_ceiling: 0, lines: [{ kind: "local_grant", commitment_id: "nyc", monthly_cap: cap, priority: 1 }] },
+    regulation: {}, sovereign_bonds: {},
+  } };
+  return world;
+}
+
 test("地方预算按版本受理，个人异议和回避入账，批准后限定受方和累计拨款", async t => {
   const { rt, host, apply, open, read, record, register } = setup(t);
   open({ steps: [step("assembly", 2, "present")] });
@@ -190,11 +207,86 @@ test("地方预算按版本受理，个人异议和回避入账，批准后限�
   const spent = applyGovernmentChange(paid.snapshot, change(model, "1936-05-20")).politics.elections[followup.id];
   assert.equal(spent.signals[0].observed_funding.applied, 900);
   assert.equal(unspent.signals[0].observed_funding.applied, 0);
+  const mixed = await simulateTurn(standingGrant(result.snapshot, 600), {
+    economy_version: "dynamic-market-v2", months: 2, start_date: opening, authority: context,
+    commands: [{ ...command("balance", "city", 600), economic_substep: 2, quantity_policy: "best_effort" }],
+  });
+  assert.equal(mixed.receipts[0].applied_qty, 300);
+  const reach = { version: "reach/v2", issue: "roads", cutoff_month: 1, responses: [
+    { list: "new-mayor", group: "citywide/urban", turnout_bp: 0, preference: 200 }] };
+  const row = { election: followup.id, issue: "roads", list: "new-mayor", group: "citywide/urban", district: "citywide",
+    delivery_record: "mail", month: 1, offset: 0, verified_unique: 50 };
+  const withDelivery = { ...mixed.snapshot, support: { positions: [], outreach: [row] } };
+  const confirm = { kind: "certify_election", election: followup.id };
+  const certify = ballots => applyGovernmentChange(withDelivery, change([
+    { kind: "announce", election: { ...followup, reach, ballots } }, model[1], confirm], "1936-06-01"));
+  const confirmed = certify([]);
+  const frozen = confirmed.politics.elections[followup.id].evidence[0];
+  assert.deepEqual(frozen.signals[0].observed_funding, spent.signals[0].observed_funding);
+  assert.equal(frozen.frozen_reach.inputs.find(r => r.list === row.list).preference_delta, 20);
+  const history = [{ ...spent.ballots[0], source: "原票" }];
+  assert.deepEqual(certify(history).politics.elections[followup.id].ballots, history);
+  const revised = applyGovernmentChange({ ...confirmed, support: { positions: [], outreach: [] } }, change([
+    { kind: "recount", election: followup.id, ballots: history }, confirm], "1936-06-02")).politics.elections[followup.id];
+  assert.deepEqual(revised.evidence[0], frozen);
+  assert.deepEqual(revised.evidence[1].ballots, history);
+  assert.equal(revised.evidence[1].frozen_reach, undefined);
+  const observed = applyGovernmentChange(mixed.snapshot, change(model, "1936-06-01")).politics.elections[followup.id];
+  assert.deepEqual(observed.signals[0].observed_funding, spent.signals[0].observed_funding);
+  assert.deepEqual(observed.ballots, spent.ballots);
   assert.ok(spent.ballots[0].votes["new-mayor"] > unspent.ballots[0].votes["new-mayor"]);
   const maintenance = { kind: "record_maintenance", matter: "bill", offer: "nyc", status: "verified", source: "首段验收记录" };
   const afterInspection = applyGovernmentChange(paid.snapshot, change([maintenance], "1936-05-21"));
   assert.equal(afterInspection.politics.matters.bill.offers[0].maintenance[0].source, "首段验收记录");
   assert.throws(() => applyGovernmentChange(paid.snapshot, change([{ ...maintenance, status: "missed" }], "1936-05-21")), /维护/);
+});
+
+test("旧档自动拨款仅补实付凭据，续跑、分支、重放既不重付也不改旧节点", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "worldsim-allocation-"));
+  const file = join(directory, "campaign.sqlite");
+  const runtime = new CampaignRuntime(file);
+  const db = new DatabaseSync(file);
+  t.after(() => { db.close(); runtime.close(); rmSync(directory, { recursive: true, force: true }); });
+  const world = standingGrant(newWorld(), 20);
+  world.market_zones.US = zone("US");
+  world.nodes.US = node("US", "US");
+  world.actors.state = actor("state", "US", { cash: 100, org_kind: "state" });
+  world.actors.city = actor("city", "US", { org_kind: "state" });
+  const id = "allocation/bill/nyc";
+  world.mandates[id] = makeMandate(id, "state", "transfer_money", "state", { principal_id: "state", params: { maximum: 30 } });
+  world.politics = { actors: {}, grants: {}, jurisdictions: {}, elections: {}, chambers: {}, caucuses: {}, terms: {}, seats: {},
+    matters: { bill: { id: "bill", revision: 1, phase: "enacted", kind: "budget", offers: [
+      { id: "nyc", payer: "state", recipient: "city", status: "accepted", amount: 30, mandate: id },
+    ] } } };
+  const host = runtime.initialize({ seats: [], scopes: [], spectators_enabled: false, months_per_turn: 1 }, world, opening);
+  const root = runtime.worldView(host, "main");
+  const input = { economy_version: "dynamic-market-v2", months: 1, start_date: opening, commands: [] };
+  const old = await simulateTurn(root.snapshot, { ...input, allocation_version: 1 });
+  assert.equal(old.snapshot.actors.city.cash, 20);
+  const hash = "sha256:" + "8".repeat(64);
+  const bytes = canonicalizeJson(old);
+  db.prepare(`INSERT INTO timeline_nodes (node_hash,branch,parent_hash,world_tick,sim_date,state_hash,snapshot_json,
+    preview_json,replay_input_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`).run(hash, "main", root.node_hash, 1,
+    "1936-05-01", old.state_hash, canonicalizeJson(old.snapshot), bytes, canonicalizeJson(input), "1936-05-01");
+  db.prepare("UPDATE branches SET head_hash=? WHERE branch='main'").run(hash);
+  runtime.forkBranch(host, "fork", hash);
+  for (const branch of ["main", "fork"]) {
+    for (const due of [10, 0]) {
+      const anchor = openReviewedFixture(runtime, host, branch, "2099-02-01T00:00:00.000Z", []);
+      runtime.freeze(host, branch);
+      const bundle = { ...anchor, bundle_id: branch + anchor.turn, rules_version: "dynamic-market-v2",
+        gm_mode: "human", loaded_skills: [], frozen_submission_hashes: [], rulings: [], commands: [] };
+      const trial = await runtime.previewTurn(host, bundle);
+      assert.equal(trial.kind, "valid", trial.message);
+      assert.equal((await runtime.previewTurn(host, bundle)).bundle_digest, trial.bundle_digest);
+      const node = runtime.commitTurn(host, branch, trial.bundle_digest);
+      assert.equal(node.snapshot.actors.city.cash, 30);
+      assert.equal(node.snapshot.fiscal_reports.at(-1).spend_local_grant, due);
+      assert.deepEqual(node.snapshot.op_log.filter(op => op.mandate_id === id).map(op => op.payload.applied_qty), [20, 10]);
+      assert.equal((await runtime.replay(host, branch)).at(-1).state_hash, node.state_hash);
+    }
+  }
+  assert.equal(db.prepare("SELECT preview_json FROM timeline_nodes WHERE node_hash=?").get(hash).preview_json, bytes);
 });
 
 function election(id, target, district, nominees, electorate = 500) {
@@ -440,4 +532,54 @@ test("工作台从政治辖区解析决策人归属，并只显示有登记的�
   const [task] = rt.seatPoliticalInbox(token);
   assert.equal(task.message.message_id, message.message_id);
   assert.equal(task.message.payload.political.seats.length, 2);
+});
+
+test("议事通信在实发后开启，迟答、收件和撤换参与者分别留证", async t => {
+  const { rt, host, open, bind, ship } = setup(t);
+  const branch = "main", deadline = "2099-01-01T00:00:00.000Z", run_id = "review";
+  const a = bind("party", "ai_agent"), b = bind("reform");
+  open();
+  rt.startHostRun(host, branch, run_id);
+  assert.throws(() => rt.openPoliticalMail(host,branch,"bill",deadline), { code: "ERR_SCOPE" });
+  ship(["party"]);
+  const { phase_id } = rt.openPoliticalMail(host,branch,"bill",deadline);
+  assert.equal(rt.openPoliticalMail(host,branch,"bill",deadline).phase_id, phase_id);
+  assert.throws(() => rt.prepareRound(host,branch), { code: "ERR_WORKFLOW" });
+  const start = await rt.waitForHostEvents(host,branch,{ run_id, timeout_ms: 0 });
+  assert.ok(start.milestones.some(m => m.kind === "consultation_opened"));
+  const arrival = rt.waitForHostEvents(host,branch,{ run_id, cursor: start.cursor, timeout_ms: 2000 });
+  const question = rt.askGm(a,{ phase_id, request_id:"request", category:"inquiry", text:"请访谈负责人" });
+  const { question_id } = question;
+  assert.equal((await arrival).questions[0].question_id,question_id);
+  const wait = { phase_id, question_id, after: 0, timeout_ms: 2000 };
+  await assert.rejects(rt.waitForGmAnswer(b, wait), { code:"ERR_SCOPE" });
+  const response = rt.waitForGmAnswer(a,wait);
+  const source = { kind:"interview", date:opening, origin:"地方负责人" };
+  const answer = { request_id:"answer", disposition:"answered", text:"对方声称愿意接任", source };
+  assert.throws(() => rt.resolveGmQuestion(host,question_id,{ ...answer,source:{ ...source,date:"1937-01-01" } }));
+  const { sequence } = rt.resolveGmQuestion(host,question_id,answer).answers[0];
+  assert.deepEqual((await response).answers[0].source,source);
+  assert.equal(rt.gmQuestions(host,branch)[0].answers[0].model_inputs,undefined);
+  assert.throws(() => rt.confirmAnswers(b,phase_id,[sequence]),{ code:"ERR_SCOPE" });
+  rt.confirmAnswers(a,phase_id,[sequence]);
+  rt.confirmAnswers(a,phase_id,[sequence]);
+  assert.equal(rt.gmQuestions(host,branch)[0].answers[0].model_inputs.length,1);
+  const letter = rt.sendSeatLetter(b,{ phase_id, recipient:"actor:party", text:"保留异议", request_id:"letter" });
+  rt.readSeatLetter(a,letter.message_id,true);
+  assert.equal(rt.consultationContext(a).letters[0].handled,1);
+  assert.equal(rt.consultationContext(b).letters[0].text,"保留异议");
+  assert.equal(await rt.waitForGmAnswer(a,{ ...wait, after:sequence,timeout_ms:0 }),null);
+  const blocked = rt.waitForGmAnswer(a,{ ...wait,after:sequence });
+  rt.closePoliticalMail(host,branch,phase_id);
+  assert.equal(await blocked,null);
+  assert.throws(() => rt.askGm(a,{ ...question.question, request_id:"late" }),{ code:"ERR_STALE_ROUND" });
+  rt.resolveGmQuestion(host,question_id,{ ...answer,request_id:"late",text:"补充口信" });
+  assert.equal(rt.consultationContext(a).questions[0].answers.at(-1).text,"补充口信");
+  const successor = rt.bindSeat(host,branch,"actor:party","another","ai_agent").active_session_token;
+  assert.deepEqual(rt.consultationContext(successor),{ letters:[], activities:[], questions:[] });
+  assert.throws(() => rt.openPoliticalMail(host,branch,"bill",deadline), { code:"ERR_SCOPE" });
+  ship(["party"]);
+  const next = rt.openPoliticalMail(host,branch,"bill",deadline);
+  rt.announceMailCutoff(host,branch,next.phase_id,0);
+  assert.equal(rt.seatLetterStatus(successor).window,null);
 });

@@ -372,6 +372,7 @@ export interface CollectOocFeedbackParams {
   readonly timeoutMs?: number | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
+  readonly observe?: Parameters<typeof callModel>[0]["observe"];
   readonly store?: OocFeedbackStore | undefined;
   readonly context: CollectOocFeedbackContext;
 }
@@ -396,6 +397,7 @@ export async function collectOocFeedback(
     apiKey: params.apiKey,
     signal,
     fetchImpl: params.fetchImpl,
+    observe: params.observe,
     request: {
       model: params.model,
       messages: [

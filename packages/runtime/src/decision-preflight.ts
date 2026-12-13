@@ -15,6 +15,11 @@ const fields = {
 const entry = <N extends string, P extends z.ZodObject>(op_type: N, payload: P) =>
   z.strictObject({ ...fields, op_type: z.literal(op_type), payload });
 
+const draw = { commitment_id: id, request_id: id, recipient: id, purpose: id, currency: id, qty: z.number().positive() };
+const count = z.int().nonnegative();
+const supportEntry = <N extends string, P extends z.ZodObject>(op_type: N, payload: P) =>
+  z.strictObject({ ...fields, mandate_id: id, op_type: z.literal(op_type), payload });
+
 export const decisionCommandSchema = z.discriminatedUnion("op_type", [
   entry("SetTariff", z.strictObject({ unit_tariff: amount.optional(), ad_valorem_rate: amount.max(2).optional(),
     goods: z.record(id, amount.max(2)).optional() })),
@@ -25,6 +30,17 @@ export const decisionCommandSchema = z.discriminatedUnion("op_type", [
     corporate_profit_tax: amount.max(0.8).optional(), wealth_tax_rate: amount.max(0.25).optional(), inventory_tax_rate: amount.max(0.25).optional(),
     sales_tax_by_good: z.record(id, amount.max(0.8)).optional(), sales_tax_by_tier: z.record(id, amount.max(0.8)).optional(),
   })),
+  supportEntry("RecordSupport", z.strictObject({ id, issue: id, beneficiary: id, previous: id.optional(),
+    stance: z.enum(["support", "oppose", "neutral", "decline", "withdraw"]),
+    evidence: z.string().trim().min(1).max(2048), visibility: z.enum(["public","subject","host"]),
+    review_month: count, until_month: count })),
+  supportEntry("ReserveCommitment", z.strictObject({ ...draw, position: id, issue: id, revocable: z.boolean(), until_month: count })),
+  supportEntry("PayCommitment", z.strictObject(draw)),
+  supportEntry("ReleaseCommitment", z.strictObject(draw)),
+  supportEntry("RecordOutreach", z.strictObject({ id, election: id, district: id, group: id, list: id, issue: id,
+    channel: id, crew: id, work_record: id, delivery_record: id, service_record: id.optional(), payment_request: id.optional(),
+    hours: count, supplied: count, contacts: count, unique: count, offset: count.optional(),
+    evidence: z.string().trim().min(1).max(2048), outcome: z.enum(["delivered","failed","unverified"]) })),
   entry("TransferMoney", z.strictObject({ recipient: id, qty: amount })),
   entry("UpdateBudgetLine", z.strictObject({
     kind: z.enum(budgetKinds), monthly_cap: amount, qty: amount.optional(), max_price: amount.optional(),
@@ -55,6 +71,11 @@ export function structuredCommandAction(command: StructuredDecisionCommand) {
     case "SetTariff": return "set_tariff";
     case "SetPolicyRate": return "set_policy_rate";
     case "SetTaxRates": return "set_tax_rates";
+    case "RecordSupport": return "record_support";
+    case "RecordOutreach": return "record_outreach";
+    case "ReserveCommitment":
+    case "PayCommitment":
+    case "ReleaseCommitment": return "political_commitment";
     case "TransferMoney": return "transfer_money";
     case "UpdateBudgetLine": return "update_budget_line";
     case "SetMarketDecree": return "set_market_decree";

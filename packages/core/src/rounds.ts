@@ -1,3 +1,5 @@
+import { recentMean } from "./economic-signal.js";
+import { operationIndex } from "./state.js";
 import type { Actor, Commodity, Id, Pop, Recipe } from "./domain.js";
 import type { commodityPositions } from "./commodity-positions.js";
 import { marketSpendableBudget, spendableMoney } from "./finance.js";
@@ -92,7 +94,7 @@ function householdBids(world: WorldState, pop: Pop, goods: readonly Commodity[],
           const samples = zone.price_history.slice(-3)
             .map(row => amount(row, good.id))
             .filter(val => val > QUANTITY_EPSILON);
-          if (samples.length) recentAvg = samples.reduce((sum, val) => sum + val, 0) / samples.length;
+          recentAvg = recentMean(samples, world.signal_version);
         }
         anchor = Math.max(liveAnchor, recentAvg);
       }
@@ -313,7 +315,7 @@ function runUnifiedMarkets(
   if (beforeFreight) beforeFreight(logistics.previewClear(listed, bids, true));
   logistics.clear(listed, bids);
   for (const fill of logistics.filledOrders) if (fill.bid.purpose.startsWith("procurement/")) {
-    world.op_log.push({ op_id: `PROCUREMENT/${economicTick(world)}/${world.op_log.length}`, tick: world.tick,
+    world.op_log.push({ op_id: `PROCUREMENT/${economicTick(world)}/${operationIndex(world)}`, tick: world.tick,
       actor_id: fill.bid.buyer_id, mandate_id: fill.bid.purpose.slice("procurement/".length),
       op_type: "PublicProcurement", summary: "政府采购实际成交",
       payload: { qty: fill.qty, paid: fill.paid, good: fill.bid.good_id } });

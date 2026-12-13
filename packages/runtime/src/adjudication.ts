@@ -1,7 +1,10 @@
 import { canonicalizeJson, orderWorldCommands, type Id, type WorldCommand } from "@worldsim/core";
 import type { AdjudicationRuling, BriefingPacket, ConditionalClause, FormalOffer, FrozenSubmission, TurnBundle } from "./contracts.js";
 import { RuntimeError } from "./visibility.js";
-import { decisionEffectiveMonth } from "./decision-intent.js";
+import { suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep } from "./decision-intent.js";
+import { dispositionSchema, skillUseSchema } from "./adjudication-schema.js";
+
+const supportActions = new Set(["RecordSupport", "RecordOutreach", "ReserveCommitment", "PayCommitment", "ReleaseCommitment"]);
 
 type FormalReply = Pick<FormalOffer, "offer_id" | "sender" | "recipient" | "response">;
 
@@ -33,6 +36,7 @@ function requestedQuantity(command: WorldCommand): number {
 
 export function resolveCondition(
   clause: ConditionalClause, seat: Id, packet: BriefingPacket, replies: readonly FormalReply[], events: readonly WorldCommand[],
+  evaluationMonth = 1,
 ): NonNullable<AdjudicationRuling["condition_resolution"]> {
   let evidence: string | null = null;
   let matches = false;
@@ -54,11 +58,12 @@ export function resolveCondition(
     }
   } else {
     // 只可读取已登记、在判断点之前必然执行的独立外部事件。席位意向之间互锁时按未决处理。
-    const event = events.find(candidate => candidate.source_type === "scenario_event" &&
+    const event = clause.eval_point !== "on_freeze" && events.find(candidate => candidate.source_type === "scenario_event" &&
       candidate.source_ruling_id === clause.condition_target &&
-      candidate.quantity_policy === "strict" &&
+      candidate.quantity_policy === "strict" && !candidate.requires_commands?.length &&
       requestedQuantity(candidate) > 1e-9 &&
-      stageIndex[candidate.apply_phase] <= cutoffIndex[clause.eval_point]);
+      ((candidate.economic_substep ?? 1) < evaluationMonth ||
+        ((candidate.economic_substep ?? 1) === evaluationMonth && stageIndex[candidate.apply_phase] <= cutoffIndex[clause.eval_point])));
     if (event) {
       evidence = event.cmd_id;
       matches = true;
@@ -83,7 +88,10 @@ export function validateBundle(
   replies: readonly FormalReply[], registeredEventIds: ReadonlySet<Id>,
 ): Map<Id, Id> {
   exactKeys(bundle, ["bundle_id", "branch", "turn", "base_node_hash", "round_id", "frozen_submission_hashes", "loaded_skills", "rules_version",
-    "gm_mode", "rulings", "commands"]);
+    "gm_mode", "rulings", "commands", "skill_uses"]);
+  if (bundle.skill_uses !== undefined && !skillUseSchema.array().safeParse(bundle.skill_uses).success) {
+    throw new RuntimeError("ERR_INVALID_INPUT");
+  }
   if (!validId(bundle.bundle_id) || !validId(bundle.rules_version) || !["human", "llm", "hybrid"].includes(bundle.gm_mode) ||
     !Array.isArray(bundle.loaded_skills) || bundle.loaded_skills.some(skill => !validId(skill)) ||
     !Array.isArray(bundle.rulings) || !Array.isArray(bundle.commands) ||
@@ -102,6 +110,9 @@ export function validateBundle(
   }
   const commands = new Map(bundle.commands.map(command => [command.cmd_id, command]));
   if (commands.size !== bundle.commands.length) throw new RuntimeError("ERR_INVALID_INPUT");
+  // 内核先按依赖排序，再按自然月、阶段执行。只有同月同阶段才比较执行序号。
+  const ordered = bundle.commands.some(command => command.requires_commands?.length) ? orderWorldCommands(bundle.commands) : bundle.commands;
+  const positions = new Map(ordered.map((command, index) => [command.cmd_id, index]));
   const ruled = new Set<Id>();
   const coveredItems = new Set<typeof items[number]>();
   const assigned = new Set<Id>();
@@ -109,7 +120,14 @@ export function validateBundle(
 
   for (const ruling of bundle.rulings) {
     exactKeys(ruling, ["ruling_id", "source_type", "source_ref", "source_seat_id", "outcome", "authority_basis", "evidence",
-      "command_ids", "condition_resolution", "friction_effect", "quantity_cap", "rng_record"]);
+      "command_ids", "condition_resolution", "friction_effect", "quantity_cap", "rng_record", "requested_qty",
+      "quantity_unit", "intent", "disposition"]);
+    if ((ruling.intent !== undefined && !classificationSchema.safeParse(ruling.intent).success) ||
+      (ruling.disposition !== undefined && !dispositionSchema.safeParse(ruling.disposition).success) ||
+      (ruling.requested_qty !== undefined && (!Number.isFinite(ruling.requested_qty) || ruling.requested_qty <= 0)) ||
+      (ruling.quantity_unit !== undefined && (!validId(ruling.quantity_unit) || ruling.quantity_unit.length > 160))) {
+      throw new RuntimeError("ERR_INVALID_INPUT");
+    }
     if (!validId(ruling.ruling_id) || !validId(ruling.source_ref) || ruled.has(ruling.ruling_id) ||
       !validId(ruling.authority_basis) || !validId(ruling.evidence) || !Array.isArray(ruling.command_ids) ||
       !["seat_item", "scenario_event", "gm_override"].includes(ruling.source_type) ||
@@ -135,17 +153,22 @@ export function validateBundle(
       const packet = briefings.find(item => item.seat_id === intent.seat);
       const clause = intent.intent.conditional;
       if (!packet) throw new RuntimeError("ERR_SCOPE");
-      const resolved = resolveCondition(clause, intent.seat, packet, replies, bundle.commands);
+      // 未指定月份的条件取决策当月。后续转译或删去失败命令不能改变原单的判断点。
+      const effective = decisionEffectiveMonth(intent.intent) ?? packet.sim_date.slice(0, 7);
+      const month = decisionSubstep(effective, packet, bundle.rules_version);
+      const resolved = resolveCondition(clause, intent.seat, packet, replies, ordered, month ?? 0);
       if (canonicalizeJson(resolved) !== canonicalizeJson(ruling.condition_resolution ?? null) ||
         resolved.chosen_branch !== "triggered" && ruling.command_ids.length > 0) throw new RuntimeError("ERR_WORKFLOW");
       if (clause.eval_point === "post_stage4" && ruling.command_ids.some((id: Id) => commands.get(id)?.apply_phase !== "post_stage6")) {
         throw new RuntimeError("ERR_INVALID_INPUT");
       }
       if (clause.trigger_basis === "objective_event" && clause.eval_point === "pre_stage1" && resolved.evidence_ref) {
-        const eventIndex = bundle.commands.findIndex(command => command.cmd_id === resolved.evidence_ref);
+        const event = commands.get(resolved.evidence_ref)!;
+        const eventIndex = positions.get(event.cmd_id)!;
         if (ruling.command_ids.some((id: Id) => {
-          const index = bundle.commands.findIndex(command => command.cmd_id === id);
-          return index <= eventIndex && bundle.commands[index]?.apply_phase === "pre_stage1";
+          const action = commands.get(id);
+          return action?.apply_phase === "pre_stage1" && (action.economic_substep ?? 1) === (event.economic_substep ?? 1)
+            && positions.get(id)! <= eventIndex;
         })) throw new RuntimeError("ERR_INVALID_INPUT");
       }
     } else if (ruling.condition_resolution) throw new RuntimeError("ERR_INVALID_INPUT");
@@ -156,6 +179,22 @@ export function validateBundle(
       if (!command || assigned.has(id) || command.source_ruling_id !== ruling.ruling_id ||
         command.source_type !== ruling.source_type ||
         (intent && command.authority_claim.seat_id !== intent.seat)) throw new RuntimeError("ERR_INVALID_INPUT");
+      // 即使没有开启额外审签，也不能将出资原单换成普通转账，或给口头表态补写授权。
+      const original = intent?.intent.structured;
+      if (supportActions.has(command.op_type) || (original && supportActions.has(original.op_type))) {
+        const capped = ruling.outcome === "approved_capped";
+        const p = command.payload;
+        if (ruling.command_ids.length !== 1 || (!capped && ruling.outcome !== "approved") ||
+          (capped && (!("qty" in p) || p.qty !== ruling.quantity_cap || !(ruling.requested_qty! > p.qty) ||
+            !("currency" in p) || p.currency !== ruling.quantity_unit))) throw new RuntimeError("ERR_INVALID_INPUT");
+        if (intent && (!original || original.op_type !== command.op_type ||
+          original.target_id !== command.authority_claim.target_id || original.mandate_id !== command.authority_claim.mandate_id ||
+          suggestDecisionIntent(intent.intent).kind !== "execute" ||
+          (intent.intent.intent && intent.intent.intent.kind !== "execute") ||
+          canonicalizeJson(original.payload) !== canonicalizeJson(capped ? { ...p, qty: ruling.requested_qty } : p))) {
+          throw new RuntimeError("ERR_WORKFLOW", "登记、出资和送达只能按正式原单办理");
+        }
+      }
       assigned.add(id);
       quantity += requestedQuantity(command);
       if (intent) auditOwners.set(id, intent.seat);
@@ -189,14 +228,12 @@ export function validateBundle(
         throw new RuntimeError("ERR_INVALID_INPUT");
       }
       if (month && packet) {
-        const elapsed = (Number(month.slice(0, 4)) - Number(packet.sim_date.slice(0, 4))) * 12 +
-          Number(month.slice(5)) - Number(packet.sim_date.slice(5, 7));
-        if (elapsed < 0 || (packet.settlement_date && month >= packet.settlement_date.slice(0, 7)) ||
-          (command.economic_substep ?? 1) !== elapsed + 1) throw new RuntimeError("ERR_WORKFLOW");
+        if ((command.economic_substep ?? 1) !== decisionSubstep(month, packet, bundle.rules_version)) {
+          throw new RuntimeError("ERR_WORKFLOW");
+        }
       }
     }
   }
-  if (bundle.commands.some(command => command.requires_commands?.length)) orderWorldCommands(bundle.commands);
   return auditOwners;
 }
 

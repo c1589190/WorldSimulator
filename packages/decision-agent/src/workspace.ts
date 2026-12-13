@@ -152,7 +152,7 @@ function toPosixSegments(rawPath: string): string[] {
   return rawPath.split("/").filter(seg => seg.length > 0);
 }
 
-function formatCharterMarkdown(charter: SeatCharterInput): string {
+export function formatCharterMarkdown(charter: SeatCharterInput): string {
   const lines = [
     `# 席位宪章与职责简报 (${charter.seat_id})`,
     "",
@@ -762,6 +762,14 @@ export class WorkspaceManager {
         created_at TEXT NOT NULL,
         PRIMARY KEY(campaign_id, seat_id)
       );
+      CREATE TABLE IF NOT EXISTS workspace_owners (
+        campaign_id TEXT NOT NULL,
+        private_id TEXT NOT NULL,
+        seat_id TEXT NOT NULL,
+        participant_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(campaign_id, private_id)
+      );
       CREATE TABLE IF NOT EXISTS workspace_audit (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         campaign_id TEXT NOT NULL,
@@ -792,7 +800,19 @@ export class WorkspaceManager {
     `);
   }
 
-  seat(seatId: string): SeatWorkspace {
+  seat(seatId: string, participantId?: string): SeatWorkspace {
+    if (participantId !== undefined) {
+      // 运行时参与者编号涵盖分支、席位、实际任职人和操作者。新任仅接收正式交接。
+      const privateId = "participant/" + sha256Hex(JSON.stringify([seatId, participantId]));
+      this.db.prepare(`INSERT INTO workspace_owners VALUES(?,?,?,?,?)
+        ON CONFLICT(campaign_id,private_id) DO UPDATE SET updated_at=excluded.updated_at`)
+        .run(this.campaignId, privateId, seatId, participantId, new Date().toISOString());
+      return this.openSeat(privateId);
+    }
+    return this.openSeat(seatId);
+  }
+
+  private openSeat(seatId: string): SeatWorkspace {
     const cached = this.seats.get(seatId);
     if (cached) {
       cached.ensureInitialized();
@@ -819,8 +839,20 @@ export class WorkspaceManager {
 
   listKnownSeats(): readonly string[] {
     return this.db.prepare(
-      "SELECT seat_id FROM workspace_seats WHERE campaign_id=? ORDER BY seat_id",
+      `SELECT DISTINCT COALESCE(o.seat_id,s.seat_id) AS seat_id FROM workspace_seats s
+       LEFT JOIN workspace_owners o ON o.campaign_id=s.campaign_id AND o.private_id=s.seat_id
+       WHERE s.campaign_id=? ORDER BY seat_id`,
     ).all(this.campaignId).map(row => String(row.seat_id));
+  }
+
+  viewerSeat(seatId: string, audience: "host" | "spectator" | { readonly participant_id: string }) {
+    if (!this.listKnownSeats().includes(seatId)) return;
+    const owners = this.db.prepare(`SELECT private_id, participant_id FROM workspace_owners
+      WHERE campaign_id=? AND seat_id=? ORDER BY updated_at DESC, rowid DESC`).all(this.campaignId, seatId);
+    if (!owners.length) return this.openSeat(seatId);
+    const owner = audience === "host" ? owners[0] : audience === "spectator" ? undefined :
+      owners.find(row => row.participant_id === audience.participant_id);
+    return owner && this.openSeat(String(owner.private_id));
   }
 
   auditLog(options?: {

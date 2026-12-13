@@ -1,11 +1,16 @@
-import type { DeliveryDraft, RoundPreparation, RoundStatus, SeatCapabilities, SeatMessage, SeatQuestion, SeatReceipt, SubmissionItem } from "@worldsim/runtime";
+import type { DeliveredCaseNotice, DeliveryDraft, RoundPreparation, RoundStatus, SeatCapabilities, SeatMessage, SeatQuestion, SeatReceipt, SubmissionItem } from "@worldsim/runtime";
 import type { OpeningAmendment } from "@worldsim/core";
-import { text } from "./atlas-windows.js";
+import { intentNames, text } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 import { decisionCommandForm, renderQuestions } from "./decision-forms.js";
+import { disclosure, options } from "./political-forms.js";
 
 const kindNames = { briefing: "行动简报", receipt: "结算回执", correction: "纠正通知", invitation: "分支邀请",
   handover: "席位交接", narrative: "战报", government: "政府编制变更", political: "议事召集", authority: "职权交接", activity: "常规活动" };
+function deliveryName(item: DeliveryDraft) {
+  const notice = item.payload.case_notice;
+  return notice ? (notice.action === "refer" ? "事项转询" : "暂缓复议") : kindNames[item.kind];
+}
 const states = { draft: "待审", approved: "已确认", delivered: "已投递", stale: "已失效", cancelled: "已撤稿" };
 const roundLabels = { preparing: "期初整备中", locked: "期初已锁定", accepting: "受理中",
   frozen: "已冻结", committed: "已结算", void: "已作废" };
@@ -28,6 +33,11 @@ function field(label: string, type = "text", initial = "") {
   return { wrapper, input };
 }
 
+function pendingCase(item: DeliveredCaseNotice) {
+  return disclosure((item.action === "refer" ? "转询" : "暂缓") + " · 第 " + item.version + " 版 · " + item.revisit,
+    text("p", "事项编号 " + item.case_id), text("p", "实收通知 " + item.message_id));
+}
+
 function showPayload(entry: DeliveryDraft) {
   const details = document.createElement("details");
   details.append(text("summary", "查看正文与来源"));
@@ -36,6 +46,11 @@ function showPayload(entry: DeliveryDraft) {
   if (disclosure) details.append(text("p", `${disclosure.country} · ${disclosure.date}`),
     text("pre", JSON.stringify(disclosure.government, null, 2)));
   const { packet, receipt, decisions, previous_decisions, correction_of, inherited, narrative, political, authority } = entry.payload;
+  for (const notice of packet?.pending_cases ?? entry.payload.activity?.pending_cases ?? []) details.append(pendingCase(notice));
+  if (packet?.political_identity) {
+    const { office, person, appointment } = packet.political_identity;
+    details.append(text("p", [office, person, "任期 " + appointment].join(" · ")));
+  }
   if (political) details.append(text("h4", political.title), text("p", political.text),
     text("p", "第 " + political.revision + " 版 · 截止 " + political.deadline),
     text("p", political.grants.map(grant => grant.target.id + " · " + grant.permissions.join("、")).join("\n")));
@@ -55,9 +70,9 @@ function showPayload(entry: DeliveryDraft) {
     const execution = { applied: "全部执行", partially_applied: "部分执行", no_effect: "未执行" };
     for (const row of decisions ?? receipt.decisions ?? []) {
       const decision = document.createElement("details");
-      const result = row.ruling?.outcome === "approved" && !row.facts.length ? "维持现状" :
-        row.ruling ? outcomes[row.ruling.outcome] : "待发布";
+      const result = row.ruling ? outcomes[row.ruling.outcome] : "待发布";
       decision.append(text("summary", row.intent.item_id + " · " + result), text("p", row.intent.raw_order));
+      if (row.intent.intent) decision.append(text("p", intentNames[row.intent.intent.kind] + " · " + row.intent.intent.basis));
       if (row.ruling?.reason) decision.append(text("p", row.ruling.reason));
       for (const fact of row.facts) {
         decision.append(text("p", [fact.cmd_id, execution[fact.status],
@@ -96,6 +111,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
   let questionsKey = "";
   let draftRound: string | undefined;
   let draftText = "";
+  const classifications = new Map<number, keyof typeof intentNames>();
   let structured: SubmissionItem[] = [];
   let plan: RoundPreparation | null = null;
   let status: RoundStatus | undefined;
@@ -165,7 +181,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
     card.className = "delivery-card";
     const delivery = sent.find(value => value.draft_id === item.draft_id && value.version === item.version);
     const version = { draft_id: item.draft_id, version: item.version, digest: item.digest };
-    card.append(text("h3", `${item.seat_id} · ${kindNames[item.kind]} · 第 ${item.version} 版 · ${states[item.state]}`));
+    card.append(text("h3", `${item.seat_id} · ${deliveryName(item)} · 第 ${item.version} 版 · ${states[item.state]}`));
     if (delivery) card.append(text("p", `实发 ${new Date(delivery.sent_at).toLocaleString()} · ${delivery.read_at ? "已读" : "未读"}`));
     card.append(showPayload(item));
     const previous = history.find(value => value.draft_id === item.draft_id && value.version === item.version - 1);
@@ -213,6 +229,22 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
     if (latest.size) {
       const queue = document.createElement("div");
       queue.className = "delivery-queue";
+      const candidates = [...latest.values()].filter(d => (d.state === "draft" || d.state === "approved") &&
+        ["invitation", "activity", "briefing", "receipt"].includes(d.kind));
+      for (const kind of new Set(candidates.map(d => d.kind))) {
+        const group = candidates.filter(d => d.kind === kind).slice(0, 100);
+        const versions = group.map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
+        const batch = disclosure(kindNames[kind] + " · 批量审发 " + group.length + " 份");
+        batch.append(text("p", group.map(d => d.seat_id + " · 第 " + d.version + " 版").join("，")),
+          button("批准并投递以上版本", () => action(async () => {
+            const result = await client.call<{ stale: string[] }>("gm_publish_deliveries", { branch: client.branch, versions });
+            if (result.stale.length) {
+              const missing = group.filter(d => result.stale.includes(d.draft_id)).map(d => d.seat_id);
+              window.alert("以下席位的材料已失效，请重新核对 " + missing.join("，"));
+            }
+          })));
+        queue.append(batch);
+      }
       queue.append(...[...latest.values()].reverse().map(item => renderDraft(item, drafts, deliveries)));
       content.append(queue);
     }
@@ -229,18 +261,43 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
       if (draftRound !== round.round_id) {
         draftRound = round.round_id;
         draftText = "";
+        classifications.clear();
         structured = [];
       }
       const order = document.createElement("textarea");
       order.setAttribute("aria-label", "决策原文");
       order.placeholder = "每行写一条拟采取的行动";
       order.value = draftText;
-      order.addEventListener("input", () => { draftText = order.value; });
+      const lines = () => order.value.split("\n").map(value => value.trim()).filter(Boolean);
+      const category = disclosure("逐条说明原意（可选）");
+      const showLines = () => {
+        const entries = lines();
+        category.hidden = !entries.length;
+        category.replaceChildren(category.firstElementChild!, ...entries.map((line, index) => {
+          const field = options((index + 1) + " · " + line, [["", "保留自由文本"], ...Object.entries(intentNames)
+            .map(([id, name]) => [id, name] as const)], classifications.get(index));
+          field.select.addEventListener("change", () => {
+            if (field.select.value) classifications.set(index, field.select.value as keyof typeof intentNames);
+            else classifications.delete(index);
+          });
+          return field.box;
+        }));
+      };
+      showLines();
+      order.addEventListener("input", () => {
+        const previous = draftText.split("\n").map(value => value.trim()).filter(Boolean);
+        const current = lines();
+        for (const index of classifications.keys()) if (previous[index] !== current[index]) classifications.delete(index);
+        draftText = order.value;
+        showLines();
+      });
       const submit = (takeAction: boolean) => action(async () => {
         const briefing = await client.call<import("@worldsim/runtime").BriefingPacket>("seat_get_briefing", {});
         const relatedCase = content.querySelector<HTMLSelectElement>("#seat-political-case")?.value;
-        const items = takeAction ? order.value.split("\n").map(value => value.trim()).filter(Boolean)
-          .map((raw_order, index) => ({ raw_order, item_id: "item-" + (index + 1) })) : [];
+        const items: SubmissionItem[] = takeAction ? lines().map((raw_order, index) => {
+          const kind = classifications.get(index);
+          return { raw_order, item_id: "item-" + (index + 1), ...(kind ? { intent: { kind, basis: raw_order } } : {}) };
+        }) : [];
         if (takeAction) items.push(...structured);
         if (takeAction && !items.length) throw new Error("请填写拟采取的行动。");
         await client.call("seat_submit_decision", { decision: {
@@ -252,6 +309,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
         } });
       });
       const current = [...messages].reverse().find(item => item.kind === "briefing" && item.round_id === round.round_id);
+      for (const notice of current?.payload.packet?.pending_cases ?? []) content.append(pendingCase(notice));
       const cases = Object.values(current?.payload.packet?.government?.government.cases ?? {});
       if (cases.length) {
         const related = document.createElement("select");
@@ -271,7 +329,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
         }));
         staged.append(row);
       }
-      content.append(order, decisionCommandForm(client, round.base_node_hash, item => structured.push(item), action),
+      content.append(order, category, decisionCommandForm(client, round.base_node_hash, item => structured.push(item), action),
         staged, button("交单", () => submit(true)), button("弃权", () => submit(false)));
     }
     if (seatPage === "tasks") return;
@@ -281,7 +339,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
       const card = document.createElement("section");
       card.className = "delivery-card";
       const corrected = corrections.has(entry.message_id) ? " · 已纠正" : "";
-      card.append(text("h3", `${kindNames[entry.kind]} · ${entry.read_at ? "已读" : "未读"}${corrected}`), showPayload(entry));
+      card.append(text("h3", `${deliveryName(entry)} · ${entry.read_at ? "已读" : "未读"}${corrected}`), showPayload(entry));
       const nodeHash = entry.payload.receipt?.node_hash;
       if (nodeHash && !corrected) {
         const output = text("pre", "");
@@ -337,7 +395,7 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
   }
 
   void refresh();
-  return { setSeatPage(page: "tasks" | "messages") {
+  return { refresh, setSeatPage(page: "tasks" | "messages") {
     if (seatPage !== page) { seatPage = page; void refresh(true); }
   },
     update(next: RoundStatus) { status = next; void refresh(); },

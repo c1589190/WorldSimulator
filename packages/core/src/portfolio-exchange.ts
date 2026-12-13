@@ -1,3 +1,4 @@
+import { operationIndex } from "./state.js";
 import { effectiveMandates } from "./authority.js";
 import { spendableMoney, transferMoney } from "./finance.js";
 import type { Actor, Id } from "./domain.js";
@@ -93,7 +94,7 @@ export function applyFxPolicy(world: WorldState, policy: FxMarketPolicy, journal
     const spent = world.op_log.filter(op => op.mandate_id === grant.id && op.op_type === "FXIntervention" && op.tick === world.tick)
       .reduce((sum, op) => sum + Number(op.payload.paid), 0);
     const supplied = instruction.operation === "supply";
-    const reference = `FXINTERVENTION/${world.tick}/${world.op_log.length}`;
+    const reference = `FXINTERVENTION/${world.tick}/${operationIndex(world)}`;
     const paid = transferMoney(world, supplied ? account : window, supplied ? window : account,
       Math.min(instruction.amount, Math.max(0, (grant.params.maximum ?? 0) - spent)), "fx", journal, reference);
     world.op_log.push({ op_id: reference, tick: world.tick, actor_id: account.id, mandate_id: grant.id, op_type: "FXIntervention",
@@ -170,7 +171,7 @@ export function exchangePortfolioBalances(
     }
     const payment: Payment = { recipient: wallet, category: "fx", currency: order.currency, perUnit: 1 };
     const fill = payableQuantity(world, payer, [payment], requested, spendableMoney(payer));
-    const id = "FXPORT/" + world.tick + "/" + world.op_log.length;
+    const id = "FXPORT/" + world.tick + "/" + operationIndex(world);
     const result = fill.qty > 0 ? settlePayments(world, payer, [payment], fill.qty, journal, id) : undefined;
     if (result) rememberSupply(payer.currency!, result.cost);
     world.op_log.push({ op_id: id, tick: world.tick, actor_id: payer.id, mandate_id: mandate,

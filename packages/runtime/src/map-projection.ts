@@ -15,7 +15,7 @@ function batches(world: CanonicalWorldSnapshot, id: Id, owners?: ReadonlySet<Id>
       status: owners && batch.status === "stranded" ? "unavailable" : batch.status })) ?? [];
 }
 
-function linkGeometry(world: CanonicalWorldSnapshot, id: Id) {
+export function linkGeometry(world: CanonicalWorldSnapshot, id: Id) {
   const binding = Object.hasOwn(world.overlay?.transport_link_bindings ?? {}, id) ? world.overlay!.transport_link_bindings[id] : undefined;
   const link = binding && Object.hasOwn(world.transport_links, id) ? world.transport_links[id] : undefined;
   if (!binding || !link) return;
@@ -41,7 +41,10 @@ function restrictedLinks(world: CanonicalWorldSnapshot, seat: SeatMap, owners: R
     const observed = seat.ancestors.find(item => item.snapshot.tick === info.as_of_turn);
     const link = observed?.snapshot.transport_links[link_id];
     const geometry = showGeometry && observed && linkGeometry(observed.snapshot, link_id);
-    const evidence = geometry || (link && { id: link_id, from_zone_id: link.from_zone_id, to_zone_id: link.to_zone_id,
+    const saved = seat.ancestors[0]?.delayed?.find(row => row.entry.as_of_turn === info.as_of_turn &&
+      row.entry.channel_id === info.channel_id && row.geometry?.id === link_id)?.geometry;
+    const evidence = geometry || (showGeometry && saved) || (saved && { id: link_id, from_zone_id: saved.from_zone_id,
+      to_zone_id: saved.to_zone_id, province_chain: [], railway_ids: [], through_province_ids: [] }) || (link && { id: link_id, from_zone_id: link.from_zone_id, to_zone_id: link.to_zone_id,
       province_chain: [], railway_ids: [], through_province_ids: [] });
     if (!evidence) continue;
     visible.set(link_id, {

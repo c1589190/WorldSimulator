@@ -60,10 +60,16 @@ function differences(before: TimelineNode, after: TimelineNode, country: Id): Go
   const politicalTables = ["jurisdictions", "actors", "chambers", "caucuses", "seats", "terms", "grants", "matters", "elections"] as const;
   return [
     ...politicalTables.flatMap(table => difference("politics/" + table, before.snapshot.politics?.[table] ?? {}, after.snapshot.politics?.[table] ?? {})),
+    ...difference("fiscal", before.snapshot.state_economy?.[country] ?? {}, after.snapshot.state_economy?.[country] ?? {}),
     ...difference("template", before.snapshot.government?.templates ?? {}, after.snapshot.government?.templates ?? {}),
     ...difference("government-template", a?.template ? { [country]: a.template } : {}, b?.template ? { [country]: b.template } : {}),
     ...difference("node", a?.nodes ?? {}, b?.nodes ?? {}),
     ...difference("person", a?.people ?? {}, b?.people ?? {}),
+    ...difference("pool", a?.personnel?.pools ?? {}, b?.personnel?.pools ?? {}),
+    ...difference("profile", a?.personnel?.profiles ?? {}, b?.personnel?.profiles ?? {}),
+    ...difference("connection", a?.personnel?.links ?? {}, b?.personnel?.links ?? {}),
+    ...difference("personnel", Object.fromEntries((a?.personnel?.events ?? []).map(e => [e.id,e])),
+      Object.fromEntries((b?.personnel?.events ?? []).map(e => [e.id,e]))),
     ...difference("appointment", a?.appointments ?? {}, b?.appointments ?? {}),
     ...difference("relation", a?.relations ?? {}, b?.relations ?? {}),
     ...difference("power", a?.powers ?? {}, b?.powers ?? {}),
@@ -134,7 +140,7 @@ export class GovernmentWorkspace {
     return this.get(reference);
   }
 
-  preview(reference: GovernmentDraftRef, nextEconomicDate: string, intake: { id: string; state: string; receipts: number } | undefined) {
+  preview(reference: GovernmentDraftRef, nextEconomicDate: string, periodStart: string, version: string | undefined, intake: { id: string; state: string; receipts: number } | undefined) {
     const draft = this.get(reference);
     const head = this.at({ branch: draft.branch });
     const blockers: { path: string; message: string }[] = [];
@@ -146,7 +152,11 @@ export class GovernmentWorkspace {
       will_reopen_intake: intake !== undefined, next_economic_date: nextEconomicDate, retained_submissions: intake?.receipts ?? 0 };
     if (blockers.length) return { preview, head };
     try {
-      const snapshot = applyGovernmentChange(head.snapshot, draft.change);
+      const snapshot = applyGovernmentChange(head.snapshot, draft.change, periodStart);
+      if (version && version !== "dynamic-market-v2" && snapshot.state_economy?.[draft.change.country]?.pending_fiscal?.length) {
+        blockers.push({ path: "state_economy", message: "期内分月生效须使用自然月动态经济" });
+        return { preview, head };
+      }
       const stateHash = digest(snapshot);
       const country = draft.change.country;
       const beforeGovernment = head.snapshot.government?.countries[country] ?? null;

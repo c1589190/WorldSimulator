@@ -1,5 +1,8 @@
 import { SKILL_ORDER, type Amounts, type Id } from "./domain.js";
 import { validateMonetary } from "./monetary.js";
+import { validatePersonnel } from "./personnel-reform.js";
+import { validateSupport } from "./political-support.js";
+import { auditCommitments } from "./commitments.js";
 import { validateMilitaryFormations } from "./military-formation.js";
 import { validateInfrastructure } from "./infrastructure.js";
 import { validateFreightNetwork } from "./node-freight.js";
@@ -35,7 +38,10 @@ export function validateOpening(world: WorldState): void {
     }
   }
   validateMonetary(world);
+  validateSupport(world);
+  auditCommitments(world);
   validateMilitaryFormations(world);
+  for (const gov of Object.values(world.government?.countries ?? {})) validatePersonnel(world,gov);
   validateInfrastructure(world);
   validateFreightNetwork(world);
   validateFreightReservations(world);
@@ -125,6 +131,14 @@ export function validateOpening(world: WorldState): void {
       fraction(actor.min_capital_ratio, `${actor.id}资本充足率`);
       finiteQuantity(actor.base_interest_rate, `${actor.id}贷款利率`);
       finiteQuantity(actor.deposit_interest_rate, `${actor.id}存款利率`);
+      if (actor.posting_residual !== undefined) {
+        for (const field of ["cash", "capital_equity"] as const) {
+          const residual = actor.posting_residual?.[field];
+          if (!Number.isFinite(residual) || Math.abs(residual) > Number.EPSILON * Math.abs(actor[field])) {
+            throw new Error(actor.id + "银行尾差无效 " + field);
+          }
+        }
+      }
       counts(actor.deposits_in, `${actor.id}应付存款`);
     } else if (actor.actor_type === "external_market") {
       counts(actor.sell_offers, `${actor.id}出口季配额`);

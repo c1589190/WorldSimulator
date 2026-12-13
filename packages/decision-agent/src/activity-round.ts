@@ -1,3 +1,5 @@
+import { observeSeatModel, seatRequest, type SeatMetricSink } from "./seat-metrics.js";
+import { activityBriefing, compactToolHistory, type DecisionInputProfile } from "./model-context.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type {
@@ -26,13 +28,15 @@ import { DecisionMemory, type ModelUsage } from "./memory.js";
 import type { WebResearchTool } from "./search/service.js";
 import { AgentToolkit, findDeliveredBriefing } from "./tools.js";
 import { summarizeWorkspace, type WorkspaceLimits, WorkspaceManager } from "./workspace.js";
-import { sharedDecisionGuide, withLetterReminder, type SeatMailCoordinator } from "./seat-mail.js";
+import { sharedDecisionGuide, type SeatMailCoordinator } from "./seat-mail.js";
+import { seatProcedure } from "./project-skills.js";
 
 export interface ActivityAgentSeat extends DecisionAgentSeat {
   readonly maxToolSteps?: number | undefined;
 }
 
 export interface ActivityRoundOptions {
+  readonly politicalAdjudication?: boolean | undefined;
   readonly runtime: string;
   readonly branch: string;
   readonly baseUrl: string;
@@ -46,6 +50,8 @@ export interface ActivityRoundOptions {
   readonly dryRun?: boolean | undefined;
   readonly memoryPath?: string | undefined;
   readonly enableTools?: boolean | undefined;
+  readonly inputProfile?: DecisionInputProfile | undefined;
+  readonly recordMetric?: SeatMetricSink | undefined;
   readonly maxToolSteps?: number | undefined;
   readonly workspaceBaseDir?: string | undefined;
   readonly workspaceLimits?: WorkspaceLimits | undefined;
@@ -53,7 +59,7 @@ export interface ActivityRoundOptions {
   readonly mail?: SeatMailCoordinator | undefined;
 }
 
-export type ActivityAgentResult = { readonly model_usage?: readonly ModelUsage[] } & (
+export type ActivityAgentResult = { readonly model_usage?: readonly ModelUsage[]; readonly skill_uses?: DecisionModelSource["skill_uses"] } & (
   | { readonly seat: string; readonly status: "skipped"; readonly reason: "closed" | "submitted" | "not_invited" }
   | { readonly seat: string; readonly status: "failed"; readonly reason: string; readonly failure: SeatAttemptFailure }
   | {
@@ -94,7 +100,10 @@ const toolCallReplySchema = z.array(z.object({
   }),
 }));
 
-export const ACTIVITY_SYSTEM_PROMPT = `你是 WorldSimulator 每回合「常规活动轮（Regular Activity Round）」中的一位活跃决策或政治席位代表。
+function activitySystemPrompt(politicalAdjudication: boolean) {
+  const gmOnly = politicalAdjudication ? "只交主持审阅。政策动议和地方请愿均作为办理请求提交主持，普通通信请用信件工具" :
+    "提交 GM，本国政策与地方动议也会同步抄送本国行政首脑作为正式轮参考";
+  return `你是 WorldSimulator 每回合「常规活动轮（Regular Activity Round）」中的一位活跃决策或政治席位代表。
 在本阶段，你不会直接签署具有法律约束力的最终经济指令，而是先了解当前局势、整理工作备注、向本国首脑/执政联盟或邻国发出非正式/半正式磋商、或向 GM 提出政策/地方工程动议申请，供随后的正式决策轮使用。
 
 请根据传入的 role、objective 与 activity_briefing（包含本国公开市场物价、宏观统计、在审政治议案、近期公开动态与收到的定向往来）做出选择：
@@ -104,9 +113,12 @@ export const ACTIVITY_SYSTEM_PROMPT = `你是 WorldSimulator 每回合「常规�
    {"activity_status":"active","items":[{"item_id":"act-1","kind":"policy_initiative","title":"简短标题","detail":"具体主张或诉求说明","visibility":"direct","target_seat_id":"可选目标席位ID"}],"summary":"本轮常规活动小结"}
 字段说明：
 - kind 可选：public_statement（公开表态）、policy_initiative（政策动议申请）、coalition_outreach（党派/联盟磋商）、local_petition（地方财政或基建诉求）、diplomatic_note（外交吹风照会）、internal_prep（内部研判）。
-- visibility 可选：public（公开声明，本回合结束后向相关方广播）、direct（定向送达 target_seat_id，此时必须填写 target_seat_id）、gm_only（提交 GM，本国政策与地方动议也会同步抄送本国行政首脑作为正式轮参考）。
+- visibility 可选：public（公开声明，本回合结束后向相关方广播）、direct（定向送达 target_seat_id，此时必须填写 target_seat_id）、gm_only（${gmOnly}）。
 若已启用 web_search，且需要核查 1936 年当期（不晚于 sim_date）真实历史宏观或外交背景以支撑动议，可适度检索后写明依据。
 不要额外输出 Markdown 解释文字，最终只需返回单个 JSON 对象。`;
+}
+
+export const ACTIVITY_SYSTEM_PROMPT = activitySystemPrompt(false);
 
 function version(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -178,6 +190,7 @@ export async function runActivityRound(
   }
 
   async function runSeat(seat: ActivityAgentSeat): Promise<ActivityAgentResult> {
+    const attemptStarted = performance.now();
     const creds = resolvedCreds.get(seat.id)!;
     const client = new RuntimeMcpClient(runtime, seat.token, "worldsim-activity-seat");
     const usage: ModelUsage[] = [];
@@ -190,7 +203,8 @@ export async function runActivityRound(
       const timeout = AbortSignal.timeout(options.timeoutMs);
       let signal = timeout;
       await client.connect(signal);
-      const call = <T>(name: string, body: Record<string, unknown> = {}) => client.call<T>(name, body, signal);
+      const call = <T>(name: string, body: Record<string, unknown> = {}) => seatRequest<T>(client, name, body, signal, options.recordMetric,
+        { seat: seat.id, phase: "activity", phase_id: roundId });
 
       const identity = await call<SeatContextResponse>("seat_context");
       if (identity.seat_id !== seat.id || identity.branch !== options.branch || identity.operator_type === "human") {
@@ -201,7 +215,7 @@ export async function runActivityRound(
       if (identity.memory_owner_id) memory.associateOwner(key, version([identity.campaign_id, identity.memory_owner_id]));
 
       const manager = getWorkspaceManager(identity.campaign_id);
-      const seatWorkspace = manager?.seat(seat.id);
+      const seatWorkspace = manager?.seat(seat.id, options.politicalAdjudication ? identity.participant_id : undefined);
       if (seatWorkspace) {
         seatWorkspace.syncCharter({
           seat_id: seat.id,
@@ -244,9 +258,12 @@ export async function runActivityRound(
       const workspaceSummary = seatWorkspace ? summarizeWorkspace(seatWorkspace) : undefined;
       const seatMaxSteps = Math.max(0, Math.min(seat.maxToolSteps ?? defaultMaxSteps, 20));
       const useTools = toolsEnabled && seatMaxSteps > 0;
+      const inputProfile = options.inputProfile ?? "compact";
       const deliveredBriefing = useTools && briefing.seat_kind !== "political_actor"
         ? await findDeliveredBriefing(call) : undefined;
+      const procedure = options.politicalAdjudication ? seatProcedure(seat, "activity") : undefined;
       const profile = JSON.stringify({
+        charter: procedure?.charter,
         role: seat.role,
         objective: seat.objective,
         ...(seat.country ? { country: seat.country } : {}),
@@ -255,7 +272,7 @@ export async function runActivityRound(
       const context = JSON.stringify({
         prior: memory.prior(key),
         standing: memory.standing(key),
-        activity_briefing: briefing,
+        activity_briefing: activityBriefing(briefing, inputProfile, useTools),
         ...(deliveredBriefing ? { detail_query_anchor: { node_hash: deliveredBriefing.base_node_hash, sim_date: deliveredBriefing.sim_date } } : {}),
         ...(deliveredBriefing === null ? { economy_query_source: "当前阶段可直接使用活动简报的 public_overview。详细经济查询在行动简报实发后可用。" } : {}),
         ...(workspaceSummary ? { workspace: workspaceSummary } : {}),
@@ -279,14 +296,15 @@ export async function runActivityRound(
         })
         : undefined;
 
-      const prompt = options.mail ? ACTIVITY_SYSTEM_PROMPT + "\n请阅读共用手册 01-shared-guide.md。实时对话使用席间通信工具。\n" + sharedDecisionGuide : ACTIVITY_SYSTEM_PROMPT;
+      const instructions = activitySystemPrompt(Boolean(procedure));
+      const prompt = options.mail ? instructions + "\n请阅读共用手册 01-shared-guide.md。实时对话使用席间通信工具。\n" + sharedDecisionGuide : instructions;
       const conversation: ChatMessage[] = [
-        { role: "system", content: prompt },
+        { role: "system", content: procedure?.prompt(prompt) ?? prompt },
         { role: "user", content: profile },
         { role: "user", content: context },
       ];
-      const promptHash = version([prompt, "activity-context-v1"]);
-      const cacheKey = creds.promptCacheKey ?? buildPromptCacheKey(["ws-act", key, creds.model]);
+      const promptHash = version([prompt, "activity-context-v2", inputProfile]);
+      const cacheKey = creds.promptCacheKey ?? buildPromptCacheKey(["ws-act", key, creds.model, inputProfile]);
       let toolCallCount = 0;
       let formatRetried = false;
 
@@ -295,23 +313,34 @@ export async function runActivityRound(
         const toolDefs = toolkit?.definitions() ?? [];
         const allowToolsNow = useTools && toolDefs.length > 0 && step < seatMaxSteps && !formatRetried;
         failureStage = "model";
+        let inbox: Awaited<ReturnType<SeatMailCoordinator["modelInbox"]>> | undefined;
+        const beforeSend = async () => {
+          inbox = await options.mail?.modelInbox(seat.id, conversation, call);
+          const messages = inbox?.messages ?? conversation;
+          return inputProfile === "compact" ? compactToolHistory(messages) : messages;
+        };
         const response = await callModel({
           baseUrl: creds.baseUrl,
           apiKey: creds.apiKey,
           signal,
+          beforeSend,
           task: "activity",
+          observeInput: procedure?.observeInput,
+          observe: observeSeatModel(options.recordMetric, { seat: seat.id, phase: "activity", phase_id: roundId }, step),
           deadlineMs: Math.min(modelDeadlineMs, Date.parse(status.round.deadline)),
           request: {
             model: creds.model,
-            messages: options.mail ? await withLetterReminder(conversation, call) : conversation,
+            messages: conversation,
             tools: useTools && toolDefs.length > 0 ? toolDefs : undefined,
             toolChoice: allowToolsNow ? "auto" : "none",
+            jsonObject: !!procedure && !allowToolsNow,
             apiFormat: creds.apiFormat,
             stream: creds.stream,
             store: creds.store,
             promptCacheKey: cacheKey,
           },
         });
+        if (response.content?.trim() || response.tool_calls?.length) await inbox?.confirm();
         const measured = response.usage;
         usage.push(measured);
         const reported = response.model;
@@ -349,7 +378,7 @@ export async function runActivityRound(
         if (parsed) {
           const model_source: DecisionModelSource = {
             requested_model: creds.model,
-            prompt_version: promptHash,
+            ...(procedure?.evidence(requestIdentifier) ?? { prompt_version: promptHash }),
             ...(typeof reported === "string" && identifier.test(reported) ? { reported_model: reported } : {}),
             ...(requestIdentifier === undefined ? {} : { request_id: requestIdentifier }),
           };
@@ -377,6 +406,7 @@ export async function runActivityRound(
             return {
               seat: seat.id,
               status: "draft",
+              ...(model_source.skill_uses ? { skill_uses: model_source.skill_uses } : {}),
               activity_round_id: briefing.activity_round_id,
               turn: briefing.turn,
               items_count: submission.items.length,
@@ -391,6 +421,7 @@ export async function runActivityRound(
           return {
             seat: seat.id,
             status: submission.activity_status === "quiet" ? "quiet" : "submitted",
+            ...(model_source.skill_uses ? { skill_uses: model_source.skill_uses } : {}),
             activity_round_id: briefing.activity_round_id,
             turn: briefing.turn,
             items_count: submission.items.length,
@@ -408,7 +439,7 @@ export async function runActivityRound(
           }
           conversation.push({
             role: "user",
-            content: "上一响应未通过常规活动 JSON 格式校验。请严格检查 activity_status、items 与 target_seat_id 后只返回一个完整 JSON 对象。",
+            content: "上一响应未通过活动校验，保留原意，仅按此结构重填。{\"activity_status\":\"active\",\"items\":[{\"item_id\":\"a1\",\"kind\":\"policy_initiative\",\"title\":\"标题\",\"detail\":\"正文\",\"visibility\":\"gm_only\"}]}。仅 direct 需要 target_seat_id，其他情况省略。最多6条，每项正文最多4000字。观望用 {\"activity_status\":\"quiet\",\"items\":[]}。不得附加字段。",
           });
           continue;
         }
@@ -423,6 +454,8 @@ export async function runActivityRound(
       return { seat: seat.id, status: "failed", reason, failure, ...(usage.length ? { model_usage: usage } : {}) };
     } finally {
       await client.close().catch(() => {});
+      options.recordMetric?.({ kind: "seat_attempt", seat: seat.id, phase: "activity", phase_id: roundId,
+        duration_ms: Math.round(performance.now() - attemptStarted) });
     }
   }
 

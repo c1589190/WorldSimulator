@@ -48,6 +48,7 @@ export interface GovernmentAppointment {
   from: string;
   until?: string;
   powers?: PoliticalRole[];
+  hours?: number;
   evidence: GovernmentEvidence;
 }
 
@@ -142,6 +143,7 @@ export interface Government {
   legacy_seats: Id[];
   nodes: Record<Id, GovernmentNode>;
   people: Record<Id, GovernmentPerson>;
+  personnel?: import("./personnel.js").GovernmentPersonnel;
   appointments: Record<Id, GovernmentAppointment>;
   relations: Record<Id, GovernmentRelation>;
   powers: Record<Id, GovernmentPower>;
@@ -157,6 +159,7 @@ export interface GovernmentRegister {
 }
 
 export type GovernmentEffect =
+  | import("./personnel.js").PersonnelEffect
   | { kind: "put_node"; node: GovernmentNode }
   | { kind: "edit_node"; node: Id; name?: string; parent?: Id | null; lawful?: boolean; operational?: boolean;
       jurisdiction?: Id[]; seats?: number | null; access?: GovernmentSeatAccess | null }

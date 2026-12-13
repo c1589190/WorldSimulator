@@ -3,7 +3,7 @@ import type { RuntimeClient } from "./runtime-client.js";
 import { text } from "./atlas-windows.js";
 
 type Action = (operation: () => Promise<unknown>) => void;
-const categoryNames = { rules: "规则", tool: "工具", briefing: "简报", budget: "预算案" };
+const categoryNames = { rules: "规则", tool: "工具", briefing: "简报", inquiry: "调查或访谈", budget: "预算案" };
 const dispositionNames = { answered: "已答复", forwarded: "已转正式投递", deferred: "待后续处理" };
 
 function button(label: string, action: () => void) {
@@ -33,7 +33,7 @@ export function renderQuestions(client: RuntimeClient, action: Action, questions
   if (capability?.window) {
     panel.append(text("p", "本阶段截止 " + new Date(capability.window.deadline).toLocaleString()));
     const kinds = document.createElement("select");
-    kinds.append(new Option("规则", "rules"), new Option("工具", "tool"), new Option("简报", "briefing"));
+    kinds.append(new Option("规则", "rules"), new Option("工具", "tool"), new Option("简报", "briefing"), new Option("调查或访谈", "inquiry"));
     if (capability.budget_proposal) kinds.append(new Option("预算案", "budget"));
     const note = document.createElement("textarea");
     const source = input();
@@ -63,7 +63,9 @@ export function renderQuestions(client: RuntimeClient, action: Action, questions
     if (q.question.budget) group.append(text("p", q.question.budget.title + " · 每月上限 " + q.question.budget.monthly_ceiling));
     if (q.question.message_id) group.append(text("p", "引用 " + q.question.message_id));
     for (const answer of q.answers) group.append(text("p", dispositionNames[answer.disposition] + " · " + answer.answered_at),
-      text("p", answer.text + (answer.draft_id ? " · 草稿 " + answer.draft_id : "")));
+      text("p", answer.text + (answer.draft_id ? " · 草稿 " + answer.draft_id : "")),
+      text("p", [answer.source?.date, answer.source?.origin, answer.source?.revisit && "复查 " + answer.source.revisit,
+        answer.model_inputs?.length ? "已送入模型 " + answer.model_inputs[0]!.received_at : "暂无模型接收记录"].filter(Boolean).join(" · ")));
     if (!capability) {
       const response = document.createElement("textarea");
       const draft = input();

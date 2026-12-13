@@ -1,6 +1,9 @@
+import { readHandover, retainHandover, sealNode, verifyNode, observe, type Handover, type IndependentNode } from "./independent-node.js";
+import { archiveResult, clearTrials, loadTrial, matchesArchivedResult, stageTrial, nodePeriod, savePeriod } from "./node-archive.js";
+import { statSync } from "node:fs";
 import {
-  activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, copyWorld,
-  effectiveGrants, mergeMapTopology, politicalCaseStatus, simulateTurn, strategicCapacity,
+  activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, compactWorld, copyWorld,
+  effectiveGrants, mergeMapTopology, personnelHistory, politicalCaseStatus, staffingReport, simulateTurn, strategicCapacity,
   type CanonicalWorldSnapshot, type GovernmentChange, type OpeningAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type MapEditChange, type TurnOptions, type TurnPreview, type WorldCommand,
   type EffectiveTradeAgreement, type TradeAgreementTerms,
   DependencyError, dependencyOrder,
@@ -13,8 +16,14 @@ import type {
   CountryEconomyView, EconomyTimePoint, MarketDetailView, PopulationView, VisibilityScope,
   ActivityBriefing, ActivityDigestPayload, ActivityFeedEntry, ActivityItem, ActivityPublicOverview, ActivityRoundClosedResult, ActivityRoundSummary, ActivityRoundWaitResult, ActivitySeatStatusResult, ActivitySubmission, RoundWaitResult, WaitTriggerReason,
 } from "./contracts.js";
+import { registerRegions, regionalIds, regionalStatus, decideRegions, regionalNotice, validateRegionalDecision,
+  validateRegionalBundle, type RegionalRequest } from "./regions.js";
+import { supportBriefing } from "./support-briefing.js";
 import { validateBundle } from "./adjudication.js";
-import { decisionEffectiveMonth } from "./decision-intent.js";
+import { priorAllocations, settlementBase, type SettlementInput } from "./allocation-history.js";
+import { AdjudicationDocket, summarizeConfig, type ConfigureAdjudication, type RouteCase } from "./adjudication-docket.js";
+import { AdjudicationReview, type PrepareChecklist, type ConfirmChecklist, type ReviewTurn } from "./adjudication-review.js";
+import { classificationSchema, decisionEffectiveMonth, decisionSubstep } from "./decision-intent.js";
 import { decisionCommandSchema, structuredCommandAction, structuredFieldIssues, type StructuredDecisionCommand } from "./decision-preflight.js";
 import { createMapProjection, projectTransportLinks } from "./map-projection.js";
 import { freightPage, projectFreight, type FreightQuery } from "./freight-view.js";
@@ -25,6 +34,8 @@ import { currenciesAt, settlementsAt } from "./currency-view.js";
 import { populationRows } from "./population.js";
 import { createBriefing, ErrorProjector, projectFacts, RuntimeError } from "./visibility.js";
 import { CampaignStore, digest, newToken, tokenHash, type Row } from "./store.js";
+import { receiptHead, receiptPage, type ReceiptQuery } from "./receipt-page.js";
+import { beginHostRun, hostPhases, hostQuestions, hostWithdrawals, inboxState, type HostCursor, type HostEventResult, type HostRun } from "./host-events.js";
 import { Communications, audience as bindingAudience, type Audience, type DraftVersion } from "./communications.js";
 import { actorFromSeat, actorSeatId, governmentProjection, politicalSeats, type PoliticalSeat } from "./government-seats.js";
 import { GovernmentWorkspace, type GovernmentDraftRef, type GovernmentPosition } from "./government-workspace.js";
@@ -48,6 +59,14 @@ function clone<T>(value: T): T {
   }
 }
 function seatAudience(seat: unknown): string { return "seat/" + String(seat); }
+
+// The recipient's own delivery authorizes task notices. An inherited packet cannot transfer that task.
+function inheritedMaterial({ message }: { message: SeatMessage }) {
+  const { payload, message_id } = message;
+  if (!payload.packet?.pending_cases) return { message_id, payload };
+  const { pending_cases: _cases, ...packet } = payload.packet;
+  return { message_id, payload: { ...payload, packet } };
+}
 
 type ArchivedDecisions = { bundle: TurnBundle; submissions: FrozenSubmission[] };
 
@@ -76,9 +95,10 @@ function decisionItems(decision: DecisionSubmission, archive: ArchivedDecisions,
     const ruling = archive.bundle.rulings.find(item => item.source_type === "seat_item" && item.source_ref === intent.item_id &&
       (item.source_seat_id === undefined || item.source_seat_id === decision.seat_id));
     if (!ruling) return { intent, facts: [] };
-    const { outcome, quantity_cap, authority_basis, evidence, condition_resolution } = ruling;
+    const { outcome, quantity_cap, quantity_unit, requested_qty, authority_basis, evidence, condition_resolution } = ruling;
     const reason = publicRulingReason(ruling, intent);
-    const safeRuling = { outcome, ...(reason ? { reason } : {}), ...(quantity_cap === undefined || scopedFacts ? {} : { quantity_cap }),
+    const safeRuling = { outcome, ...(reason ? { reason } : {}), ...(quantity_cap === undefined || scopedFacts && !quantity_unit ? {} : { quantity_cap }),
+      ...(quantity_unit && requested_qty !== undefined ? { requested_qty, quantity_unit } : {}),
       ...(scopedFacts ? {} : { authority_basis, evidence, ...(condition_resolution ? { condition_resolution } : {}) }) };
     const commandIds = new Set(ruling.command_ids);
     const results = scopedFacts?.filter(fact => commandIds.has(fact.cmd_id)) ??
@@ -89,16 +109,6 @@ function decisionItems(decision: DecisionSubmission, archive: ArchivedDecisions,
       }));
     return { intent, ruling: safeRuling, facts: results };
   });
-}
-
-function turnDate(simDate: string, turns: number, monthsPerTurn = 3): string {
-  const date = new Date(simDate);
-  const day = date.getUTCDate();
-  date.setUTCMonth(date.getUTCMonth() + monthsPerTurn * turns, 1);
-  const end = new Date(date);
-  end.setUTCMonth(end.getUTCMonth() + 1, 0);
-  date.setUTCDate(Math.min(day, end.getUTCDate()));
-  return date.toISOString().slice(0, 10);
 }
 
 function nextEconomicMonth(world: Pick<CanonicalWorldSnapshot, "tick" | "economy_month">) {
@@ -186,6 +196,13 @@ function validateMeasurements(measurements?: WorkbenchMeasurements) {
 
 function validateSettings(settings: CampaignSettings, world: CanonicalWorldSnapshot): void {
   validateMeasurements(settings.measurements);
+  if (settings.economy_rules_version !== undefined) {
+    requireId(settings.economy_rules_version);
+    if ((settings.economy_rules_version === "fixed-v1" && (settings.months_per_turn ?? 3) !== 3) ||
+        (world.economy_month !== undefined && settings.economy_rules_version !== "dynamic-market-v2")) {
+      throw new RuntimeError("ERR_INVALID_INPUT", "经济规则与月度经济设置冲突");
+    }
+  }
   if (settings.months_per_turn !== undefined && ![1, 2, 3].includes(settings.months_per_turn)) {
     throw new RuntimeError("ERR_INVALID_INPUT");
   }
@@ -255,7 +272,7 @@ function validateDecision(decision: DecisionSubmission): void {
   const model = decision.model_source;
   if (model !== undefined) {
     if (!model || typeof model !== "object" ||
-      Object.keys(model).some(key => !["requested_model", "reported_model", "request_id", "message_ids", "memory_version", "prompt_version"].includes(key))) {
+      Object.keys(model).some(key => !["requested_model", "reported_model", "request_id", "message_ids", "memory_version", "prompt_version", "skill_uses"].includes(key))) {
       throw new RuntimeError("ERR_INVALID_INPUT");
     }
     requireId(model.requested_model);
@@ -270,7 +287,8 @@ function validateDecision(decision: DecisionSubmission): void {
     if (typeof item.raw_order !== "string" || !item.raw_order.trim() || item.raw_order.length > 8000 ||
       (item.mode_hint !== undefined && !["strict", "best_effort"].includes(item.mode_hint)) ||
       Object.keys(item).some(key => !["item_id", "raw_order", "mode_hint", "conditional", "structured",
-        "effective_month", "depends_on", "execution", "carried_from"].includes(key)) ||
+        "effective_month", "depends_on", "execution", "carried_from", "intent"].includes(key)) ||
+      (item.intent !== undefined && !classificationSchema.safeParse(item.intent).success) ||
       (item.execution !== undefined && item.execution !== "independent" && item.execution !== "atomic") ||
       (item.structured !== undefined && !decisionCommandSchema.safeParse(item.structured).success) ||
       (item.effective_month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/u.test(item.effective_month)) ||
@@ -305,19 +323,30 @@ export class CampaignRuntime {
   readonly #communication: Communications;
   readonly #government: GovernmentWorkspace;
   readonly #politics: PoliticalWorkspace;
+  readonly #docket: AdjudicationDocket;
+  readonly #review: AdjudicationReview;
   readonly #economyPoints = new Map<string, Map<string, EconomyTimePoint>>();
   readonly #mapWorkspace: MapWorkspace;
   readonly #roundWaiters = new Set<() => void>();
+  #hostRun?: HostRun;
+  readonly #saveIdentity: string;
   #closed = false;
 
   constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements,
-    private readonly mapSubstrate?: MountedMapSubstrate) {
+    private readonly mapSubstrate?: MountedMapSubstrate, options: { separateSessions?: boolean } = {}) {
     validateMeasurements(legacyMeasurements);
-    this.#store = new CampaignStore(path);
+    this.#store = new CampaignStore(path, options.separateSessions);
+    if (path === ":memory:") this.#saveIdentity = newToken();
+    else {
+      const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+      this.#saveIdentity = stat ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : digest(path);
+    }
     this.#clock = clock;
     this.#communication = new Communications(this.#store, () => this.#now());
     this.#government = new GovernmentWorkspace(this.#store);
     this.#politics = new PoliticalWorkspace(this.#store);
+    this.#docket = new AdjudicationDocket(this.#store, this.#communication, this.#politics, () => this.#now());
+    this.#review = new AdjudicationReview(this.#store, this.#docket, () => this.#now());
     this.#mapWorkspace = new MapWorkspace(this.#store, mapSubstrate);
   }
 
@@ -337,15 +366,151 @@ export class CampaignRuntime {
     }
   }
 
+  #mutate<T>(callback: () => T): T {
+    const result = this.#store.transaction(callback);
+    this.#notifyWaiters();
+    return result;
+  }
+
   #now(): string { return this.#clock().toISOString(); }
 
   #measurements() { return this.#store.settings().measurements ?? this.legacyMeasurements; }
 
   initialize(config: CampaignSettings, opening: CanonicalWorldSnapshot, simDate: string): string {
+    config = registerRegions(config, opening);
     validateSettings(config, opening);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(simDate) || Number.isNaN(Date.parse(simDate)) ||
       new Date(simDate).toISOString().slice(0, 10) !== simDate) throw new RuntimeError("ERR_INVALID_INPUT");
     return this.#store.initialize(config, opening, simDate, this.#now());
+  }
+
+  #works(journal: TurnPreview["journal"] | undefined, month: number | undefined) {
+    if (!journal || month === undefined || !journal.some(entry => "month" in entry && entry.month === month)) return;
+    return journal.filter(entry => entry.type === "money" && "month" in entry && entry.month === month &&
+      entry.reference?.startsWith("WORKS/") && entry.category === "public_payroll");
+  }
+
+  #handover(node: TimelineNode, branch: Id): Handover {
+    const stored = readHandover(this.#store, node);
+    if (stored) return stored;
+    // 旧库升级仅在第一次迁移时回溯，绝不带出源节点正文或通信。
+    const settings = this.#store.settings();
+    const depth = Math.max(0, ...settings.scopes.flatMap(s => s.intel_channels.map(c => c.delay_turns)));
+    let observations: Handover["observations"] = [];
+    if (depth) {
+      const seen = new Set([node.snapshot.tick]);
+      for (const prior of this.#store.ancestors(node.node_hash)) {
+        if (node.snapshot.tick - prior.snapshot.tick > depth) break;
+        if (seen.has(prior.snapshot.tick)) continue;
+        seen.add(prior.snapshot.tick);
+        observations = observe(settings, prior, observations, node.snapshot.tick);
+      }
+    }
+    const works = node.snapshot.period_state ? undefined : this.#works(this.#journalAt(node), node.snapshot.economy_month);
+    return { observations, ...(works && { works }), region: settings.regions ? this.#store.priorRegion(node.node_hash) : null,
+      agreements: [...node.snapshot.trade_agreements ?? []], requires_review: !!this.#docket.config(branch) };
+  }
+
+  /** 主持查档时才读当期执行记录。兼容旧档累计流水，按经济回合筛选。 */
+  readSettlementOperations(host: string, branch: Id, hash: string): CanonicalWorldSnapshot["op_log"] {
+    this.#host(host);
+    const node = this.#readAncestor(branch, hash);
+    if (!this.#store.row("SELECT 1 FROM timeline_nodes WHERE node_hash=? AND preview_json IS NOT NULL", hash)) return [];
+    return this.#operations(node).filter(row => row.tick === node.snapshot.tick);
+  }
+
+  #operations(node: TimelineNode) {
+    if (!node.snapshot.period_state) return node.snapshot.op_log;
+    const row = this.#store.row("SELECT json_extract(preview_json,'$.operations') AS ops FROM timeline_nodes WHERE node_hash=?", node.node_hash);
+    return row?.ops ? json<CanonicalWorldSnapshot["op_log"]>(row, "ops") : [];
+  }
+
+  #reportWorld(node: TimelineNode): CanonicalWorldSnapshot {
+    const world = node.snapshot;
+    if (!world.period_state) return world;
+    const row = this.#store.row("SELECT json_extract(preview_json,'$.period_reports') AS reports FROM timeline_nodes WHERE node_hash=?", node.node_hash);
+    if (!row?.reports) return world;
+    const prior = json<NonNullable<TurnPreview["period_reports"]>>(row, "reports");
+    return { ...world, sam_snapshots: [...prior.sam_snapshots, ...world.sam_snapshots],
+      fiscal_reports: [...prior.fiscal_reports ?? [], ...world.fiscal_reports ?? []],
+      market_reports: [...prior.market_reports ?? [], ...world.market_reports ?? []] };
+  }
+
+  #publicDuties(node: TimelineNode, branch: Id) {
+    if (!this.#docket.config(branch)?.confirmed) return readHandover(this.#store, node)?.cases ?? [];
+    return this.#docket.evidence({ ...node, branch }).cases.flatMap(record => {
+      if (record.stale || !["open","refer","defer","pending"].includes(record.action) ||
+          record.procedure?.status === "applied" || record.procedure?.status === "rejected" ||
+          record.procedure?.status === "expired" ||
+          (record.results?.length && record.sources.every(source => record.results?.some(result =>
+            result.source_id === source.source_id && result.ruling.outcome !== "deferred")))) return [];
+      const { draft_id, participant_id, stale, results, delivery, procedure, ...formal } = record;
+      return [formal];
+    });
+  }
+
+  #transportDuties(branch: string) {
+    return this.#store.rows("SELECT seat,scope_json FROM transport_read_overrides WHERE branch=? ORDER BY seat", branch)
+      .map(row => ({ seat: String(row.seat), scope: String(row.scope_json) }));
+  }
+
+  #carry(base: TimelineNode, branch: Id, key: string, result?: TurnPreview, delta?: import("@worldsim/core").TopologyDelta) {
+    this.#store.carryMap(base.node_hash, key, delta);
+    const settled = result?.snapshot;
+    const previous = this.#handover(base, branch);
+    const settings = this.#store.settings();
+    const agreements = settled ? [...settled.trade_agreements ?? []] : this.#effectiveTradeAgreements(base, branch);
+    const region = settled && settings.regions ? this.#store.currentRegion(branch, base.node_hash) ?? previous.region : previous.region;
+    const observations = settled ? observe(settings, base, previous.observations, settled.tick) : previous.observations;
+    const works = result ? this.#works(result.journal, settled?.economy_month) : previous.works;
+    const cases = this.#docket.config(branch)?.confirmed
+      ? this.#publicDuties(this.#store.lookupNode(key)!, branch) : previous.cases ?? [];
+    const transport = this.#transportDuties(branch);
+    retainHandover(this.#store, key, { region, observations, agreements,
+      ...(works && { works }), ...(cases.length && { cases }), ...(transport.length && { transport }),
+      requires_review: previous.requires_review || !!this.#docket.config(branch) });
+  }
+
+  /** 主持专用。历史节点只带发布时已经生效的事项，当前头另带截至导出时的正式签署。 */
+  exportNode(host: string, branch: Id, hash?: string): IndependentNode {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const head = this.#mustHead(branch);
+      const node = hash && hash !== head.node_hash ? this.#readAncestor(branch, hash) : head;
+      if (digest(node.snapshot) !== node.state_hash) throw new RuntimeError("ERR_INVALID_INPUT", "节点状态摘要不一致");
+      const config = this.#store.settings();
+      const regional = regionalIds(config);
+      const topology = this.#store.mapTopology(node.node_hash, config.topology);
+      const settings = { ...config, seats: config.seats.filter(s => !regional.has(s.seat_id)),
+        scopes: config.scopes.filter(s => !regional.has(s.seat_id)), ...(topology && { topology }) };
+      const handover = this.#handover(node, branch);
+      if (node.node_hash === head.node_hash) {
+        handover.agreements = this.#effectiveTradeAgreements(node, branch);
+        handover.requires_review ||= !!this.#docket.config(branch);
+        if (this.#docket.config(branch)) handover.cases = this.#publicDuties(node, branch);
+        handover.transport = this.#transportDuties(branch);
+      }
+      const { start, calendarDay } = this.#economicWindow(node);
+      const snapshot = compactWorld(settlementBase(node.snapshot, { prior_allocations: priorAllocations(this.#store, node) }));
+      if (handover.agreements.length) snapshot.trade_agreements = handover.agreements;
+      return sealNode({ format: "world-node/1", source: node.node_hash, date: node.sim_date,
+        start, calendarDay, settings, snapshot, handover });
+    });
+  }
+
+  /** 与 initialize 一样只允许在空库调用。所有身份必须重新绑定。 */
+  importNode(input: IndependentNode): string {
+    const node = verifyNode(input);
+    const config = registerRegions(node.settings, node.snapshot);
+    validateSettings(config, node.snapshot);
+    return this.#store.initialize(config, node.snapshot, node.date, this.#now(), key => {
+      this.#store.run("UPDATE node_periods SET period_start=?, calendar_day=? WHERE node_hash=?", node.start, node.calendarDay, key);
+      this.#store.run("INSERT INTO imported_node VALUES(?,?,?)", key, node.source, input.checksum);
+      retainHandover(this.#store, key, node.handover);
+      for (const row of node.handover.transport ?? []) {
+        this.#store.run("INSERT INTO transport_read_overrides VALUES('main',?,?)", row.seat, row.scope);
+      }
+    }, input.checksum);
   }
 
   #authenticateRoot(token: string, roles: readonly string[]): string {
@@ -415,7 +580,7 @@ export class CampaignRuntime {
     return this.#store.transaction(() => {
       const role = this.#authenticateRoot(token, ["host", "spectator"]);
       const node = this.#mustHead(branch);
-      if (role === "spectator" && (!this.#store.settings().spectators_enabled || node.snapshot.monetary || node.snapshot.waterborne ||
+      if (role === "spectator" && (!this.#store.settings().spectators_enabled || node.snapshot.support || node.snapshot.monetary || node.snapshot.waterborne ||
         Object.values(node.snapshot.military_forces).some(force => force.formation))) throw new RuntimeError("ERR_SCOPE");
       return node;
     });
@@ -467,10 +632,11 @@ export class CampaignRuntime {
   ): SeatOperatorBinding {
     requireId(operator);
     if (!["human", "ai_agent", "caretaker"].includes(operatorType)) throw new RuntimeError("ERR_INVALID_INPUT");
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       this.#mustHead(branch);
-      if (!this.#store.settings(branch).seats.some(config => config.seat_id === seat && config.tier === 2)) {
+      const settings = this.#store.settings(branch);
+      if (!regionalIds(settings).has(seat) && !settings.seats.some(config => config.seat_id === seat && config.tier === 2)) {
         throw new RuntimeError("ERR_SCOPE");
       }
       const political = politicalSeats(this.#mustHead(branch)).find(item => item.seat.seat_id === seat);
@@ -488,7 +654,7 @@ export class CampaignRuntime {
           scope === this.#communication.scope(seat, branch) && (message.kind === "briefing" || message.kind === "receipt") &&
           this.#store.hasAncestor(base.node_hash, message.base_node_hash) &&
           !this.#store.row("SELECT 1 AS present FROM withdrawals WHERE branch=? AND node_hash=?", branch, message.base_node_hash))
-          .map(({ message }) => ({ message_id: message.message_id, payload: message.payload })) :
+          .map(inheritedMaterial) :
           this.#invitationHistory(branch, seat, operator, operatorType, base);
         const previous = old ? this.#store.rows(`SELECT s.decision_json FROM submissions s
           JOIN submission_participants p ON p.round_id=s.round_id AND p.seat=s.seat
@@ -519,7 +685,7 @@ export class CampaignRuntime {
         (message.kind === "briefing" || message.kind === "receipt") && message.payload.packet!.turn <= base.snapshot.tick &&
         !invalid.has(message.message_id) && this.#store.hasAncestor(base.node_hash, message.base_node_hash) &&
         !this.#store.row("SELECT 1 AS present FROM withdrawals WHERE branch=? AND node_hash=?", from, message.base_node_hash))
-        .map(({ message }) => ({ message_id: message.message_id, payload: message.payload }));
+        .map(inheritedMaterial);
     });
   }
 
@@ -567,6 +733,8 @@ export class CampaignRuntime {
   #briefingAncestors(base: TimelineNode, scope: VisibilityScope) {
     const depth = scope.intel_channels.reduce((max, channel) => Math.max(max, channel.delay_turns), 0);
     if (depth === 0) return [base];
+    const handover = readHandover(this.#store, base);
+    if (handover) return [{ ...base, delayed: handover.observations }];
     const history = new Map<number, TimelineNode>();
     for (const node of this.#store.ancestors(base.node_hash)) {
       if (!history.has(node.snapshot.tick)) history.set(node.snapshot.tick, node);
@@ -575,8 +743,38 @@ export class CampaignRuntime {
     return [...history.values()];
   }
 
+  #pendingCases(branch: Id, seat: Id, nodeHash: string) {
+    if (!this.#docket.config(branch)) return {};
+    const binding = this.#communication.binding(branch, seat);
+    if (!binding) return {};
+    const pending_cases = this.#currentMessages(bindingAudience(binding)).flatMap(message =>
+      message.payload.case_notice && this.#store.hasAncestor(nodeHash, message.base_node_hash) ?
+        [{ ...message.payload.case_notice, message_id: message.message_id }] : []);
+    return pending_cases.length ? { pending_cases } : {};
+  }
+
+  #economicWindow(base: TimelineNode, settings = this.#store.settings()) {
+    const months = settings.months_per_turn ?? 3;
+    const version = settings.economy_rules_version ??
+      (base.snapshot.economy_month !== undefined || months < 3 ||
+        Object.values(base.snapshot.state_economy ?? {}).some(regime => regime.pending_fiscal?.length)
+        ? "dynamic-market-v2" : undefined);
+    const { start, end, calendarDay } = nodePeriod(this.#store, base.node_hash, base.snapshot.tick, months);
+    const first = decisionSubstep(base.sim_date.slice(0, 7),
+      { sim_date: base.sim_date, economy_start_date: start, settlement_date: end }, "dynamic-market-v2");
+    return { months, version, start, end, first, calendarDay };
+  }
+
+  #checkCommandTime(command: WorldCommand, window: { first: number | undefined; months: number }, dynamic: boolean) {
+    const step = command.economic_substep ?? 1;
+    if ((!dynamic && command.economic_substep !== undefined) ||
+      (dynamic && (!window.first || !Number.isInteger(step) || step < window.first || step > window.months))) {
+      throw new CommandRejection(command.cmd_id, "invalid_input", "命令不得追溯至决策月前或越过结算日");
+    }
+  }
+
   #packet(base: TimelineNode, details: RoundAnchor, seatId: Id): BriefingPacket {
-    const settings = this.#store.settings(base);
+    const settings = this.#store.settings({ ...base, branch: details.branch });
     const seat = settings.seats.find(item => item.seat_id === seatId)!;
     const scope = settings.scopes.find(item => item.seat_id === seatId)!;
     const override = this.#store.transportOverride(details.branch, seatId);
@@ -592,9 +790,14 @@ export class CampaignRuntime {
         showGeometry: Boolean(original.map && transportScope.allowed_query_views.includes("map")), ...this.#freightHistory(base) }) : undefined;
     const packet = freight ? { ...original, freight } : original;
     const political = politicalSeats(base).find(item => item.seat.seat_id === seatId);
-    const settlement = settings.months_per_turn === undefined ? {} : { settlement_date: turnDate(base.sim_date, 1, settings.months_per_turn) };
-    if (!political && !freight && !transportMap && !settlement.settlement_date) return packet;
-    const data = { ...packet, ...settlement, ...(political ? { government: this.#governmentDisclosure(base, political),
+    const window = this.#economicWindow(base, settings);
+    const settlement = settings.months_per_turn === undefined && !window.version && window.start === base.sim_date ? {} :
+      { settlement_date: window.end, ...(window.start !== base.sim_date && { economy_start_date: window.start }) };
+    const notices = this.#pendingCases(details.branch, seatId, base.node_hash);
+    const local = regionalNotice(this.#store.currentRegion(details.branch,base.node_hash),seatId);
+    const support = supportBriefing(base.snapshot, packet.views, window.months);
+    if (!local.length && !support && !political && !freight && !transportMap && !("settlement_date" in settlement) && !notices.pending_cases) return packet;
+    const data = { ...packet, ...settlement, ...notices, ...(local.length && { regional_tasks: local }), ...(support && { support }), ...(political ? { government: this.#governmentDisclosure(base, political),
       political_identity: this.#politicalIdentity(political) } : {}) };
     return { ...data, briefing_id: digest(data) };
   }
@@ -618,17 +821,32 @@ export class CampaignRuntime {
   }
 
   prepareRound(host: string, branch: Id, seats?: readonly Id[], baseHash?: string): RoundPreparation {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       const base = this.#mustHead(branch);
+      if (readHandover(this.#store, base)?.requires_review && !this.#docket.config(branch)?.confirmed) {
+        throw new RuntimeError("ERR_REVIEW_REQUIRED", "请由新主持确认本期席位和审签规则");
+      }
       if (baseHash !== undefined && baseHash !== base.node_hash) throw new RuntimeError("ERR_STALE_ROUND");
       const active = this.#plan(branch);
-      if (active) throw new RuntimeError("ERR_WORKFLOW");
+      if (active || this.#politicalWindow(branch)) throw new RuntimeError("ERR_WORKFLOW");
+      const allocation = this.#regionalCycle(branch,base);
       const configured = this.#store.settings(branch).seats.filter(seat =>
-        seat.tier === 2 && !actorFromSeat(base, seat.seat_id)).map(seat => seat.seat_id);
-      const selected = seats ?? configured;
+        (seat.tier === 2 || allocation?.active.includes(seat.seat_id)) && !actorFromSeat(base, seat.seat_id)).map(seat => seat.seat_id);
+      const participants = this.#docket.participants(branch);
+      const selected = seats ?? configured.filter(seat => !participants || participants.includes(seat));
+      if (participants && selected.some(seat => !participants.includes(seat))) throw new RuntimeError("ERR_SCOPE");
       uniqueIds(selected);
       if (!selected.every(seat => configured.includes(seat))) throw new RuntimeError("ERR_SCOPE");
+      if (allocation?.request.enabled) {
+        if (configured.some(seat => (!participants || participants.includes(seat)) && !selected.includes(seat))) {
+          throw new RuntimeError("ERR_SCOPE","不可跳过固定收单席或当期已选代表");
+        }
+        const activity = this.#store.row("SELECT seats_json FROM activity_rounds WHERE branch=? AND base_hash=? AND state='closed' ORDER BY rowid DESC LIMIT 1",branch,base.node_hash);
+        if (!activity || allocation.active.some(seat => !json<string[]>(activity,"seats_json").includes(seat))) {
+          throw new RuntimeError("ERR_WORKFLOW","先完成本基点的地方交流");
+        }
+      }
       const id = digest(["preparation", branch, base.node_hash, newToken()]);
       const epoch = this.#store.row("SELECT epoch FROM branches WHERE branch=?", branch)!.epoch;
       this.#store.run("INSERT INTO round_preparations VALUES(?,?,?,?,'preparing',?,?)", id, branch, base.node_hash,
@@ -640,7 +858,7 @@ export class CampaignRuntime {
   }
 
   lockRoundBase(host: string, roundId: Id): RoundPreparation {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       const row = this.#store.row("SELECT * FROM round_preparations WHERE round_id=?", roundId);
       if (!row || (row.state !== "preparing" && row.state !== "locked") ||
@@ -655,6 +873,7 @@ export class CampaignRuntime {
   #voidPlan(row: Row): void {
     const id = String(row.round_id);
     this.#store.run("UPDATE round_preparations SET state='void' WHERE round_id=?", id);
+    clearTrials(this.#store, id);
     this.#communication.invalidate("round_id=?", id);
     for (const message of this.#communication.messages(String(row.branch))) {
       if (message.round_id === id && message.kind === "briefing") this.#communication.correct(message);
@@ -670,6 +889,7 @@ export class CampaignRuntime {
       this.#voidPlan(row);
       this.#store.run("UPDATE branches SET epoch=epoch+1 WHERE branch=?", String(row.branch));
     });
+    this.#notifyWaiters();
   }
 
   #amendment(roundId: string, change: OpeningAmendment) {
@@ -710,6 +930,8 @@ export class CampaignRuntime {
       this.#store.run(`INSERT INTO timeline_nodes(node_hash,branch,parent_hash,world_tick,sim_date,state_hash,snapshot_json,
         bundle_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, hash, review.branch, review.base.node_hash, review.snapshot.tick,
       review.base.sim_date, review.stateHash, canonicalizeJson(review.snapshot), approval, this.#now());
+      savePeriod(this.#store, hash, this.#economicWindow(review.base));
+      this.#carry(review.base, review.branch, hash);
       this.#store.run("INSERT INTO preparation_amendments VALUES(?,?)", hash, canonicalizeJson(change));
       this.#store.run("UPDATE branches SET head_hash=? WHERE branch=?", hash, review.branch);
       this.#store.run("UPDATE round_preparations SET base_hash=? WHERE round_id=?", hash, roundId);
@@ -741,7 +963,8 @@ export class CampaignRuntime {
     const corrected = new Set(received.map(message => message.payload.correction_of));
     return received.filter(message => !corrected.has(message.message_id)).reverse().flatMap(message =>
       [{ message_id: message.message_id, payload: message.payload }, ...(message.payload.inherited ?? [])]
-        .filter(entry => !corrected.has(entry.message_id)));
+        .filter(entry => !corrected.has(entry.message_id))
+        .map(entry => ({ ...entry, delivery_message_id: message.message_id })));
   }
 
   #publishedNode(target: Audience) {
@@ -790,6 +1013,22 @@ export class CampaignRuntime {
     });
   }
 
+  queryPersonnel(host: string, position: GovernmentPosition & { country: Id; person?: Id | undefined; issue?: Id | undefined }) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const at = this.#government.at(position);
+      const government = at.snapshot.government?.countries[position.country];
+      if (!government || !Object.hasOwn(at.snapshot.government!.countries,position.country)) throw new RuntimeError("ERR_SCOPE");
+      if (position.person && !Object.hasOwn(government.people,position.person)) throw new RuntimeError("ERR_SCOPE");
+      if (position.issue && !position.person) throw new RuntimeError("ERR_INVALID_INPUT","按议题查关系须指定人物");
+      const current = this.#mustHead(position.branch).sim_date;
+      const date = !position.date || position.node_hash ? at.sim_date : position.date < current ? position.date : current;
+      return { node_hash: at.node_hash, branch: position.branch, country: position.country,
+        ...staffingReport(government,date),
+        ...(position.person && { history: personnelHistory(at.snapshot,position.country,position.person,date,position.issue) }) };
+    });
+  }
+
   searchGovernmentNodes(token: string, position: GovernmentPosition, query: string) {
     const state = this.queryGovernment(token, position).government;
     const needle = query.trim().toLowerCase();
@@ -822,7 +1061,10 @@ export class CampaignRuntime {
       if (role === "spectator" && !this.#store.settings().spectators_enabled) throw new RuntimeError("ERR_SCOPE");
       const at = this.#government.at(position);
       const state = at.snapshot.politics;
-      const visible = role === "spectator" && state ? { ...state, matters: Object.fromEntries(Object.values(state.matters).map(matter =>
+      const visible = role === "spectator" && state ? { ...state,
+        elections: Object.fromEntries(Object.entries(state.elections).map(([id, { frozen_reach: _private, ...election }]) =>
+          [id, { ...election, evidence: election.evidence.map(({ frozen_reach: _records, ...published }) => published) }])),
+        matters: Object.fromEntries(Object.values(state.matters).map(matter =>
         [matter.id, { ...matter, records: [], ...(matter.phase === "enacted" ? {} : { offers: [], amendments: [], approvals: [] }),
           votes: matter.votes.map(vote => vote.result ? vote : { ...vote, ballots: {} }),
           ...(matter.history ? { history: matter.history.map(revision => ({ ...revision,
@@ -851,23 +1093,196 @@ export class CampaignRuntime {
         memberNames.set(country, entries);
       }
       return { audience: role, branch: position.branch, node_hash: at.node_hash, date: at.sim_date,
+        ...(role === "host" && at.snapshot.support && { support: at.snapshot.support }),
         member_names: Object.fromEntries([...memberNames].map(([id, entries]) => [id, Object.fromEntries(entries)])),
-        head: this.#mustHead(position.branch).node_hash === at.node_hash, politics: visible ?? null, payments: at.snapshot.op_log.flatMap(entry => {
+        head: this.#mustHead(position.branch).node_hash === at.node_hash, politics: visible ?? null, payments: this.#operations(at).flatMap(entry => {
           if (!entry.mandate_id?.startsWith("allocation/") || entry.op_type !== "TransferMoney") return [];
           return [{ id: entry.op_id, mandate: entry.mandate_id, recipient: String(entry.payload.recipient),
             amount: Number(entry.payload.applied_qty), tick: entry.tick }];
         }),
-        ...(role === "host" ? { bound_actors: Object.values(state?.actors ?? {}).filter(actor =>
+        ...(role === "host" ? { adjudication_enabled: Boolean(this.#docket.config(position.branch)), bound_actors: Object.values(state?.actors ?? {}).filter(actor =>
           this.#communication.binding(position.branch, actorSeatId(actor.id))).map(actor => actor.id) } : {}) };
     });
   }
 
+  #adjudicationHead(branch: Id) {
+    return { ...this.#mustHead(branch), branch };
+  }
+
+  #reviewContext(branch: Id) {
+    const round = this.#round(branch);
+    if (!this.#docket.config(branch)?.confirmed || !round.frozen_at) throw new RuntimeError("ERR_WORKFLOW");
+    const round_id = String(round.round_id);
+    return { round_id, head: this.#adjudicationHead(branch), submissions: this.#frozen(round),
+      context_hash: this.#contextHash(branch, this.#commandContext(branch, round_id)) };
+  }
+
+  #regionalCycle(branch: Id, head: TimelineNode) {
+    if (!this.#store.settings().regions) return null;
+    const current = this.#store.currentRegion(branch,head.node_hash);
+    if (!current && this.#store.priorRegion(head.node_hash)?.request.enabled !== false) {
+      throw new RuntimeError("ERR_REVIEW_REQUIRED","请在活动前核准大区名单和代管范围");
+    }
+    return current;
+  }
+
+  confirmRegionalPlan(host: string, request: RegionalRequest) {
+    return this.#mutate(() => {
+      this.#host(host);
+      const { branch } = request;
+      const head = this.#adjudicationHead(branch);
+      const plan = decideRegions(this.#store,head,request,this.#now());
+      if (this.#store.currentRegion(branch,head.node_hash)) return plan;
+      const config = this.#docket.config(branch);
+      const previous = this.#store.priorRegion(head.node_hash);
+      if (config && !config.confirmed) throw new RuntimeError("ERR_REVIEW_REQUIRED");
+      for (const id of plan.active) {
+        if (!this.#communication.binding(branch,id) ||
+          (config && !config.participants.some(p => p.seat_id === id))) throw new RuntimeError("ERR_SCOPE","代表尚未绑定或未进入主持名册");
+      }
+      this.#store.run("INSERT INTO regional_plans VALUES(?,?,?,NULL)",branch,head.node_hash,canonicalizeJson(plan));
+      for (const seat of new Set([...previous?.active ?? [],...plan.active])) {
+        const tasks = regionalNotice(plan,seat);
+        if (digest(tasks) === digest(regionalNotice(previous,seat)) && head.branch === this.#mustHead(branch).branch) continue;
+        this.#communication.invalidate("branch=? AND seat=? AND kind IN ('invitation','handover','briefing')",branch,seat);
+        const binding = this.#communication.binding(branch,seat);
+        if (binding && tasks.length) {
+          this.#communication.add({ ...bindingAudience(binding),kind:"handover",base:head.node_hash,
+            payload:{ note: "本期承接事项 " + tasks.map(t=>t.task).join("、") } });
+        }
+      }
+      return plan;
+    });
+  }
+
+  configureAdjudication(host: string, input: ConfigureAdjudication) {
+    return this.#mutate(() => {
+      this.#host(host);
+      const head = this.#adjudicationHead(input.branch);
+      const confirmed = this.#docket.config(input.branch)?.confirmed;
+      const summary = this.#docket.configure(head, input);
+      if (input.confirmed && !confirmed) {
+        const prior = readHandover(this.#store, head);
+        for (const item of prior?.cases ?? []) {
+          const record = { ...item, branch: input.branch, base_node_hash: head.node_hash };
+          if ((item.action === "refer" || item.action === "defer") && item.assignee && item.revisit &&
+              input.participants.some(p => p.seat_id === item.assignee)) {
+            const binding = this.#communication.binding(input.branch, item.assignee);
+            if (binding) {
+              const audience = bindingAudience(binding);
+              const draft = this.#communication.add({ ...audience, base: head.node_hash, kind: "narrative",
+                payload: { case_notice: { case_id: item.case_id, version: item.version, action: item.action, revisit: item.revisit },
+                  note: "移交未结公务 " + item.case_id + "，复核条件 " + item.revisit } });
+              record.draft_id = draft.draft_id;
+              record.participant_id = audience.participant;
+            }
+          }
+          this.#store.run("INSERT INTO adjudication_cases VALUES(?,?,?,?,?)", input.branch, item.case_id, item.version,
+            canonicalizeJson(record), digest(record));
+        }
+      }
+      return summary;
+    });
+  }
+
+  routeCase(host: string, input: RouteCase) {
+    return this.#mutate(() => {
+      this.#host(host);
+      return this.#docket.route(this.#adjudicationHead(input.branch), input);
+    });
+  }
+
+  prepareChecklist(host: string, input: PrepareChecklist) {
+    return this.#mutate(() => {
+      this.#host(host);
+      return this.#review.prepare(this.#reviewContext(input.branch), input);
+    });
+  }
+
+  confirmChecklist(host: string, input: ConfirmChecklist) {
+    return this.#mutate(() => {
+      this.#host(host);
+      return this.#review.confirm(this.#reviewContext(input.branch), input);
+    });
+  }
+
+  reviewTurn(host: string, input: ReviewTurn) {
+    return this.#mutate(() => {
+      this.#host(host);
+      return this.#review.decide(this.#reviewContext(input.branch), input);
+    });
+  }
+
+  #adjudicationStatus(host: string, branch: Id) {
+    this.#host(host);
+    const head = this.#adjudicationHead(branch);
+    const config = this.#docket.config(branch);
+    const preparation = this.preparation(host, branch);
+    const round = preparation?.state === "frozen" && config?.confirmed ? this.#reviewContext(branch) : null;
+    const review = round ? this.#review.current(round) : null;
+    const pending = this.#store.rows(`SELECT draft_id,version,digest,state,kind,seat FROM delivery_drafts
+      WHERE branch=? AND state IN ('approved','draft') ORDER BY rowid`, branch);
+    const regional = regionalStatus(this.#store, head);
+    const state = { node_hash: head.node_hash, preparation, pending, ...(regional && { regional }),
+      config: config ? summarizeConfig(config) : null, ...this.#docket.evidence(head),
+      checklists: round ? this.#review.checklists(round, review) : [], review };
+    return { ...state, revision: digest(state) };
+  }
+
+  adjudicationStatus(host: string, branch: Id) {
+    return this.#store.transaction(() => this.#adjudicationStatus(host, branch));
+  }
+
+  waitForAdjudication(host: string, branch: Id, revision: string, timeoutMs = 600_000) {
+    return this.#waitWithTrigger<{ reason: "changed" | "runtime_closed" | "wait_timeout" }>(
+      () => { this.#host(host); this.#mustHead(branch); }, { timeout_ms: timeoutMs, event_only: true }, (start, timeout) => {
+        if (this.#closed) return { result: { reason: "runtime_closed" } };
+        if (this.adjudicationStatus(host, branch).revision !== revision) return { result: { reason: "changed" } };
+        if (Date.now() - start >= timeout) return { result: { reason: "wait_timeout" } };
+        return { deadlineMs: null };
+      });
+  }
+
+  #adjudicationEvents(host: string, branch: string, turn: number) {
+    if (!this.#docket.config(branch)) return [];
+    const state = this.#adjudicationStatus(host, branch);
+    const events: HostEventResult["milestones"][number][] = [];
+    const add = (kind: string, phase_id: string, evidence: unknown) => {
+      events.push({ kind, phase_id, turn, node_hash: state.node_hash, phase: "timeline", id: kind + "/" + digest(evidence) });
+    };
+    if (!state.config?.confirmed) add("pending_configuration", branch, state.config);
+    else if (state.regional?.enabled && !state.regional.current) {
+      add("pending_regional_plan", state.node_hash, [state.node_hash, state.regional.tasks]);
+    }
+    const pending = state.cases.filter(item => !item.stale && item.action === "pending" && !item.results);
+    if (pending.length) add("pending_triage", pending[0]!.case_id, pending.map(item => [item.case_id, item.version]));
+    for (const agenda of state.agendas) {
+      if (this.#politicalWindow(branch)?.matter === agenda.matter) continue;
+      const requests = agenda.requests.filter(row => row.state === "pending");
+      if (requests.length) add("pending_political_intake", agenda.matter, requests.map(row => row.record.id));
+    }
+    const initial = state.checklists.find(entry => entry.stage === "initial");
+    if (initial && (!initial.skill_uses || initial.stale)) add("pending_initial",
+      initial.checklist_digest, [initial.checklist_digest, initial.stale]);
+    const review = state.review;
+    const final = state.checklists.find(entry => entry.stage === "final");
+    if (review && (!review.decision || review.decision.decision === "pending" || review.stale)) {
+      add("pending_review", review.review_digest, [review.review_digest, final?.checklist_digest ?? null, review.stale]);
+    }
+    if (state.pending.length) add("pending_handover", String(state.pending[0]!.draft_id), state.pending);
+    return events;
+  }
+
   stagePoliticalAgenda(host: string, branch: Id, matter: Id, actors: readonly Id[]) {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       uniqueIds(actors);
       const head = this.#mustHead(branch);
+      const participants = this.#docket.participants(branch);
+      if (participants && !this.#docket.cases(branch).some(row => row.action === "open" && row.matter === matter &&
+        this.#store.hasAncestor(head.node_hash, row.base_node_hash))) throw new RuntimeError("ERR_SCOPE");
       return actors.map(actor => {
+        if (participants && !participants.includes(actorSeatId(actor))) throw new RuntimeError("ERR_SCOPE");
         const docket = agendaFor(head, actor, matter);
         const binding = this.#communication.binding(branch, actorSeatId(actor));
         if (!docket || !binding || !this.#liveBinding(binding)) throw new RuntimeError("ERR_SCOPE", actor);
@@ -884,9 +1299,10 @@ export class CampaignRuntime {
   }
 
   savePoliticalIntake(host: string, branch: Id, matter: Id, selected: readonly Id[], previous?: GovernmentDraftRef) {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       uniqueIds(selected);
+      if (this.#politicalWindow(branch)) throw new RuntimeError("ERR_WORKFLOW");
       const head = this.#mustHead(branch);
       const records = this.#politics.pending({ ...head, branch }, matter).filter(item =>
         item.state === "pending" && selected.includes(item.record.id)).map(item => item.record);
@@ -914,12 +1330,17 @@ export class CampaignRuntime {
   }
 
   submitPolitical(token: string, request: PoliticalSubmission) {
-    return this.#withSeat(token, binding => {
+    const result = this.#withSeat(token, binding => {
       const target = bindingAudience(binding);
       const message = this.#currentMessages(target).find(item => item.message_id === request.message_id);
       if (!message) throw new RuntimeError("ERR_SCOPE");
-      return this.#politics.submit({ ...this.#mustHead(target.branch), branch: target.branch }, message, request);
+      const head = { ...this.#mustHead(target.branch), branch: target.branch };
+      const record = this.#politics.submit(head, message, request);
+      this.#docket.recordUses(head, target.seat, "political", record.id, request.model_source);
+      return record;
     });
+    this.#notifyWaiters();
+    return result;
   }
 
   governmentDrafts(host: string, branch: Id) {
@@ -933,8 +1354,11 @@ export class CampaignRuntime {
   }
 
   saveGovernmentDraft(host: string, position: GovernmentPosition, change: GovernmentChange, previous?: GovernmentDraftRef) {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
+      if (this.#docket.config(position.branch) && ["initialize", "correction"].includes(change.mode)) {
+        throw new RuntimeError("ERR_WORKFLOW", "政治审签分支的任免须走正式程序");
+      }
       return this.#government.save(position, change, this.#now(), previous);
     });
   }
@@ -1001,7 +1425,7 @@ export class CampaignRuntime {
   }
 
   commitMapChange(host: string, reference: MapDraftRef, approval: string) {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       const committed = this.#mapWorkspace.committed(reference, approval);
       if (committed) return committed;
@@ -1013,7 +1437,12 @@ export class CampaignRuntime {
         throw new RuntimeError("ERR_STALE_DRAFT", preview.blockers[0]?.message ?? "地图变更的预览依据已改变");
       }
       if (plan) this.#voidPlan(plan);
-      return this.#mapWorkspace.publish(next, draft, preview, context, this.#now());
+      const base = this.#mustHead(draft.branch);
+      const period = this.#economicWindow(base);
+      const receipt = this.#mapWorkspace.publish(next, draft, preview, context, this.#now());
+      savePeriod(this.#store, next.node_hash, period);
+      this.#carry(base, draft.branch, next.node_hash, undefined, preview.topology_delta);
+      return receipt;
     });
   }
 
@@ -1023,15 +1452,26 @@ export class CampaignRuntime {
 
   #governmentPreview(reference: GovernmentDraftRef) {
     const draft = this.#government.get(reference);
+    if (this.#docket.config(draft.branch) && ["initialize", "correction"].includes(draft.change.mode)) {
+      throw new RuntimeError("ERR_WORKFLOW", "政治审签分支的任免须走正式程序");
+    }
     const head = this.#mustHead(draft.branch);
-    const opening = this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL")!;
-    const boundary = turnDate(String(opening.sim_date), head.snapshot.tick - Number(opening.world_tick) + 1,
-      this.#store.settings().months_per_turn);
+    if (this.#docket.config(draft.branch)) {
+      for (const action of draft.change.political ?? []) {
+        if (action.kind !== "register_actions") continue;
+        const requests = this.#politics.pending({ ...head, branch: draft.branch }, action.matter);
+        if (!action.records.length || action.records.some(record => !requests.some(row =>
+          row.state === "pending" && digest(record) === digest(row.record)))) {
+          throw new RuntimeError("ERR_SCOPE", "议事登记须逐条引用本分支已实收的政治原单");
+        }
+      }
+    }
+    const window = this.#economicWindow(head);
     const plan = this.#plan(draft.branch);
     const round = this.#store.currentRound(draft.branch);
     const intake = plan ? { id: String(plan.round_id), state: round?.frozen_at ? "frozen" : String(plan.state),
       receipts: Number(this.#store.row("SELECT COUNT(*) AS total FROM submissions WHERE round_id=?", String(plan.round_id))!.total) } : undefined;
-    return this.#government.preview(reference, boundary, intake);
+    return this.#government.preview(reference, window.end, window.start, window.version, intake);
   }
 
   previewGovernmentChange(host: string, reference: GovernmentDraftRef) {
@@ -1039,7 +1479,7 @@ export class CampaignRuntime {
   }
 
   commitGovernmentChange(host: string, reference: GovernmentDraftRef, approval: string): TimelineNode {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       const previous = this.#government.committed(reference, approval);
       if (previous) return previous;
@@ -1052,6 +1492,8 @@ export class CampaignRuntime {
       const plan = this.#plan(branch);
       if (plan) this.#voidPlan(plan);
       this.#government.publish(reference, after, approval, this.#now());
+      savePeriod(this.#store, after.node_hash, this.#economicWindow(head));
+      this.#carry(head, branch, after.node_hash);
       const country = preview.draft.change.country;
       const oldSeats = politicalSeats(head).filter(item => item.country === country);
       const newSeats = politicalSeats(after).filter(item => item.country === country);
@@ -1099,7 +1541,7 @@ export class CampaignRuntime {
 
 
   restrictSeatViews(host: string, seat: Id, allowed: readonly QueryView[]): void {
-    this.#store.transaction(() => {
+    this.#mutate(() => {
       this.#host(host);
       uniqueIds(allowed);
       const settings = this.#store.settings();
@@ -1156,19 +1598,47 @@ export class CampaignRuntime {
   }
 
   reviseDelivery(host: string, version: DraftVersion, note: string): DeliveryDraft {
-    return this.#store.transaction(() => { this.#host(host); return this.#communication.revise(version, note); });
+    return this.#mutate(() => { this.#host(host); return this.#communication.revise(version, note); });
   }
 
   cancelDelivery(host: string, version: DraftVersion): DeliveryDraft {
-    return this.#store.transaction(() => { this.#host(host); return this.#communication.cancel(version); });
+    return this.#mutate(() => { this.#host(host); return this.#communication.cancel(version); });
   }
 
   approveDeliveries(host: string, versions: readonly DraftVersion[]): DeliveryDraft[] {
-    return this.#store.transaction(() => { this.#host(host); return versions.map(ref => this.#communication.approve(ref)); });
+    return this.#mutate(() => { this.#host(host); return versions.map(ref => this.#communication.approve(ref)); });
+  }
+
+  /** 收件人、任期、可见范围及正文已包含在版本摘要里。逐件隔离失效项。 */
+  publishDeliveries(host: string, branch: Id, versions: readonly DraftVersion[]) {
+    return this.#mutate(() => {
+      this.#host(host);
+      uniqueIds(versions.map(v => v.draft_id));
+      const delivered: Id[] = [], stale: Id[] = [];
+      for (const ref of versions) {
+        const row = this.#store.row("SELECT branch,kind,state FROM delivery_drafts WHERE draft_id=? AND version=? AND digest=?",
+          ref.draft_id, ref.version, ref.digest);
+        if (!row || branch !== row.branch || !["invitation", "briefing", "activity", "receipt"].includes(String(row.kind))) {
+          stale.push(ref.draft_id);
+          continue;
+        }
+        this.#store.run("SAVEPOINT one_delivery");
+        try {
+          if (row.state !== "delivered") this.#communication.approve(ref);
+          const entry = this.#communication.deliver(ref);
+          delivered.push(entry.message_id);
+        } catch (error) {
+          this.#store.run("ROLLBACK TO one_delivery");
+          if (!(error instanceof RuntimeError && error.code === "ERR_STALE_DRAFT")) throw error;
+          stale.push(ref.draft_id);
+        } finally { this.#store.run("RELEASE one_delivery"); }
+      }
+      return { delivered, stale };
+    });
   }
 
   deliver(host: string, versions: readonly DraftVersion[]): SeatMessage[] {
-    return this.#store.transaction(() => { this.#host(host); return versions.map(ref => this.#communication.deliver(ref)); });
+    return this.#mutate(() => { this.#host(host); return versions.map(ref => this.#communication.deliver(ref)); });
   }
 
   #inboxAudience(token: string): Audience {
@@ -1197,7 +1667,52 @@ export class CampaignRuntime {
     return this.#store.transaction(() => this.#communication.get(this.#inboxAudience(token), id, read));
   }
 
+  #politicalWindow(branch: Id) {
+    return this.#store.row(`SELECT w.* FROM political_mail w JOIN branches b
+      ON b.branch=w.branch AND b.head_hash=w.base_hash AND b.epoch=w.epoch
+      WHERE w.branch=? AND w.closed_at IS NULL AND w.deadline>?`, branch, this.#now());
+  }
+
+  openPoliticalMail(host: string, branch: Id, matter: Id, deadline: string) {
+    return this.#mutate(() => {
+      this.#host(host);
+      const head = this.#mustHead(branch);
+      if (!Number.isFinite(Date.parse(deadline))) throw new RuntimeError("ERR_INVALID_INPUT");
+      const until = new Date(deadline).toISOString();
+      if (until <= this.#now() || this.#plan(branch) ||
+        this.#store.row("SELECT 1 FROM activity_rounds WHERE branch=? AND state='open'", branch)) throw new RuntimeError("ERR_WORKFLOW");
+      const sent = this.#store.rows(`SELECT d.seat FROM delivery_drafts d JOIN deliveries m USING(draft_id,version)
+        WHERE d.branch=? AND d.kind='political' AND d.base_hash=? AND json_extract(d.payload_json,'$.political.id')=?`,
+        branch, head.node_hash, matter);
+      if (!sent.some(row => {
+        const binding = this.#communication.binding(branch, String(row.seat));
+        return binding && this.#liveBinding(binding) && this.#currentMessages(bindingAudience(binding)).some(m =>
+          m.base_node_hash === head.node_hash && m.payload.political?.id === matter && this.#politics.usable({ ...head, branch }, m));
+      })) throw new RuntimeError("ERR_SCOPE");
+      const old = this.#politicalWindow(branch);
+      if (old && old.matter !== matter) throw new RuntimeError("ERR_WORKFLOW");
+      if (old) return { phase_id: String(old.phase_id), deadline: String(old.deadline) };
+      this.#store.run("UPDATE political_mail SET closed_at=? WHERE branch=? AND closed_at IS NULL", this.#now(), branch);
+      const id = "consult/" + newToken();
+      this.#store.run(`INSERT INTO political_mail SELECT ?,branch,head_hash,epoch,?,?,?,NULL FROM branches WHERE branch=?`,
+        id, matter, head.snapshot.tick + 1, until, branch);
+      return { phase_id: id, deadline: until };
+    });
+  }
+
+  closePoliticalMail(host: string, branch: Id, phaseId: Id) {
+    return this.#mutate(() => {
+      this.#host(host);
+      if (!this.#store.row("SELECT 1 FROM political_mail WHERE branch=? AND phase_id=?", branch, phaseId)) throw new RuntimeError("ERR_SCOPE");
+      this.#store.run("UPDATE political_mail SET closed_at=COALESCE(closed_at,?) WHERE phase_id=?", this.#now(), phaseId);
+      return { phase_id: phaseId };
+    });
+  }
+
   #mailWindow(branch: Id) {
+    const consultation = this.#politicalWindow(branch);
+    if (consultation) return { phase: "decision" as const, id: String(consultation.phase_id),
+      base: String(consultation.base_hash), deadline: String(consultation.deadline) };
     const decision = this.#store.currentRound(branch);
     if (decision && decision.frozen_at === null && this.#now() < String(decision.deadline)) {
       return { phase: "decision" as const, id: String(decision.round_id), base: String(decision.base_hash), deadline: String(decision.deadline) };
@@ -1220,6 +1735,7 @@ export class CampaignRuntime {
       const deadline = new Date(Math.min(Date.parse(phase.deadline), Date.parse(now) + tailMs)).toISOString();
       this.#store.run("INSERT INTO phase_cutoffs VALUES(?,?,?,?,?)", phaseId, branch, now, phase.deadline, deadline);
       if (phase.phase === "activity") this.#store.run("UPDATE activity_rounds SET deadline=? WHERE activity_round_id=?", deadline, phaseId);
+      else if (phaseId.startsWith("consult/")) this.#store.run("UPDATE political_mail SET deadline=? WHERE phase_id=?", deadline, phaseId);
       else this.#store.run("UPDATE rounds SET deadline=? WHERE round_id=?", deadline, phaseId);
       return { phase_id: phaseId, deadline };
     });
@@ -1233,12 +1749,18 @@ export class CampaignRuntime {
       phase_id: String(row.phase_id), seat_id: String(row.seat), base_node_hash: String(row.base_hash),
       question: json(row, "content"), opened_at: String(row.opened_at),
       answers: this.#store.rows("SELECT * FROM gm_question_answers WHERE question_id=? ORDER BY sequence", String(row.question_id))
-        .map(answer => ({ ...json<SeatQuestionResolution>(answer, "content"), sequence: Number(answer.sequence), answered_at: String(answer.answered_at) })),
+        .map(answer => {
+          const inputs = this.#store.rows("SELECT phase_id,received_at FROM gm_answer_inputs WHERE sequence=? ORDER BY received_at", Number(answer.sequence))
+            .map(x => ({ phase_id: String(x.phase_id), received_at: String(x.received_at) }));
+          return { ...json<SeatQuestionResolution>(answer, "content"), sequence: Number(answer.sequence),
+            answered_at: String(answer.answered_at), ...(inputs.length ? { model_inputs: inputs } : {}) };
+        }),
     };
   }
 
   askGm(token: string, question: SeatQuestionInput): SeatQuestion {
-    return this.#withSeat(token, binding => {
+    let inserted = false;
+    const result = this.#withSeat(token, binding => {
       const target = bindingAudience(binding);
       const content = canonicalizeJson(question);
       const id = "gm-question/" + digest([target.branch, target.seat, target.participant, question.request_id]);
@@ -1249,14 +1771,20 @@ export class CampaignRuntime {
       }
       const phase = this.#mailWindow(target.branch);
       if (!phase || phase.id !== question.phase_id) throw new RuntimeError("ERR_STALE_ROUND");
+      if (question.category === "budget" && phase.id.startsWith("consult/")) throw new RuntimeError("ERR_SCOPE");
       if ((question.category === "budget") !== Boolean(question.budget)) throw new RuntimeError("ERR_INVALID_INPUT");
       const published = question.budget ? this.#publishedNode(target) : undefined;
       if (question.budget && (!published || !this.#budgetProposer(published, target.seat))) throw new RuntimeError("ERR_SCOPE");
       const reference = question.message_id ? this.#communication.get(target, question.message_id, false) : undefined;
+      this.#store.ensureGmQuestionArrivals();
       this.#store.run("INSERT INTO gm_questions VALUES(?,?,?,?,?,?,?,?,?)", id, target.branch, phase.id, phase.phase,
         target.seat, target.participant, reference?.base_node_hash ?? phase.base, content, this.#now());
+      this.#store.run("INSERT INTO gm_question_arrivals(question_id) VALUES(?)", id);
+      inserted = true;
       return this.#question(this.#store.row("SELECT * FROM gm_questions WHERE question_id=?", id)!);
     });
+    if (inserted) this.#notifyWaiters();
+    return result;
   }
 
   #budgetProposer(head: TimelineNode, seat: Id) {
@@ -1300,12 +1828,97 @@ export class CampaignRuntime {
     });
   }
 
-  seatQuestions(token: string, after = 0): SeatQuestion[] {
+  #questionsForAudience({ branch, seat, participant }: Audience, after: number, phaseId?: Id): SeatQuestion[] {
+    return this.#store.rows(`SELECT q.* FROM gm_questions q WHERE q.branch=? AND q.seat=? AND q.participant=?
+      AND (? IS NULL OR q.phase_id=?)
+      AND (?=0 OR EXISTS(SELECT 1 FROM gm_question_answers a WHERE a.question_id=q.question_id AND a.sequence>?))
+      ORDER BY q.opened_at, q.question_id`, branch, seat, participant, phaseId ?? null, phaseId ?? null, after, after)
+      .map(row => this.#question(row));
+  }
+
+  seatQuestions(token: string, after = 0, phaseId?: Id): SeatQuestion[] {
+    return this.#withSeat(token, binding => this.#questionsForAudience(bindingAudience(binding), after, phaseId));
+  }
+
+  consultationContext(token: string) {
+    return this.#withSeat(token, binding => {
+      const audience = bindingAudience(binding);
+      const { branch, seat, participant } = audience;
+      const activities = this.#store.rows(`SELECT s.submission_json FROM activity_submissions s
+        JOIN activity_rounds a USING(activity_round_id) WHERE a.branch=? AND s.seat=? AND s.participant=?
+        AND a.state!='void' ORDER BY a.rowid DESC LIMIT 2`, branch, seat, participant)
+        .map(row => {
+          const { turn, items, summary } = json<ActivitySubmission>(row, "submission_json");
+          return { turn, summary, items: items.map(({ item_id, kind, title, detail }) =>
+            ({ item_id, kind, title, detail: detail.slice(0, 1800) })) };
+        });
+      const letters = this.#store.rows(`SELECT sequence,message_id,sender_seat,recipient_seat,reply_to,phase_id,
+        substr(body,1,1600) AS text,handled_at IS NOT NULL AS handled FROM seat_letters WHERE branch=? AND
+        ((sender_seat=? AND sender_participant=?) OR (recipient_seat=? AND recipient_participant=?))
+        ORDER BY sequence DESC LIMIT 16`, branch, seat, participant, seat, participant).reverse();
+      const questions = this.#store.rows(`SELECT q.* FROM gm_questions q WHERE q.branch=? AND q.seat=? AND q.participant=?
+        ORDER BY COALESCE((SELECT MAX(answered_at) FROM gm_question_answers a WHERE a.question_id=q.question_id),q.opened_at)
+        DESC,q.rowid DESC LIMIT 12`, branch, seat, participant).reverse().map(row => this.#question(row));
+      const materials = this.#currentMessages(audience).flatMap(message =>
+        message.payload.note && ["activity", "narrative", "handover", "correction", "government", "authority"].includes(message.kind)
+          ? [{ message_id: message.message_id, kind: message.kind, note: message.payload.note }] : []).slice(-5);
+      return { activities, letters, questions, ...(materials.length ? { materials } : {}) };
+    });
+  }
+
+  confirmAnswers(token: string, phaseId: Id, sequences: readonly number[]) {
     return this.#withSeat(token, binding => {
       const { branch, seat, participant } = bindingAudience(binding);
-      return this.#store.rows(`SELECT q.* FROM gm_questions q WHERE q.branch=? AND q.seat=? AND q.participant=?
-        AND (?=0 OR EXISTS(SELECT 1 FROM gm_question_answers a WHERE a.question_id=q.question_id AND a.sequence>?))
-        ORDER BY q.opened_at, q.question_id`, branch, seat, participant, after, after).map(row => this.#question(row));
+      if (!this.#store.row(`SELECT 1 FROM political_mail WHERE branch=? AND phase_id=?
+        UNION ALL SELECT 1 FROM activity_rounds WHERE branch=? AND activity_round_id=?
+        UNION ALL SELECT 1 FROM rounds WHERE branch=? AND round_id=?`, branch, phaseId, branch, phaseId, branch, phaseId))
+        throw new RuntimeError("ERR_SCOPE");
+      for (const sequence of sequences) {
+        if (!this.#store.row(`SELECT 1 FROM gm_question_answers JOIN gm_questions USING(question_id)
+          WHERE sequence=? AND branch=? AND seat=? AND participant=?`, sequence, branch, seat, participant)) throw new RuntimeError("ERR_SCOPE");
+        this.#store.run("INSERT OR IGNORE INTO gm_answer_inputs VALUES(?,?,?)", sequence, phaseId, this.#now());
+      }
+      return { phase_id: phaseId, sequences };
+    });
+  }
+
+  waitForGmAnswer(token: string, options: { phase_id: Id; question_id: Id; after: number; timeout_ms: number; signal?: AbortSignal | undefined }) {
+    return this.#waitWithTrigger<SeatQuestion | null>(() => { this.#binding(token); },
+      { ...options, event_only: true }, (start, timeout) => {
+        if (this.#closed) return { result: null };
+        const { branch, seat, participant } = bindingAudience(this.#binding(token));
+        const row = this.#store.row("SELECT * FROM gm_questions WHERE question_id=? AND branch=? AND seat=? AND participant=?",
+          options.question_id, branch, seat, participant);
+        if (!row) throw new RuntimeError("ERR_SCOPE");
+        const window = this.#mailWindow(branch);
+        if (window?.id !== options.phase_id) return { result: null };
+        const question = this.#question(row);
+        if (question.answers.some(answer => answer.sequence > options.after)) return { result: question };
+        if (Date.now() - start >= timeout) return { result: null };
+        return { deadlineMs: Date.parse(window.deadline) };
+      });
+  }
+
+  // 议事已开始时，主持仍可能在补答同回合活动动议。只联接其原活动轮。
+  #consultedActivity(branch: Id, phaseId: Id): Id | null {
+    if (!phaseId.startsWith("consult/")) return null;
+    const row = this.#store.row(`SELECT a.activity_round_id FROM political_mail p JOIN activity_rounds a
+      ON a.branch=p.branch AND a.turn=p.turn WHERE p.branch=? AND p.phase_id=? AND a.state='closed'
+      ORDER BY a.rowid DESC LIMIT 1`, branch, phaseId);
+    return row ? String(row.activity_round_id) : null;
+  }
+
+  seatModelInbox(token: string, phaseId: Id, after: number) {
+    return this.#withSeat(token, binding => {
+      const audience = bindingAudience(binding);
+      const active = this.#mailWindow(audience.branch)?.id === phaseId;
+      const earlier = active && this.#consultedActivity(audience.branch, phaseId);
+      const phases = earlier ? [earlier, phaseId] : [phaseId];
+      return {
+        pending: this.#communication.letters(audience, 0, true),
+        questions: active ? phases.flatMap(id => this.#questionsForAudience(audience, after, id))
+          .filter(question => question.answers.some(answer => answer.sequence > after)) : [],
+      };
     });
   }
 
@@ -1327,6 +1940,8 @@ export class CampaignRuntime {
         if (prior.content !== content) throw new RuntimeError("ERR_WORKFLOW");
         return this.#question(row);
       }
+      if (resolution.source && (resolution.source.date > this.#mustHead(String(row.branch)).sim_date ||
+        (resolution.source.revisit && resolution.source.revisit < resolution.source.date))) throw new RuntimeError("ERR_INVALID_INPUT");
       if (resolution.disposition === "forwarded") {
         const draft = this.#store.row("SELECT 1 AS present FROM delivery_drafts WHERE draft_id=? AND branch=? AND seat=? AND participant=?",
           resolution.draft_id ?? "", String(row.branch), String(row.seat), String(row.participant));
@@ -1379,7 +1994,7 @@ export class CampaignRuntime {
       const other = this.#communication.binding(proposer.branch, recipient);
       if (!other || !this.#liveBinding(other) || recipient === proposer.seat) throw new RuntimeError("ERR_SCOPE");
       const phase = this.#mailWindow(proposer.branch);
-      if (!phase) throw new RuntimeError("ERR_STALE_ROUND");
+      if (!phase || phase.id.startsWith("consult/")) throw new RuntimeError("ERR_STALE_ROUND");
       const head = this.#mustHead(proposer.branch);
       const published = this.#publishedNode(proposer);
       if (!published) throw new RuntimeError("ERR_SCOPE");
@@ -1438,7 +2053,7 @@ export class CampaignRuntime {
       const mandate = party && published && this.#agreementAuthority(published, party.seat, party.country);
       if (!party || !mandate) throw new RuntimeError("ERR_SCOPE");
       if (entry.signed_at || entry.approvals.some(a => a.country === party.country && a.epoch === binding.session_epoch && a.mandate === mandate)) return entry;
-      if (!this.#mailWindow(target.branch) || !this.#store.hasAncestor(head.node_hash, entry.base_node_hash) ||
+      if (this.#politicalWindow(target.branch) || !this.#mailWindow(target.branch) || !this.#store.hasAncestor(head.node_hash, entry.base_node_hash) ||
         entry.terms.from_month < nextEconomicMonth(head.snapshot) || this.#agreementAuthority(head, party.seat, party.country) !== mandate) {
         throw new RuntimeError("ERR_STALE_ROUND");
       }
@@ -1483,15 +2098,17 @@ export class CampaignRuntime {
       }
       const signed_at = this.#now();
       this.#store.run("UPDATE trade_agreements SET signed_at=? WHERE agreement_id=?", signed_at, id);
+      this.#store.run("INSERT INTO trade_enactments VALUES(?,?)", id, head.node_hash);
       return this.#agreement({ ...row, signed_at }, month);
     });
   }
 
   #effectiveTradeAgreements(head: TimelineNode, branch: Id): EffectiveTradeAgreement[] {
     const month = head.snapshot.economy_month ?? head.snapshot.tick * 3;
-    const agreements = new Map((head.snapshot.trade_agreements ?? []).map(row => [row.agreement_id, row]));
-    for (const row of this.#store.rows("SELECT * FROM trade_agreements WHERE branch=? AND signed_at IS NOT NULL ORDER BY agreement_id", branch)) {
-      if (this.#store.hasAncestor(head.node_hash, String(row.base_hash))) {
+    const agreements = new Map((readHandover(this.#store, head)?.agreements ?? head.snapshot.trade_agreements ?? []).map(row => [row.agreement_id, row]));
+    for (const row of this.#store.rows(`SELECT t.*,e.node_hash AS enacted FROM trade_agreements t
+      LEFT JOIN trade_enactments e USING(agreement_id) WHERE t.branch=? AND t.signed_at IS NOT NULL ORDER BY t.agreement_id`, branch)) {
+      if (!agreements.has(String(row.agreement_id)) && this.#store.hasAncestor(head.node_hash, String(row.enacted ?? row.base_hash))) {
         const { agreement_id, terms } = this.#agreement(row, month + 1);
         agreements.set(agreement_id, { agreement_id, ...terms });
       }
@@ -1546,13 +2163,14 @@ export class CampaignRuntime {
     });
   }
 
-  seatPublicActivity(token: string, branch: Id, market?: Id) {
+  seatPublicActivity(token: string, branch: Id, market?: Id, marketOnly = false) {
     const { round, briefing } = this.seatActivityStatus(token, branch);
     if (!round || !briefing) throw new RuntimeError("ERR_SCOPE");
     const { markets, ...overview } = briefing.public_overview;
     const selected = market === undefined ? markets : markets.filter(item => item.id === market);
     if (!selected.length && market !== undefined) throw new RuntimeError("ERR_SCOPE");
-    return { base_node_hash: briefing.base_node_hash, sim_date: briefing.sim_date, deadline: round.deadline, ...overview, markets: selected };
+    return { base_node_hash: briefing.base_node_hash, sim_date: briefing.sim_date, deadline: round.deadline,
+      ...(market !== undefined && marketOnly ? {} : overview), markets: selected };
   }
 
   preflightDecision(token: string, base: string, proposed: Record<string, unknown>) {
@@ -1579,7 +2197,8 @@ export class CampaignRuntime {
         available_grants: actionGrants.slice(0, 20).map(row => ({ mandate_id: row.id, target_id: (row.value as { target: string }).target })),
       };
       const knownAccounts = packet.views.accounts ?? [];
-      const parties = command.op_type === "TransferMoney" || command.op_type === "TransferInventory"
+      const parties = command.op_type === "TransferMoney" || command.op_type === "TransferInventory" ||
+        command.op_type === "ReserveCommitment" || command.op_type === "PayCommitment" || command.op_type === "ReleaseCommitment"
         ? [command.payload.recipient] : [];
       if (parties.length && !knownAccounts.some(row => row.id === command.target_id)) return { status: "unpermitted_action",
         issues: [{ field: "target_id", issue: "付款或发货账户未出现在本席实发账目中" }] };
@@ -1588,6 +2207,25 @@ export class CampaignRuntime {
         return account.currency ? [account.currency] : [];
       }));
       const issues = structuredFieldIssues(command);
+      if (command.op_type === "RecordOutreach") {
+        const p = command.payload;
+        const resources = packet.support?.resources?.filter(row => row.subject === command.target_id) ?? [];
+        const matched = resources.find(row => row.id === p.channel && row.kind !== "hours" &&
+          resources.some(crew => crew.id === p.crew && crew.kind === "hours" && crew.month === row.month));
+        if (!matched) issues.push({ field: "payload.channel", issue: "本期未获发匹配的渠道和同期工时资料" });
+        if (matched?.kind === "print" && (!p.payment_request || !p.service_record)) {
+          issues.push({ field: "payload.payment_request", issue: "印刷活动须提交实付和服务凭据" });
+        }
+        if (p.unique > p.contacts) issues.push({ field: "payload.unique", issue: "实际人数不能超过人次" });
+      }
+      if ("commitment_id" in command.payload) {
+        const { commitment_terms: terms, maximum } = grants[0]!.value as { commitment_terms?: Record<string, unknown>; maximum?: number };
+        const p: Record<string, unknown> = command.payload;
+        if (!terms || Object.entries(terms).some(([key, value]) => key in p && p[key] !== value) ||
+          (command.currency && command.currency !== p.currency) || (maximum !== undefined && command.payload.qty > maximum)) {
+          issues.push({ field: "payload", issue: "申请与实发出资条款或额度不符" });
+        }
+      }
       if (command.currency && !currencies.has(command.currency) &&
         !Object.values(packet.map?.markets ?? {}).some(m => m.currency === command.currency)) {
         issues.push({ field: "currency", issue: "币种未出现在本席实发市场和账目中" });
@@ -1620,6 +2258,10 @@ export class CampaignRuntime {
       }
       if (parties.some(id => !knownAccounts.some(row => row.id === id))) {
         warnings.push("收方资料未在本席简报中公开，身份和收付条件由正式裁定核对。");
+      }
+      if ((command.op_type === "ReserveCommitment" || command.op_type === "TransferMoney") &&
+        account && "spendable" in account && typeof account.spendable === "number" && command.payload.qty > account.spendable) {
+        warnings.push("申请超过已知可处分余额，已有占用不得重复支用。");
       }
       if (command.op_type === "TransferMoney" && typeof account?.cash === "number" && command.payload.qty > account.cash) {
         warnings.push("请求超过本席实发时的现金余额。支付与融资由正式结算确定。");
@@ -1782,6 +2424,17 @@ export class CampaignRuntime {
       const round = this.#receiving(branch);
       const roundId = String(round.round_id);
       if (!event || event.effective_tick !== round.turn) throw new RuntimeError("ERR_INVALID_INPUT");
+      const window = this.#economicWindow(this.#mustHead(branch));
+      if (event.apply_phase !== undefined && window.version === "dynamic-market-v2" &&
+          window.first && window.first > 1 && event.economic_substep === undefined) {
+        event = { ...event, economic_substep: window.first };
+      }
+      if ((event.apply_phase !== undefined && !["pre_stage1", "stage4_logistics", "post_stage6"].includes(event.apply_phase)) ||
+          (event.economic_substep !== undefined && (event.apply_phase === undefined || !Number.isInteger(event.economic_substep) ||
+            !window.first || event.economic_substep < window.first || event.economic_substep > window.months ||
+            (window.version !== undefined && window.version !== "dynamic-market-v2")))) {
+        throw new RuntimeError("ERR_INVALID_INPUT", "剧本事件时点超出本轮结算范围");
+      }
       const canonical = canonicalizeJson(event);
       const prior = this.#store.row("SELECT event_json FROM scenario_events WHERE round_id=? AND event_id=?", roundId, eventId);
       if (prior) {
@@ -1864,7 +2517,7 @@ export class CampaignRuntime {
       const packet = publication.message.payload.packet!;
       const node = this.#store.lookupNode(packet.base_node_hash);
       if (!node) return [];
-      const issued = this.#store.settings(node).scopes.find(item => item.scope_id === packet.scope_id && item.seat_id === target.seat);
+      const issued = this.#store.settings({ ...node, branch: target.branch }).scopes.find(item => item.scope_id === packet.scope_id && item.seat_id === target.seat);
       if (!issued || !publication.scope && publication.legacyScope !== this.#communication.scopeAt(target.seat, node, issued) &&
         publication.legacyScope !== currentDigest) return [];
       const published = publication.scope ?? issued;
@@ -1901,7 +2554,9 @@ export class CampaignRuntime {
       const government = publishedGovernment && historicalGovernment && political?.country === publishedGovernment.country ?
         { ...publishedGovernment, government: governmentProjection(historicalGovernment,
           political.visible_nodes.filter(id => Object.hasOwn(publishedGovernment.government.nodes ?? {}, id))) } : undefined;
+      const support = packet.support && supportBriefing(node.snapshot, filteredViews, settings.months_per_turn ?? 3, packet.support);
       const narrowed: BriefingPacket = {
+        ...(support && { support }),
         branch: packet.branch, base_node_hash: packet.base_node_hash, turn: packet.turn,
         ...(packet.round_id ? { round_id: packet.round_id } : {}),
         sim_date: packet.sim_date, ...(packet.settlement_date ? { settlement_date: packet.settlement_date } : {}),
@@ -1969,7 +2624,7 @@ export class CampaignRuntime {
     const packet = selected?.message.payload.packet;
     const node = packet && this.#store.lookupNode(packet.base_node_hash);
     const configured = this.#store.settings(branch).scopes.find(row => row.seat_id === binding.seat);
-    const historical = node && this.#store.settings(node).scopes.find(row => row.scope_id === packet?.scope_id);
+    const historical = node && this.#store.settings({ ...node, branch }).scopes.find(row => row.scope_id === packet?.scope_id);
     // Older archives have a scope digest but do not retain a separate publication envelope.
     const legacy = historical && selected?.legacyScope === this.#communication.scopeAt(packet!.seat_id, node, historical) ? historical : undefined;
     const published = selected?.scope ?? legacy;
@@ -1992,6 +2647,8 @@ export class CampaignRuntime {
   }
 
   #transportAncestors(node: TimelineNode, intel: BriefingPacket["intel"]) {
+    const context = readHandover(this.#store, node);
+    if (context) return [{ ...node, delayed: context.observations }];
     const oldest = Math.min(node.snapshot.tick, ...intel.map(item => item.as_of_turn));
     const ancestry: TimelineNode[] = [];
     for (const step of this.#store.ancestors(node.node_hash)) {
@@ -2126,9 +2783,7 @@ export class CampaignRuntime {
       const decisions = archive?.submissions.map(item => item.decision) ?? [];
       const visibleSeats = this.#store.settings(node).seats.filter(seat => seat.tier === 2 && (role !== "seat" || seat.seat_id === packet?.seat_id));
       const archivedSeats = archived?.replay_input_json ? json<TurnOptions>(archived, "replay_input_json").authority?.seats : undefined;
-      const hostReceipt = role === "seat" ? undefined : this.#store.row(
-        "SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience='host'", node.node_hash);
-      const fullReceipt = hostReceipt ? json<{ facts: CommandReceipt[]; logistics?: LogisticsResult }>(hostReceipt, "receipt_json") : undefined;
+      const fullReceipt = role === "seat" ? undefined : this.#economyReceipt(node.node_hash);
       const facts = fullReceipt?.facts ?? [];
       const activity = fullReceipt?.logistics ? transportActivity(node.snapshot, fullReceipt.logistics,
         node.parent_node_hash ? this.#store.lookupNode(node.parent_node_hash)?.snapshot : undefined) : undefined;
@@ -2266,10 +2921,10 @@ export class CampaignRuntime {
           codes.add(zone.currency);
           currencies.set(zone.country_id, codes);
         }
-        const published = this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?", node.node_hash,
-          scope ? seatAudience(scope.seat_id) : "host");
-        const result = published && json<{ logistics?: LogisticsResult; settlements?: SeatReceipt["settlements"];
-          months?: NonNullable<TurnPreview["months"]> }>(published, "receipt_json");
+        const published = scope && this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience=?",
+          node.node_hash, seatAudience(scope.seat_id));
+        const result: { logistics?: LogisticsResult; settlements?: SeatReceipt["settlements"]; months?: TurnPreview["months"] } | undefined =
+          scope ? published && json(published, "receipt_json") : this.#economyReceipt(node.node_hash);
         closedMonths = result?.months?.length ?? 0;
         quarterLogistics = result?.logistics;
         const permitted = scope?.allowed_query_views.includes("logistics") ? new Set(scope.owned_actor_ids) : undefined;
@@ -2287,9 +2942,9 @@ export class CampaignRuntime {
       }
       const industryFields = {
         ...(economicMonth === undefined ? {} : { economy_month: economicMonth,
-        external_cash_flows: scope ? [] : externalCashFlows(node.snapshot, closedMonths, quarterLogistics),
+        external_cash_flows: scope ? [] : externalCashFlows(this.#reportWorld(node), closedMonths, quarterLogistics),
         ...(role === "host" && node.snapshot.monetary?.order_book && { fx_book: node.snapshot.monetary.order_book }),
-        equity_flows: node.snapshot.op_log.flatMap(op => {
+        equity_flows: this.#operations(node).flatMap(op => {
           if (op.tick !== node.snapshot.tick || op.op_type !== "HouseholdInvestment" ||
             typeof op.payload.unit !== "string" || typeof op.payload.equity !== "number" || typeof op.payload.currency !== "string" ||
             typeof op.payload.month !== "number") return [];
@@ -2392,7 +3047,14 @@ export class CampaignRuntime {
 
   #economyReceipt(hash: string) {
     const receipt = this.#store.row("SELECT receipt_json FROM factual_receipts WHERE node_hash=? AND audience='host'", hash);
-    return receipt ? json<{ logistics?: LogisticsResult; facts?: CommandReceipt[]; months?: TurnPreview["months"] }>(receipt, "receipt_json") : undefined;
+    if (!receipt) return undefined;
+    const fact = json<{ node_hash: string; turn: number; archive_version?: number; logistics?: LogisticsResult;
+      facts: CommandReceipt[]; months?: TurnPreview["months"] }>(receipt, "receipt_json");
+    if (fact.archive_version !== 2) return fact;
+    const stored = this.#store.row("SELECT preview_json FROM timeline_nodes WHERE node_hash=?", hash);
+    if (!stored?.preview_json) throw new Error("节点缺少正式结算结果 " + hash);
+    const { receipts, conservation, accounts, logistics, months } = json<Omit<TurnPreview, "snapshot">>(stored, "preview_json");
+    return { node_hash: hash, turn: fact.turn, facts: receipts, conservation, accounts, logistics, ...(months && { months }) };
   }
 
   #economyJournal(node: TimelineNode) {
@@ -2405,7 +3067,7 @@ export class CampaignRuntime {
   countryEconomyView(token: string, branch: Id, country: Id, nodeHash?: string, limit = 24): CountryEconomyView {
     return this.#store.transaction(() => {
       const { node, role, access, series } = this.#economyHistory(token, branch, country, nodeHash, limit);
-      const world = node.snapshot;
+      const world = this.#reportWorld(node);
       const current = series.at(-1)!;
       const canReadFiscal = access.fiscal(country);
       const state = canReadFiscal ? world.state_economy?.[country] : undefined;
@@ -2458,7 +3120,7 @@ export class CampaignRuntime {
   marketDetailView(token: string, branch: Id, market: Id, nodeHash?: string, limit = 24): MarketDetailView {
     return this.#store.transaction(() => {
       const { node, access, series } = this.#economyHistory(token, branch, undefined, nodeHash, limit, market);
-      const world = node.snapshot;
+      const world = this.#reportWorld(node);
       const zone = world.market_zones[market]!;
       const summary = series.at(-1)?.markets[0];
       if (!summary) throw new RuntimeError("ERR_SCOPE");
@@ -2567,13 +3229,22 @@ export class CampaignRuntime {
       validateDecision(decision);
       if (binding.seat !== decision.seat_id || binding.branch !== decision.branch) throw new RuntimeError("ERR_SCOPE");
       if (decision.model_source && binding.operator_type === "human") throw new RuntimeError("ERR_SCOPE");
+      const local = this.#store.currentRegion(decision.branch,decision.base_node_hash);
+      if (local?.active.includes(decision.seat_id)) validateRegionalDecision(local,decision);
       const round = this.#store.currentRound(decision.branch);
       if (!round || round.round_id !== decision.round_id || round.base_hash !== decision.base_node_hash || round.turn !== decision.turn ||
         !this.#notice(binding, String(round.round_id))) {
         throw new RuntimeError("ERR_STALE_ROUND");
       }
-      if (decision.model_source?.message_ids?.some(id =>
-        !this.#communication.inbox(bindingAudience(binding)).some(message => message.message_id === id))) throw new RuntimeError("ERR_SCOPE");
+      if (decision.model_source?.message_ids?.length) {
+        const audience = bindingAudience(binding);
+        // Submission provenance can cite material the participant actually received, even after a correction.
+        // Active authority and carried items are verified independently below.
+        const issued = new Set(this.#communication.inbox(audience).flatMap(message => [
+          message.message_id, ...(message.payload.inherited ?? []).map(entry => entry.message_id),
+        ]));
+        if (decision.model_source.message_ids.some(id => !issued.has(id))) throw new RuntimeError("ERR_SCOPE");
+      }
       const political = politicalSeats(this.#mustHead(decision.branch)).find(item => item.seat.seat_id === decision.seat_id);
       if (political) {
         const declared = decision.political_identity;
@@ -2603,6 +3274,8 @@ export class CampaignRuntime {
         const openingMonth = this.#notice(binding, roundId)?.payload.packet?.sim_date.slice(0, 7);
         if (!carry || (carry.effective_month && (item.effective_month ?? openingMonth ?? "") < carry.effective_month)) throw new RuntimeError("ERR_SCOPE");
       }
+      this.#docket.recordUses({ ...this.#mustHead(decision.branch), branch: decision.branch }, decision.seat_id,
+        "decision", roundId, decision.model_source);
       this.#store.run("INSERT INTO submissions VALUES(?, ?, ?, ?, ?, NULL)", roundId, decision.seat_id,
         decision.submission_id, canonicalizeJson(decision), contentHash);
       this.#store.run("INSERT INTO submission_participants VALUES(?,?,?)", roundId, decision.seat_id, bindingAudience(binding).participant);
@@ -2642,7 +3315,9 @@ export class CampaignRuntime {
       this.#store.run("UPDATE submissions SET frozen_at=? WHERE round_id=? AND frozen_at IS NULL", now, roundId);
       this.#store.run("UPDATE rounds SET frozen_at=? WHERE round_id=? AND frozen_at IS NULL", now, roundId);
       this.#store.run("UPDATE round_preparations SET state='frozen' WHERE round_id=?", roundId);
-      return this.#frozen({ ...round, frozen_at: now });
+      const submissions = this.#frozen({ ...round, frozen_at: now });
+      this.#docket.collectFrozen(branch, submissions);
+      return submissions;
     });
     this.#notifyWaiters();
     return frozen;
@@ -2709,9 +3384,11 @@ export class CampaignRuntime {
       this.#host(host);
       const round = this.#round(branch);
       const roundId = String(round.round_id);
+      const window = this.#economicWindow(this.#mustHead(branch));
       return {
         anchor: anchor(round), submissions: this.#frozen(round), briefings: this.#briefings(roundId),
-        ...(this.#mustHead(branch).snapshot.economy_month !== undefined && { economy_rules_version: "dynamic-market-v2" as const }),
+        ...(window.version && { economy_rules_version: window.version }),
+        economy_start_date: window.start, settlement_date: window.end,
         offers: this.#offers(roundId), scenario_events: this.#commandContext(branch, roundId).scenario_events ?? {},
       };
     });
@@ -2722,7 +3399,10 @@ export class CampaignRuntime {
       this.#host(host);
       const round = this.#store.currentRound(branch);
       if (!round || round.frozen_at === null) throw new RuntimeError("ERR_WORKFLOW");
-      const world = copyWorld(this.#mustHead(branch).snapshot);
+      const base = this.#mustHead(branch);
+      const window = this.#economicWindow(base);
+      this.#checkCommandTime(command, window, window.version === undefined || window.version === "dynamic-market-v2");
+      const world = copyWorld(settlementBase(base.snapshot, { prior_allocations: priorAllocations(this.#store, base) }));
       world.tick = Number(round.turn);
       CommandGate.validate(world, command, this.#commandContext(branch, String(round.round_id)));
     });
@@ -2733,7 +3413,7 @@ export class CampaignRuntime {
       const { roundId, head, bundle, contextHash, input } = this.#store.transaction(() => {
         this.#host(host);
         if (!request || typeof request !== "object" || !rules || typeof rules !== "object" ||
-          Array.isArray(rules) || Object.keys(rules).some(key => !["substrate", "logisticsPolicy", "demographics", "policies", "unit_supply"].includes(key))) {
+          Array.isArray(rules) || Object.keys(rules).some(key => !["substrate", "logisticsPolicy", "demographics", "policies", "unit_supply", "support_reviews", "signal_version"].includes(key))) {
           throw new RuntimeError("ERR_INVALID_INPUT");
         }
         const bundle = clone(request);
@@ -2742,30 +3422,60 @@ export class CampaignRuntime {
         if (round.round_id !== bundle.round_id || round.base_hash !== bundle.base_node_hash || round.turn !== bundle.turn) throw new RuntimeError("ERR_STALE_ROUND");
         const roundId = String(round.round_id);
         const context = this.#commandContext(bundle.branch, roundId);
-        validateBundle(bundle, this.#frozen(round), this.#briefings(roundId), this.#offers(roundId),
+        const regional = this.#store.currentRegion(bundle.branch,bundle.base_node_hash);
+        const frozen = this.#frozen(round);
+        validateBundle(bundle, frozen, this.#briefings(roundId), this.#offers(roundId),
           new Set(Object.keys(context.scenario_events ?? {})));
+        if (regional?.request.enabled) validateRegionalBundle(regional,bundle,frozen.map(s => s.decision));
         const head = this.#mustHead(bundle.branch);
+        const window = this.#economicWindow(head);
+        if (window.version && window.version !== bundle.rules_version) {
+          throw new RuntimeError("ERR_WORKFLOW", "裁定的经济规则与本轮冻结规则不符");
+        }
         const { substrate: requested, ...rulesWithoutTopology } = clone(rules);
         const topology = this.#store.mapTopology(head.node_hash, requested ?? this.#store.settings().topology);
         const dynamic = bundle.rules_version === "dynamic-market-v2";
-        const epoch = rules.policies?.fx_market && !dynamic
-          ? this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL") : undefined;
-        const nextDate = epoch ? turnDate(String(epoch.sim_date), bundle.turn - Number(epoch.world_tick),
-          this.#store.settings().months_per_turn) : undefined;
-        const input: TurnOptions = { ...rulesWithoutTopology, ...(topology ? { substrate: topology } : {}),
-          ...(dynamic && { economy_version: "dynamic-market-v2", start_date: head.sim_date, months: this.#store.settings().months_per_turn ?? 3 }),
-          commands: bundle.commands, authority: context, recordRouteFlows: true, transport_record_version: 2,
+        for (const command of bundle.commands) this.#checkCommandTime(command, window, dynamic);
+        for (const [id, event] of Object.entries(context.scenario_events ?? {})) {
+          if (!event.apply_phase) continue;
+          const ruling = bundle.rulings.find(item => item.source_type === "scenario_event" && item.source_ref === id);
+          if (!ruling || (ruling.command_ids.length !== 1 && !["deferred", "rejected_unauthorized"].includes(ruling.outcome))) {
+            throw new RuntimeError("ERR_WORKFLOW", "已排期的事件必须单独裁定一次");
+          }
+        }
+        const nextDate = rules.policies?.fx_market && !dynamic ? window.end : undefined;
+        const prior = priorAllocations(this.#store, head);
+        const original = Object.fromEntries(bundle.rulings.flatMap(ruling => ruling.outcome === "approved_capped" &&
+          ruling.requested_qty && ruling.command_ids.length === 1 ? [[ruling.command_ids[0]!, ruling.requested_qty]] : []));
+        const input: SettlementInput = { ...rulesWithoutTopology, ...(topology ? { substrate: topology } : {}),
+          ...(prior.length && { prior_allocations: prior }),
+          ...(dynamic && { economy_version: "dynamic-market-v2", start_date: window.start,
+            calendar_day: window.calendarDay, months: window.months }),
+          commands: bundle.commands, authority: Object.keys(original).length ? { ...context, original_quantities: original } : context,
+          recordRouteFlows: true, transport_record_version: 2,
           trade_agreements: this.#effectiveTradeAgreements(head, bundle.branch),
           fiscal_command_version: 2,
           fiscal_accounting_version: 2,
+          allocation_version: 2, pool_accounting_version: 2, sovereign_accounting_version: 2,
           ...(nextDate && { next_date: nextDate }) };
         return { roundId, head, bundle, contextHash: this.#contextHash(bundle.branch, context), input };
       });
       let preview: TurnPreview;
       try {
-        preview = await simulateTurn(head.snapshot, input);
+        preview = await simulateTurn(settlementBase(head.snapshot, input), input);
+        const proven = new Set(preview.receipts.filter(receipt => receipt.status === "applied").map(receipt => receipt.cmd_id));
+        const events = new Set(bundle.commands.filter(command => command.source_type === "scenario_event").map(command => command.cmd_id));
+        for (const ruling of bundle.rulings) {
+          const ref = ruling.condition_resolution?.evidence_ref;
+          if (ref && events.has(ref) && !proven.has(ref)) {
+            throw new CommandRejection(ref, "invalid_input", "条件引用的剧本事件未实际执行");
+          }
+        }
       } catch (error) {
-        if (error instanceof CommandRejection) throw error;
+        if (error instanceof CommandRejection) {
+          if (this.#docket.config(bundle.branch)) this.#mutate(() => this.#review.rejected(roundId, bundle, error));
+          throw error;
+        }
         const diagnostics = {
           name: error instanceof Error ? error.name : "Error",
           message: error instanceof Error ? error.message : String(error),
@@ -2777,16 +3487,18 @@ export class CampaignRuntime {
         roundId, canonicalizeJson(bundle), canonicalizeJson(input), canonicalizeJson(diagnostics), this.#now())!;
         return { kind: "fault", failure_id: Number(failure.failure_id), message: diagnostics.message };
       }
-      return this.#store.transaction(() => {
+      return this.#mutate(() => {
         const round = this.#round(bundle.branch);
         const liveContext = this.#commandContext(bundle.branch, roundId);
         if (round.round_id !== roundId || this.#contextHash(bundle.branch, liveContext) !== contextHash) {
           throw new RuntimeError("ERR_STALE_ROUND");
         }
         const bundleDigest = digest([roundId, bundle, contextHash, input, preview.preview_digest]);
-        this.#store.run("INSERT INTO previews VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(bundle_digest) DO NOTHING",
-          bundleDigest, roundId, canonicalizeJson(bundle), contextHash, canonicalizeJson(input), canonicalizeJson(preview), this.#now());
-        return { kind: "valid", bundle_digest: bundleDigest, preview };
+        stageTrial(this.#store, bundleDigest, roundId, contextHash,
+          canonicalizeJson(bundle), canonicalizeJson(input), canonicalizeJson(preview), this.#now());
+        const review = this.#docket.config(bundle.branch)
+          ? this.#review.trial(this.#reviewContext(bundle.branch), bundle, bundleDigest, rules, preview) : {};
+        return { kind: "valid" as const, bundle_digest: bundleDigest, preview, ...review };
       });
     } catch (error) {
       if (error instanceof CommandRejection) {
@@ -2804,7 +3516,7 @@ export class CampaignRuntime {
       if (committed) return this.#readAncestor(branch, String(committed.node_hash));
       const round = this.#round(branch);
       const roundId = String(round.round_id);
-      const ticket = this.#store.row("SELECT * FROM previews WHERE bundle_digest=? AND round_id=?", bundleDigest, roundId);
+      const ticket = loadTrial(this.#store, bundleDigest, roundId);
       const context = this.#commandContext(branch, roundId);
       if (round.frozen_at === null || !ticket || ticket.context_hash !== this.#contextHash(branch, context)) {
         throw new RuntimeError("ERR_STALE_ROUND");
@@ -2813,24 +3525,39 @@ export class CampaignRuntime {
       const bundle = json<TurnBundle>(ticket, "bundle_json");
       const preview = json<TurnPreview>(ticket, "preview_json");
       const submissions = this.#frozen(round);
+      const adjudication = this.#docket.config(branch) ? this.#review.approved(this.#reviewContext(branch), bundleDigest) : undefined;
+      const input = json<TurnOptions>(ticket, "replay_input_json");
+      if (input.allocation_version !== 2 || input.pool_accounting_version !== 2 || input.sovereign_accounting_version !== 2) {
+        throw new RuntimeError("ERR_STALE_DRAFT", "结算规则已更新，请重新试算并审核");
+      }
+      if (adjudication && digest([roundId, bundle, ticket.context_hash, input, preview.preview_digest]) !== bundleDigest) {
+        throw new RuntimeError("ERR_STALE_DRAFT", "试算输入与摘要不符");
+      }
+      const regional = this.#store.currentRegion(branch,head.node_hash);
+      if (regional?.request.enabled) validateRegionalBundle(regional,bundle,submissions.map(s => s.decision));
       const owners = validateBundle(bundle, submissions, this.#briefings(roundId), this.#offers(roundId),
         new Set(Object.keys(context.scenario_events ?? {})));
-      const opening = this.#store.row("SELECT sim_date,world_tick FROM timeline_nodes WHERE parent_hash IS NULL")!;
-      const simDate = turnDate(String(opening.sim_date), preview.snapshot.tick - Number(opening.world_tick),
-        this.#store.settings().months_per_turn);
+      const { end: simDate, calendarDay } = this.#economicWindow(head);
       const nodeHash = digest([branch, head.node_hash, simDate, preview.state_hash, bundleDigest]);
       const now = this.#now();
       this.#store.run("INSERT INTO timeline_nodes VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         nodeHash, branch, head.node_hash, preview.snapshot.tick, simDate, preview.state_hash, canonicalizeJson(preview.snapshot),
-        bundleDigest, canonicalizeJson({ bundle, submissions, round_id: roundId }), String(ticket.preview_json),
+        bundleDigest, canonicalizeJson({ bundle, submissions, round_id: roundId, ...(regional && { regional }), ...(adjudication ? { adjudication } : {}) }), archiveResult(preview),
         String(ticket.replay_input_json), now);
+      savePeriod(this.#store, nodeHash, { start: simDate, calendarDay });
+      clearTrials(this.#store, roundId);
+      if (regional) this.#store.run("UPDATE regional_plans SET result_hash=? WHERE branch=? AND base_hash=?",nodeHash,branch,head.node_hash);
+      if (adjudication) for (const { source, ruling, receipts } of adjudication.items) {
+        this.#docket.recordResult(branch, { source_id: source.source_id, node_hash: nodeHash,
+          review_digest: adjudication.review_digest, ruling, receipts });
+      }
+      this.#carry(head, branch, nodeHash, preview);
       this.#store.run("INSERT INTO factual_receipts VALUES(?, 'host', ?)", nodeHash,
-        canonicalizeJson({ node_hash: nodeHash, turn: bundle.turn, facts: preview.receipts, conservation: preview.conservation,
-          accounts: preview.accounts, logistics: preview.logistics, ...(preview.months && { months: preview.months }) }));
+        canonicalizeJson({ node_hash: nodeHash, turn: bundle.turn, archive_version: 2 }));
       for (const submission of submissions) {
         const seat = submission.decision.seat_id;
         const commandIds = new Set([...owners].filter(([, owner]) => owner === seat).map(([id]) => id));
-        const baseScope = this.#store.settings(head).scopes.find(item => item.seat_id === seat);
+        const baseScope = this.#store.settings({ ...head,branch }).scopes.find(item => item.seat_id === seat);
         const scope = baseScope && { ...baseScope, ...this.#store.transportOverride(branch, seat) };
         const settlements = scope?.allowed_query_views.includes("logistics") && preview.snapshot.monetary
           ? settlementsAt(preview.snapshot, preview.logistics, new Set(scope.owned_actor_ids)) : [];
@@ -2868,8 +3595,42 @@ export class CampaignRuntime {
     return committedNode;
   }
 
+  readArchivedNode(host: string, branch: Id, nodeHash: string) {
+    this.#host(host);
+    return this.#readAncestor(branch, nodeHash);
+  }
+
+  /** 供本期工程反馈使用。新节点只需要本期实付的工资凭据。 */
+  worksPayments(host: string, branch: Id): TurnPreview["journal"] | undefined {
+    this.#host(host);
+    const head = this.#mustHead(branch);
+    const current = readHandover(this.#store, head);
+    return current || head.snapshot.period_state ? current?.works : this.readSettlementJournal(host, branch, head.node_hash);
+  }
+
+  /** 主持核账专用。期内可能已交接数次，沿本分支回溯至同一经济期的结算。 */
+  readSettlementJournal(host: string, branch: Id, nodeHash: string): TurnPreview["journal"] | undefined {
+    this.#host(host);
+    return this.#journalAt(this.#readAncestor(branch, nodeHash));
+  }
+
+  #journalAt(node: TimelineNode) {
+    const nodeHash = node.node_hash;
+    if (!node.snapshot.tick) return undefined;
+    const row = this.#store.row(`WITH RECURSIVE period(hash,parent) AS (
+      SELECT node_hash,parent_hash FROM timeline_nodes WHERE node_hash=?
+      UNION ALL SELECT n.node_hash,n.parent_hash FROM timeline_nodes n
+        JOIN period p ON n.node_hash=p.parent WHERE n.world_tick=?
+    ) SELECT json_extract(n.preview_json,'$.journal') AS journal FROM period p
+      JOIN timeline_nodes n ON n.node_hash=p.hash WHERE n.preview_json IS NOT NULL LIMIT 1`,
+      nodeHash, node.snapshot.tick);
+    return row?.journal ? json<TurnPreview["journal"]>(row, "journal") : undefined;
+  }
+
   #readAncestor(branch: Id, nodeHash: string): TimelineNode {
-    if (!this.#store.hasAncestor(this.#mustHead(branch).node_hash, nodeHash)) throw new RuntimeError("ERR_SCOPE");
+    const head = this.#mustHead(branch);
+    if (head.node_hash === nodeHash) return head;
+    if (!this.#store.hasAncestor(head.node_hash, nodeHash)) throw new RuntimeError("ERR_SCOPE");
     return this.#store.lookupNode(nodeHash)!;
   }
 
@@ -2889,24 +3650,111 @@ export class CampaignRuntime {
       if (!current || !this.#effectivePayloads(bindingAudience(binding)).some(({ payload }) => payload.receipt?.node_hash === nodeHash)) {
         return archived;
       }
-      const opening = publications.find(row => row.node.node_hash === current.node.parent_node_hash)?.packet;
-      const stored = this.#store.row(`SELECT json_extract(preview_json,'$.budget_coverage') AS coverage,
-        json_extract(preview_json,'$.months') AS months FROM timeline_nodes WHERE node_hash=?`, nodeHash);
-      const months = stored?.months ? json<NonNullable<TurnPreview["months"]>>(stored, "months").map(row => row.month) :
-        current.node.snapshot.economy_month === undefined ? [] : [current.node.snapshot.economy_month];
-      const allowedActors = new Set(current.scope.owned_actor_ids);
-      const source = this.#economyReceipt(nodeHash);
-      const disclosedBatches = new Map(archived.settlements?.map(batch =>
-        [batch.batch_id, new Set(batch.payments.map(line => canonicalizeJson(line)))]));
-      const settlements = current.scope.allowed_query_views.includes("logistics") && disclosedBatches.size
-        ? settlementsAt(current.node.snapshot, source?.logistics, allowedActors).flatMap(batch => {
-          const issued = disclosedBatches.get(batch.batch_id);
-          return issued ? [{ ...batch, payments: batch.payments.filter(line => issued.has(canonicalizeJson(line))) }] : [];
-        })
-        : [];
-      return { ...archived,
-        summary: projectReceiptSummary(current.node, current.scope, current.packet, opening, months, settlements,
-          stored?.coverage ? json<NonNullable<TurnPreview["budget_coverage"]>>(stored, "coverage") : []) };
+      return { ...archived, summary: this.#projectReceipt(archived, current, publications).summary };
+    });
+  }
+
+  #projectReceipt(archived: SeatReceipt, current: { packet: BriefingPacket; scope: VisibilityScope; node: TimelineNode },
+    publications: readonly { packet: BriefingPacket; scope: VisibilityScope; node: TimelineNode }[]) {
+    const nodeHash = archived.node_hash;
+    const opening = publications.find(row => row.node.node_hash === current.node.parent_node_hash)?.packet;
+    const stored = this.#store.row(`SELECT json_extract(preview_json,'$.budget_coverage') AS coverage,
+      json_extract(preview_json,'$.months') AS months FROM timeline_nodes WHERE node_hash=?`, nodeHash);
+    const months = stored?.months ? json<NonNullable<TurnPreview["months"]>>(stored, "months").map(row => row.month) :
+      current.node.snapshot.economy_month === undefined ? [] : [current.node.snapshot.economy_month];
+    const allowedActors = new Set(current.scope.owned_actor_ids);
+    const source = this.#economyReceipt(nodeHash);
+    const disclosedBatches = new Map(archived.settlements?.map(batch =>
+      [batch.batch_id, new Set(batch.payments.map(line => canonicalizeJson(line)))]));
+    const settlements = current.scope.allowed_query_views.includes("logistics") && disclosedBatches.size
+      ? settlementsAt(current.node.snapshot, source?.logistics, allowedActors).flatMap(batch => {
+        const issued = disclosedBatches.get(batch.batch_id);
+        return issued ? [{ ...batch, payments: batch.payments.filter(line => issued.has(canonicalizeJson(line))) }] : [];
+      })
+      : [];
+    return { settlements, summary: projectReceiptSummary(current.node, current.scope, current.packet, opening, months, settlements,
+      stored?.coverage ? json<NonNullable<TurnPreview["budget_coverage"]>>(stored, "coverage") : []) };
+  }
+
+  #effectiveReceipt(binding: Row, nodeHash: string, publications: readonly { packet: BriefingPacket; scope: VisibilityScope; node: TimelineNode }[]) {
+    const source = this.#effectivePayloads(bindingAudience(binding)).find(({ payload }) => payload.receipt?.node_hash === nodeHash);
+    if (!source?.payload.receipt) throw new RuntimeError("ERR_SCOPE");
+    const archived = source.payload.receipt;
+    const current = publications.find(row => row.node.node_hash === nodeHash);
+    const decisions = archived.decisions ?? source.payload.decisions;
+    // An acknowledged handover may carry own historical decisions but not live ledger authority.
+    const receipt: SeatReceipt = {
+      ...receiptHead(archived), facts: archived.facts, ...(decisions ? { decisions } : {}),
+      ...(current ? this.#projectReceipt(archived, current, publications) : {}),
+    };
+    return { receipt, source: source.message_id, scope: digest([binding.session_epoch, bindingAudience(binding),
+      this.#communication.scope(String(binding.seat), String(binding.branch)), current?.scope ?? null, source.message_id,
+      receipt.settlements ?? [], receipt.summary ?? null]) };
+  }
+
+  modelReceiptPage(token: string, nodeHash: string, query: ReceiptQuery) {
+    return this.#withSeat(token, binding => {
+      const { receipt, source, scope } = this.#effectiveReceipt(binding, nodeHash, this.#briefingAccess(binding));
+      return receiptPage(receipt, source, scope, query);
+    });
+  }
+
+  modelDocument(token: string, messageId: Id) {
+    return this.#withSeat(token, binding => {
+      const source = this.#effectivePayloads(bindingAudience(binding)).find(item => item.message_id === messageId);
+      if (!source) throw new RuntimeError("ERR_SCOPE");
+      const { note, narrative, activity_digest, correction_of } = source.payload;
+      return { message_id: messageId, note, narrative, activity_digest, correction_of };
+    });
+  }
+
+  modelHistory(token: string, reference = false, includeFacts = false) {
+    return this.#withSeat(token, binding => {
+      const entries = this.#effectivePayloads(bindingAudience(binding));
+      const receipts = new Map<string, { message_id: string; delivery_message_id: string; receipt: SeatReceipt }>();
+      for (const entry of entries) {
+        const receipt = entry.payload.receipt;
+        if (receipt && !receipts.has(receipt.node_hash)) receipts.set(receipt.node_hash, { message_id: entry.message_id, delivery_message_id: entry.delivery_message_id, receipt });
+      }
+      const publications = this.#briefingAccess(binding);
+      const goodUnits = includeFacts ? this.#measurements()?.good_units : undefined;
+      const executionFacts = (facts: readonly import("./contracts.js").SeatFact[]) => facts.map(
+        ({ cmd_id, status, applied_qty, unit, budget, procurement }) => ({
+          cmd_id, status, applied_qty, unit, budget, procurement: procurement?.map(row => ({
+            ...row, unit: row.unit ?? goodUnits?.[row.good_id],
+          })),
+        }));
+      const activitySummary = (items: readonly ActivityFeedEntry[]) => items.slice(-2).map(({ seat_id, country, item }) =>
+        ({ seat_id, country, id: item.item_id, title: item.title, detail: item.detail.slice(0, 140) }));
+      return {
+        messages: entries.filter(({ payload }) => payload.note || payload.correction_of || payload.activity_digest || payload.narrative)
+          .slice(0, reference ? 12 : 6).map(({ message_id, delivery_message_id, payload }) => ({
+            message_id, delivery_message_id, ...(payload.note ? { note: payload.note.slice(0, reference ? 1500 : 320) } : {}),
+            ...(payload.correction_of ? { correction_of: payload.correction_of } : {}),
+            ...(payload.narrative ? { narrative: payload.narrative.text_markdown.slice(0, reference ? 1800 : 420) } : {}),
+            ...(payload.activity_digest ? { activity_digest: {
+              activity_round_id: payload.activity_digest.activity_round_id, turn: payload.activity_digest.turn,
+              public_statements: reference ? payload.activity_digest.public_statements.slice(-4) : activitySummary(payload.activity_digest.public_statements),
+              direct_messages: reference ? payload.activity_digest.direct_messages.slice(-4) : activitySummary(payload.activity_digest.direct_messages),
+              ...(payload.activity_digest.domestic_initiatives ?
+                { domestic_initiatives: reference ? payload.activity_digest.domestic_initiatives.slice(-4) : activitySummary(payload.activity_digest.domestic_initiatives) } : {}),
+            } } : {}),
+          })),
+        receipts: [...receipts.values()].slice(0, 24).map(({ message_id, delivery_message_id, receipt }, index) => {
+          const head = { message_id, delivery_message_id, ...receiptHead(receipt) };
+          if (!reference && index >= 2 && !includeFacts) return head;
+          if (!reference && index >= 2) return { ...head, facts: executionFacts(receipt.facts) };
+          const effective = this.#effectiveReceipt(binding, receipt.node_hash, publications).receipt;
+          if (reference) return { ...head, ...effective };
+          const summary = effective.summary ? { fiscal: effective.summary.fiscal, treasury_cash: effective.summary.treasury_cash,
+            inventories: effective.summary.inventories.slice(0, 6) } : null;
+          return { ...head, summary, ...(includeFacts ? { facts: executionFacts(effective.facts) } : {}), decisions: (effective.decisions ?? []).map(item => ({
+            item_id: item.intent.item_id, effective_month: decisionEffectiveMonth(item.intent), ruling: item.ruling?.outcome,
+            command_ids: item.facts.map(fact => fact.cmd_id), order: item.intent.raw_order.slice(0, 240),
+          })) };
+        }),
+        carry: this.#carryItems(binding),
+      };
     });
   }
 
@@ -2939,7 +3787,7 @@ export class CampaignRuntime {
   }
 
   undoTurn(host: string, branch: Id): TimelineNode {
-    return this.#store.transaction(() => {
+    const head = this.#store.transaction(() => {
       this.#host(host);
       const head = this.#mustHead(branch);
       if (head.parent_node_hash === null) throw new RuntimeError("ERR_WORKFLOW");
@@ -2960,6 +3808,8 @@ export class CampaignRuntime {
       this.#store.run("INSERT INTO withdrawals VALUES(?, ?, ?, ?)", branch, head.node_hash, epoch, this.#now());
       return this.#mustHead(branch);
     });
+    this.#notifyWaiters();
+    return head;
   }
 
   forkBranch(host: string, branch: Id, fromNode: string): TimelineNode {
@@ -2990,8 +3840,8 @@ export class CampaignRuntime {
       const stages = this.#store.ancestors(this.#mustHead(branch).node_hash).reverse().map(node => ({
         node, archived: this.#store.row("SELECT replay_input_json,preview_json FROM timeline_nodes WHERE node_hash=?", node.node_hash)!,
         amendment: this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", node.node_hash),
-        government: this.#store.row(`SELECT d.change_json FROM government_changes c JOIN government_drafts d
-          ON d.draft_id=c.draft_id AND d.version=c.version WHERE c.node_hash=?`, node.node_hash),
+        government: this.#store.row(`SELECT d.change_json,p.period_start FROM government_changes c JOIN government_drafts d
+          ON d.draft_id=c.draft_id AND d.version=c.version LEFT JOIN node_periods p ON p.node_hash=c.node_hash WHERE c.node_hash=?`, node.node_hash),
         map: this.#mapWorkspace.change(node.node_hash),
       }));
       return { stages, baseTopology: this.#store.settings().topology };
@@ -3013,7 +3863,8 @@ export class CampaignRuntime {
         continue;
       }
       if (amendment || government) {
-        snapshot = government ? applyGovernmentChange(snapshot, json(government, "change_json")) :
+        snapshot = government ? applyGovernmentChange(snapshot, json(government, "change_json"),
+          government.period_start ? String(government.period_start) : null) :
           applyOpeningAmendment(snapshot, json(amendment!, "amendment_json"));
         if (digest(snapshot) !== node.state_hash || canonicalizeJson(snapshot) !== canonicalizeJson(node.snapshot)) {
           throw new Error("期初修订重放摘要不一致 " + node.node_hash);
@@ -3021,13 +3872,15 @@ export class CampaignRuntime {
         result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
         continue;
       }
-      const input = json<TurnOptions>(archived, "replay_input_json");
+      const input = json<SettlementInput>(archived, "replay_input_json");
       if (mapDeltas.length && canonicalizeJson(input.substrate ?? null) !==
         canonicalizeJson(mapDeltas.reduce((value, delta) => mergeMapTopology(value, delta), input.substrate) ?? null)) {
         throw new Error("回合归档缺少祖先地图拓扑 " + node.node_hash);
       }
-      const replayed = await simulateTurn(snapshot, input);
-      if (replayed.state_hash !== node.state_hash || canonicalizeJson(replayed) !== archived.preview_json ||
+      // 未声明版本的旧档沿用原有口径，不能用今日规则重写历史节点。
+      const replayed = await simulateTurn(settlementBase(snapshot, input),
+        { allocation_version: 1, pool_accounting_version: 1, sovereign_accounting_version: 1, ...input });
+      if (replayed.state_hash !== node.state_hash || !matchesArchivedResult(replayed, String(archived.preview_json)) ||
         canonicalizeJson(replayed.snapshot) !== canonicalizeJson(node.snapshot)) throw new Error("离线重放与节点不一致 " + node.node_hash);
       snapshot = replayed.snapshot;
       result.push({ node_hash: node.node_hash, state_hash: replayed.state_hash });
@@ -3049,7 +3902,8 @@ export class CampaignRuntime {
         government_approval: { draft_id: government.draft_id, version: government.version, digest: government.digest } } : {}),
         ...(map ? { map_change: map } : {}),
         ...(amended ? { amendment: json(amended, "amendment_json") } : {}), created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,
-        receipts: Object.fromEntries(facts.map(row => [String(row.audience), json(row, "receipt_json")])),
+        receipts: Object.fromEntries(facts.map(row => [String(row.audience),
+          row.audience === "host" ? this.#economyReceipt(nodeHash) : json(row, "receipt_json")])),
         narratives: this.#store.rows("SELECT * FROM narrative_reports WHERE node_hash=? ORDER BY audience,version", nodeHash),
         withdrawals: this.#store.rows("SELECT branch,epoch,withdrawn_at FROM withdrawals WHERE node_hash=? ORDER BY branch,epoch", nodeHash) };
     });
@@ -3128,6 +3982,16 @@ export class CampaignRuntime {
     const withdrawn = new Set(
       this.#store.rows("SELECT node_hash FROM withdrawals WHERE branch=?", branch).map(row => String(row.node_hash)),
     );
+    if (this.#docket.config(branch)) {
+      // A private submission is not a publication. Consult this participant's actual mail, including corrections.
+      const binding = this.#communication.binding(branch, seatId);
+      const delivered = binding ? this.#currentMessages(bindingAudience(binding)).reverse().flatMap(message => {
+        const data = message.payload.activity_digest;
+        return data && !withdrawn.has(message.base_node_hash) && this.#store.hasAncestor(headHash, message.base_node_hash) ? [data] : [];
+      }) : [];
+      return { publicStatements: delivered.flatMap(data => data.public_statements).slice(0, limit),
+        directMessages: delivered.flatMap(data => data.direct_messages).slice(0, limit) };
+    }
     const rounds = this.#store.rows(
       `SELECT activity_round_id, branch, base_hash, turn, sim_date
        FROM activity_rounds WHERE state='closed' ORDER BY created_at DESC, rowid DESC`,
@@ -3139,7 +4003,7 @@ export class CampaignRuntime {
       const baseHash = String(roundRow.base_hash);
       if (withdrawn.has(baseHash)) continue;
       if (!this.#store.hasAncestor(headHash, baseHash)) continue;
-      if (roundBranch !== branch && baseHash === headHash) continue;
+      if (roundBranch !== branch && (baseHash === headHash || this.#docket.config(roundBranch))) continue;
 
       const roundId = String(roundRow.activity_round_id);
       const turn = Number(roundRow.turn);
@@ -3183,10 +4047,11 @@ export class CampaignRuntime {
     deadline: string,
     seatId: Id,
   ): ActivityBriefing {
-    const { country, seat_kind } = this.#seatCountryAndKind(head, seatId);
-    const months = this.#store.settings().months_per_turn;
+    const { country, seat_kind } = this.#seatCountryAndKind({ ...head, branch }, seatId);
+    const settings = this.#store.settings();
+    const window = this.#economicWindow(head, settings);
     const world = head.snapshot;
-    const allowedCountries = new Set(country ? [country] : (this.#store.settings(head).scopes
+    const allowedCountries = new Set(country ? [country] : (this.#store.settings(branch).scopes
       .find(scope => scope.seat_id === seatId)?.owned_actor_ids ?? []).flatMap(id => {
       const actor = world.actors[id];
       return actor ? [actor.country_id] : [];
@@ -3251,17 +4116,20 @@ export class CampaignRuntime {
       recent_public_activities: feed.publicStatements,
       direct_messages: feed.directMessages,
     };
+    const local = regionalNotice(this.#store.currentRegion(branch,head.node_hash),seatId);
     return {
+      ...(local.length && { regional_tasks: local }),
       activity_round_id: activityRoundId,
       branch,
       base_node_hash: head.node_hash,
       turn: world.tick + 1,
       sim_date: head.sim_date,
-      ...(months === undefined ? {} : { settlement_date: turnDate(head.sim_date, 1, months) }),
+      ...(settings.months_per_turn === undefined && !window.version ? {} : { settlement_date: window.end }),
       deadline,
       seat_id: seatId,
       seat_kind,
       country,
+      ...this.#pendingCases(branch, seatId, head.node_hash),
       public_overview: publicOverview,
     };
   }
@@ -3331,14 +4199,16 @@ export class CampaignRuntime {
       readonly deadline: string;
       readonly seat_ids?: readonly Id[] | undefined;
       readonly include_political_actors?: boolean | undefined;
+      readonly notes?: Record<Id, string> | undefined;
       readonly auto_deliver?: boolean | undefined;
     },
   ): ActivityRoundSummary {
     const summary = this.#store.transaction(() => {
       this.#host(host);
       const head = this.#mustHead(branch);
+      const participants = this.#docket.participants(branch);
       const existingOpen = this.#store.row("SELECT 1 AS present FROM activity_rounds WHERE branch=? AND state='open'", branch);
-      if (existingOpen) throw new RuntimeError("ERR_WORKFLOW");
+      if (existingOpen || this.#politicalWindow(branch)) throw new RuntimeError("ERR_WORKFLOW");
 
       const parsed = new Date(options.deadline);
       if (!Number.isFinite(parsed.valueOf()) || !/Z$/u.test(options.deadline)) throw new RuntimeError("ERR_INVALID_INPUT");
@@ -3347,7 +4217,8 @@ export class CampaignRuntime {
 
       const includePolitical = options.include_political_actors ?? true;
       const autoDeliver = options.auto_deliver ?? true;
-      const configuredSeats = this.#store.settings(branch).seats.filter(seat => seat.tier === 2);
+      const allocation = this.#regionalCycle(branch,head);
+      const configuredSeats = this.#store.settings(branch).seats.filter(seat => seat.tier === 2 || allocation?.active.includes(seat.seat_id));
       let selected: Id[];
       if (options.seat_ids !== undefined) {
         uniqueIds(options.seat_ids);
@@ -3363,8 +4234,15 @@ export class CampaignRuntime {
           })
           .map(seat => seat.seat_id);
       }
-      if (selected.length === 0) throw new RuntimeError("ERR_SCOPE");
+      if (participants) {
+        if (options.seat_ids && digest([...participants].sort()) !== digest([...selected].sort())) throw new RuntimeError("ERR_SCOPE");
+        selected = participants;
+      }
+      if (selected.length === 0 || allocation?.active.some(id => !selected.includes(id))) throw new RuntimeError("ERR_SCOPE");
 
+      if (options.notes && (autoDeliver || Object.keys(options.notes).some(id => !selected.includes(id)))) {
+        throw new RuntimeError("ERR_SCOPE");
+      }
       const boundList: Row[] = [];
       for (const seatId of selected) {
         const binding = this.#communication.binding(branch, seatId);
@@ -3388,7 +4266,7 @@ export class CampaignRuntime {
           kind: "activity",
           base: head.node_hash,
           round: activityRoundId,
-          payload: { activity: briefing },
+          payload: { activity: briefing, ...(options.notes?.[target.seat] ? { note: options.notes[target.seat] } : {}) },
         });
         if (autoDeliver) {
           this.#ensurePreActivityInvitationsDelivered(branch, target.seat, target.participant);
@@ -3429,6 +4307,12 @@ export class CampaignRuntime {
         "SELECT 1 AS present FROM activity_submissions WHERE activity_round_id=? AND seat=?",
         round.activity_round_id, seatId,
       ));
+      if (this.#docket.config(branch)) {
+        if (!message?.payload.activity) return { round: null, briefing: null, submitted: false };
+        const { stats: _stats, ...own } = round;
+        return { round: { ...own, seats: [seatId], submitted_seats: submitted ? [seatId] : [] },
+          briefing: { ...message.payload.activity, deadline: round.deadline }, submitted };
+      }
       return {
         round,
         briefing: message?.payload.activity ? { ...message.payload.activity, deadline: round.deadline } : null,
@@ -3474,7 +4358,9 @@ export class CampaignRuntime {
         throw new RuntimeError("ERR_STALE_ROUND");
       }
       const round = this.#activityRoundSummary(row);
-      if (!round.seats.includes(seatId)) throw new RuntimeError("ERR_SCOPE");
+      if (!round.seats.includes(seatId) || (this.#docket.config(branch) && !this.#activityStatus(binding, branch).briefing)) {
+        throw new RuntimeError("ERR_SCOPE");
+      }
       if (this.#now() >= String(row.deadline)) throw new RuntimeError("ERR_FROZEN");
 
       const contentHash = digest(clone(submission));
@@ -3490,11 +4376,25 @@ export class CampaignRuntime {
         throw new RuntimeError("ERR_WORKFLOW");
       }
 
+      this.#docket.recordUses({ ...head, branch }, seatId, "activity", submission.activity_round_id, submission.model_source);
       this.#store.run(
         "INSERT INTO activity_submissions VALUES(?,?,?,?,?,?,?)",
         submission.activity_round_id, seatId, target.participant, submission.submission_id,
         canonicalizeJson(submission), contentHash, this.#now(),
       );
+      // 保留交单原文。只有主持可见的动议进入问答提示，私人信件不作自动转询。
+      if (this.#docket.config(branch)) for (const item of submission.items) {
+        if (!["policy_initiative", "local_petition"].includes(item.kind) || item.visibility === "direct" ||
+          !/(?:请|需|请求|要求|提请|希望|恳请|待).{0,18}(?:核实|核对|查明|调查|调阅|复查|回告|访谈|转询|求证|确认|查证)|(?:主持|GM).{0,10}(?:问询|答复)/iu.test(item.detail)) continue;
+        const request_id = digest(["initiative", submission.activity_round_id, item.item_id]);
+        const id = "gm-question/" + digest([branch, seatId, target.participant, request_id]);
+        const question: SeatQuestionInput = { phase_id: submission.activity_round_id, request_id, category: "inquiry",
+          text: ("动议求证 · " + item.item_id + " · " + item.title + "\n" + item.detail).slice(0, 8000) };
+        this.#store.ensureGmQuestionArrivals();
+        this.#store.run("INSERT INTO gm_questions VALUES(?,?,?,?,?,?,?,?,?)", id, branch, question.phase_id,
+          "activity", seatId, target.participant, head.node_hash, canonicalizeJson(question), this.#now());
+        this.#store.run("INSERT INTO gm_question_arrivals(question_id) VALUES(?)", id);
+      }
       return { content_hash: contentHash };
     });
     this.#notifyWaiters();
@@ -3523,6 +4423,7 @@ export class CampaignRuntime {
         activityRoundId,
       );
       const node = this.#store.lookupNode(String(row.base_hash)) ?? head;
+      const strict = !!this.#docket.config(branch);
       const submissions: { readonly seat_id: Id; readonly content_hash: string; readonly submission: ActivitySubmission }[] = [];
       const publicStatements: ActivityFeedEntry[] = [];
       const directMessages: ActivityFeedEntry[] = [];
@@ -3530,6 +4431,7 @@ export class CampaignRuntime {
 
       for (const subRow of subRows) {
         const submission = json<ActivitySubmission>(subRow, "submission_json");
+        if (strict) this.#docket.collectActivity(submission, String(subRow.content_hash));
         submissions.push({
           seat_id: String(subRow.seat),
           content_hash: String(subRow.content_hash),
@@ -3571,7 +4473,8 @@ export class CampaignRuntime {
             (e.country === seatCountry || e.item.kind === "public_statement" || e.item.kind === "diplomatic_note"),
           );
           const domesticInitiatives = seatMeta.seat_kind !== "political_actor"
-            ? gmInitiatives.filter(e => e.seat_id !== target.seat && seatCountry !== null && e.country === seatCountry)
+            ? gmInitiatives.filter(e => e.seat_id !== target.seat && seatCountry !== null && e.country === seatCountry &&
+              (!strict || e.item.visibility === "public"))
             : [];
           if (seatDirect.length === 0 && relevantPublic.length === 0 && domesticInitiatives.length === 0) continue;
 
@@ -3690,6 +4593,86 @@ export class CampaignRuntime {
     });
   }
 
+  startHostRun(host: string, branch: Id, runId: Id): void {
+    requireId(runId);
+    this.#store.transaction(() => {
+      this.#host(host);
+      this.#mustHead(branch);
+      const credential = this.#store.row("SELECT token_hash FROM credentials WHERE role='host'")!;
+      this.#store.ensureGmQuestionArrivals();
+      this.#hostRun = beginHostRun(this.#store, runId, branch, digest(["host-inbox", credential.token_hash, this.#saveIdentity]));
+    });
+  }
+
+  hostInboxState(host: string, branch: Id) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      this.#mustHead(branch);
+      return inboxState(this.#store, branch);
+    });
+  }
+
+  waitForHostEvents(host: string, branch: Id, options: {
+    readonly run_id: Id;
+    readonly cursor?: HostCursor | undefined;
+    readonly timeout_ms?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
+  }) {
+    const run = this.#hostRun;
+    const cursor = options.cursor;
+    return this.#waitWithTrigger<HostEventResult>(() => {
+      this.#host(host);
+      this.#mustHead(branch);
+      if (!run || run.id !== options.run_id || run.branch !== branch) throw new RuntimeError("ERR_STALE_ROUND");
+      if (cursor && (cursor.branch !== branch || cursor.campaign !== run.campaign)) throw new RuntimeError("ERR_SCOPE");
+    }, { ...options, event_only: true }, (start, timeout) => {
+      if (this.#closed) return { result: { reason: "runtime_closed", branch, run_id: options.run_id,
+        cursor: cursor ?? null, questions: [], phases: [], milestones: [] } };
+      return this.#store.transaction(() => {
+        const active = run!;
+        const input: HostCursor = {
+          campaign: active.campaign, branch, run_id: active.id,
+          question_after: cursor?.question_after ?? 0,
+          history_through: cursor?.history_through ?? inboxState(this.#store, branch).question_sequence,
+          history_answers_through: cursor?.history_answers_through ??
+            Number(this.#store.row("SELECT MAX(sequence) AS sequence FROM gm_question_answers")?.sequence ?? 0),
+          events: cursor?.run_id === active.id ? cursor.events : [],
+        };
+        const rows = hostQuestions(this.#store, branch, input);
+        const page = rows.slice(0, 8);
+        const after = Number(page.at(-1)?.arrival ?? input.question_after);
+        const head = this.#mustHead(branch);
+        const epoch = Number(this.#store.row("SELECT epoch FROM branches WHERE branch=?", branch)!.epoch);
+        const phases = hostPhases(this.#store, active, this.#clock().getTime(), head.node_hash, epoch);
+        const seen = new Set(input.events);
+        const milestones = phases.flatMap(({ events, phase_id, phase, turn }) => events.flatMap(kind => {
+          const id = phase_id + "/" + kind;
+          if (seen.has(id)) return [];
+          seen.add(id);
+          return [{ id, kind, phase_id, phase, turn }];
+        }));
+        const withdrawals = hostWithdrawals(this.#store, active).filter(event => !seen.has(event.id));
+        for (const event of withdrawals) seen.add(event.id);
+        const adjudication = this.#adjudicationEvents(host, branch, head.snapshot.tick + 1).filter(event => !seen.has(event.id));
+        for (const event of adjudication) seen.add(event.id);
+        const events = [...milestones, ...withdrawals, ...adjudication];
+        if (page.length || events.length || Date.now() - start >= timeout) {
+          return { result: {
+            reason: page.length || events.length ? "host_events" : "wait_timeout",
+            branch, run_id: active.id, node_hash: head.node_hash,
+            cursor: { ...input, events: [...seen],
+              question_after: rows.length > page.length ? after : Math.max(after, input.history_through) },
+            questions: page.map(row => ({ sequence: Number(row.arrival), ...this.#question(row) })),
+            more_questions: rows.length > page.length,
+            phases: phases.map(({ events: _events, ...status }) => status), milestones: events,
+          } };
+        }
+        const deadlines = phases.filter(phase => phase.communication_open).map(phase => Date.parse(phase.deadline));
+        return { deadlineMs: deadlines.length ? Math.min(...deadlines) : null };
+      });
+    });
+  }
+
   waitForSeatLetters(host: string, branch: Id, options: { readonly phase_id: Id; readonly after: number; readonly after_answer?: number | undefined;
     readonly timeout_ms?: number | undefined; readonly signal?: AbortSignal | undefined }): Promise<SeatMailSignal> {
     return this.#waitWithTrigger<SeatMailSignal>(() => { this.#host(host); this.#mustHead(branch); },
@@ -3704,7 +4687,8 @@ export class CampaignRuntime {
       });
       const answers = options.after_answer === undefined ? [] : this.#store.rows(`SELECT q.seat,q.participant,MAX(a.sequence) AS sequence
         FROM gm_questions q JOIN gm_question_answers a ON q.question_id=a.question_id
-        WHERE q.branch=? AND q.phase_id=? AND a.sequence>? GROUP BY q.seat,q.participant`, branch, window.id, options.after_answer)
+        WHERE q.branch=? AND q.phase_id IN (?,?) AND a.sequence>? GROUP BY q.seat,q.participant`,
+        branch, window.id, this.#consultedActivity(branch, window.id), options.after_answer)
         .flatMap(row => {
           const binding = this.#communication.binding(branch, String(row.seat));
           return binding && this.#liveBinding(binding) && bindingAudience(binding).participant === row.participant

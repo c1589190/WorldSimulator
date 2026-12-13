@@ -1,4 +1,7 @@
 import { recordAccounts } from "./accounts.js";
+import { pruneSupportReviews, resolveSupportReviews, type SupportReviewDecision } from "./political-support.js";
+import { activateFiscalChanges, compactWorld } from "./period-state.js";
+import { expireCommitments, auditCommitments } from "./commitments.js";
 import { investInCapacity, payPlantMaintenance } from "./capital-accumulation.js";
 import { takeBalances, verifyTurn } from "./audit.js";
 import { settleClaims } from "./claims.js";
@@ -36,6 +39,8 @@ import { berthRecords, transportCommitments } from "./transport-records.js";
 import { useUnitSupply } from "./military-supply.js";
 
 export interface TurnOptions {
+  readonly signal_version?: "window-v1" | "weighted-v1";
+  readonly support_reviews?: readonly SupportReviewDecision[];
   readonly commands?: readonly WorldCommand[];
   readonly authority?: CommandContext;
   readonly substrate?: MapTopology;
@@ -48,13 +53,22 @@ export interface TurnOptions {
   readonly next_date?: string;
   readonly economy_version?: "dynamic-market-v2";
   readonly start_date?: string;
+  /** 开局日，短月截断日期后仍按原日历回到下一个月末。 */
+  readonly calendar_day?: number;
   readonly months?: 1 | 2 | 3;
   readonly trade_agreements?: readonly import("./trade-agreement.js").EffectiveTradeAgreement[];
   readonly fiscal_command_version?: 2;
+  readonly allocation_version?: 1 | 2;
+  readonly sovereign_accounting_version?: 1 | 2;
   readonly fiscal_accounting_version?: 2;
+  readonly pool_accounting_version?: 1 | 2;
 }
 
 export interface TurnPreview {
+  /** 同期较早各月的核算结果。末月数据直接引用节点。 */
+  readonly period_reports?: Pick<CanonicalWorldSnapshot, "sna_actor_logs" | "sna_unit_logs" |
+    "l1_breakdown_logs" | "fiscal_reports" | "market_reports" | "sam_snapshots"> & { rate_history: Amounts[] };
+  readonly operations?: CanonicalWorldSnapshot["op_log"];
   readonly snapshot: CanonicalWorldSnapshot;
   readonly state_hash: string;
   readonly preview_digest: string;
@@ -72,9 +86,9 @@ export interface TurnPreview {
   };
 }
 
-function nextMonth(date: string, months: number): string {
+function nextMonth(date: string, months: number, calendarDay?: number): string {
   const value = new Date(date);
-  const day = value.getUTCDate();
+  const day = calendarDay ?? value.getUTCDate();
   value.setUTCMonth(value.getUTCMonth() + months, 1);
   const end = new Date(value);
   end.setUTCMonth(end.getUTCMonth() + 1, 0);
@@ -83,7 +97,44 @@ function nextMonth(date: string, months: number): string {
 }
 
 export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOptions = {}): Promise<TurnPreview> {
+  if (options.signal_version !== undefined) {
+    if (!["window-v1","weighted-v1"].includes(options.signal_version)) throw new Error("未知价格与收入指标版本");
+    base = { ...base, signal_version: options.signal_version };
+  }
+  if (options.support_reviews?.length) {
+    const reviewed = copyWorld(base);
+    resolveSupportReviews(reviewed, options.support_reviews);
+    base = reviewed;
+  }
+  const result = await settlePeriods(base, options);
+  if (!base.period_state) return result;
+  const snapshot = compactWorld(result.snapshot);
+  const state_hash = await canonicalStateHash(snapshot);
+  const months = result.months?.map((entry, i, list) => i === list.length - 1 ? { ...entry, state_hash } : entry);
+  const full = result.snapshot;
+  const previous = (row: CanonicalWorldSnapshot["sna_actor_logs"][number]) => row.tick === full.tick && row.month !== full.economy_month;
+  const period_reports = months && months.length > 1 ? {
+    sna_actor_logs: full.sna_actor_logs.filter(previous),
+    sna_unit_logs: full.sna_unit_logs.filter(previous),
+    l1_breakdown_logs: full.l1_breakdown_logs.filter(previous),
+    sam_snapshots: full.sam_snapshots.slice(-months.length, -1),
+    fiscal_reports: full.fiscal_reports?.filter(row => months.some(m => m.month === row.month) && row.month !== full.economy_month) ?? [],
+    market_reports: full.market_reports?.filter(row => months.some(m => m.month === row.month) && row.month !== full.economy_month) ?? [],
+    rate_history: full.monetary?.rate_history?.slice(-months.length, -2) ?? [],
+  } : undefined;
+  return { ...result, operations: full.op_log, snapshot, state_hash, ...(months && { months }),
+    ...(period_reports && { period_reports }),
+    preview_digest: await hashCanonicalJson([result.preview_digest, state_hash]) };
+}
+
+async function settlePeriods(base: CanonicalWorldSnapshot, options: TurnOptions): Promise<TurnPreview> {
+  if (![1, 2].includes(options.allocation_version ?? 2) || ![1, 2].includes(options.sovereign_accounting_version ?? 2)) {
+    throw new Error("未知拨款或国债核算版本");
+  }
   const version = options.transport_record_version;
+  if (options.pool_accounting_version !== undefined && ![1, 2].includes(options.pool_accounting_version)) {
+    throw new Error("未知银行记账版本");
+  }
   if (version !== undefined && version !== 1 && version !== 2) throw new Error("未知运输记录版本");
   if (options.unit_supply !== undefined && options.unit_supply !== "accounted" && options.unit_supply !== "network-v1") {
     throw new Error("未知部队补给规则");
@@ -92,12 +143,19 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
   const proposed = options.commands ?? [];
   const commands = proposed.some(command => command.requires_commands?.length) ? orderWorldCommands(proposed) : proposed;
   if (options.economy_version !== "dynamic-market-v2") {
+    if (Object.values(base.state_economy ?? {}).some(regime => regime.pending_fiscal?.length)) {
+      throw new Error("待生效财政制度须使用自然月动态经济");
+    }
     if (base.freight_network) throw new Error("实体货运须在自然月动态结算中运行");
     if (base.economy_month !== undefined) throw new Error("月度经济节点须沿用动态规则版本");
     if (commands.some(command => command.economic_substep !== undefined)) throw new Error("月度生效期须使用动态经济规则");
     return simulatePeriod(base, commands === proposed ? options : { ...options, commands });
   }
   if (!options.start_date) throw new Error("动态经济缺少期初日期");
+  if (options.calendar_day !== undefined && (!Number.isInteger(options.calendar_day) || options.calendar_day < 1 ||
+    options.calendar_day > 31 || nextMonth(options.start_date, 0, options.calendar_day) !== options.start_date)) {
+    throw new Error("经济期初日期与开局日不符");
+  }
   if (base.waterborne) {
     const month = (base.economy_month ?? base.tick * 3) + 1;
     const openingDay = Date.parse(options.start_date + "T00:00:00Z") / 86_400_000;
@@ -117,7 +175,7 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
   const months: NonNullable<TurnPreview["months"]>[number][] = [];
   let snapshot = base;
   for (let index = 0; index < periodCount; index++) {
-    const date = nextMonth(options.start_date, index + 1);
+    const date = nextMonth(options.start_date, index + 1, options.calendar_day);
     try {
       const period = await simulatePeriod(snapshot, {
         ...options, next_date: date, commands: commands.filter(command => (command.economic_substep ?? 1) === index + 1),
@@ -181,7 +239,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   const baseline = takeBalances(opening);
   const journal: Journal = [];
   const receipts: CommandReceipt[] = [];
-  const commandIds = new Set(world.op_log.map(op => op.op_id));
+  const commandIds = new Set([...(world.period_state?.command_ids ?? []), ...world.op_log.map(op => op.op_id)]);
   const commands = options.commands ?? [];
   for (const command of commands) {
     if (commandIds.has(command.cmd_id) || !["pre_stage1", "stage4_logistics", "post_stage6"].includes(command.apply_phase)) {
@@ -200,12 +258,13 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
       const authority = options.authority ?? { seats: {} };
       let receipt: CommandReceipt;
       if (dependencyFailed) {
-        CommandGate.validate(world, command, authority);
+        CommandGate.validate(world, command, authority, options.allocation_version);
         receipt = { cmd_id: command.cmd_id, source_ruling_id: command.source_ruling_id, apply_phase: phase,
           effective_tick: world.tick, requested_qty: "qty" in command.payload && typeof command.payload.qty === "number" ? command.payload.qty : 1,
           approved_qty: 0, applied_qty: 0, status: "no_effect", details: { reason: "dependency_not_fulfilled" } };
       } else {
-        receipt = executeCommand(world, command, authority, journal, options.substrate, logistics, commandFxPressures, options.fiscal_command_version);
+        receipt = executeCommand(world, command, authority, journal, options.substrate, logistics, commandFxPressures,
+          options.fiscal_command_version, options.allocation_version);
       }
       executed.set(command.cmd_id, receipt);
       receipts.push(world.economy_month === undefined ? receipt : { ...receipt, economy_month: world.economy_month });
@@ -215,6 +274,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   if (first) world.tick++;
   if (dynamic) {
     world.economy_month = (opening.economy_month ?? opening.tick * 3) + 1;
+    activateFiscalChanges(world);
     for (const zone of orderedValues(world.market_zones)) {
       if (!zone.price_history.length) zone.price_history.push({ ...zone.prices });
     }
@@ -227,6 +287,11 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     if (world.political_effects[id]!.ends_before_tick <= world.tick) delete world.political_effects[id];
   }
   for (const actor of orderedValues(world.actors)) {
+    if (dynamic && actor.actor_type === "credit_pool") {
+      if (options.pool_accounting_version === 1) {
+        if (actor.posting_residual) throw new Error("含银行尾差的快照不能降级记账");
+      } else actor.posting_residual ??= { cash: 0, capital_equity: 0 };
+    }
     actor.tick_claim_income = 0;
     actor.tick_operating_income = 0;
     actor.tick_wage_income = 0;
@@ -234,11 +299,12 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   bindRailwayPaths(world, options.substrate);
   applyProvinceMarkets(world, journal);
   carryInventoryAccounts(world);
+  if (dynamic) expireCommitments(world);
   execute("pre_stage1");
   const effectivePolicies = dynamic ? resolveDynamicPolicies(world, options.policies) : options.policies;
   const priorReserveRatios = new Map<Id, number>();
   if (dynamic && effectivePolicies) {
-    if (first) settleTreasuryMoney(world, effectivePolicies, journal);
+    if (first) settleTreasuryMoney(world, effectivePolicies, journal, options.sovereign_accounting_version);
     for (const [id, ratio] of Object.entries(effectivePolicies.minimum_reserve_ratio ?? {})) {
       const pool = world.actors[id];
       if (pool?.actor_type !== "credit_pool" || !(ratio >= 0 && ratio < 1)) throw new Error("银行准备金参数无效 " + id);
@@ -257,9 +323,16 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     options.logisticsPolicy ?? "net_margin", options.recordRouteFlows, transportV2,
     options.unit_supply !== undefined, options.unit_supply === "network-v1") : undefined;
   earlyLogistics?.arrive();
-  if (dynamic) fundTreasuryDeficits(world, fiscalTrackers, journal);
+  if (dynamic) {
+    // next_date 是下月期界，首个经济月未必是一月。
+    const calendarMonth = (new Date(options.next_date!).getUTCMonth() + 11) % 12;
+    const quarterStart = world.economy_month! - calendarMonth % 3;
+    fundTreasuryDeficits(world, fiscalTrackers, journal, options.allocation_version,
+      options.sovereign_accounting_version === 1 ? null : quarterStart);
+  }
   const budgetCoverage: BudgetCoverage[] | undefined = options.fiscal_accounting_version === 2 ? [] : undefined;
-  const budgetBids = dynamic ? executeStandingBudgets(world, fiscalTrackers, journal, budgetCoverage) : [];
+  const budgetBids = dynamic ? executeStandingBudgets(world, fiscalTrackers, journal, budgetCoverage, options.allocation_version,
+    new Date(Date.parse(options.next_date!) - 86_400_000).toISOString().slice(0, 10)) : [];
   allocateAndPayLabor(world, journal, effectivePolicies?.labor_market ?? (dynamic ? {} : undefined));
 
   const production = produce(world, journal, (unit, recipe, scale) => trainCohorts(world, unit, recipe, scale, journal),
@@ -365,8 +438,18 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   deriveClasses(world);
   carryInventoryAccounts(world);
   for (const zone of orderedValues(world.market_zones)) zone.price_history.push({ ...zone.prices });
-  if (dynamic) finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers);
+  if (dynamic) {
+    // 常设拨款在预算执行时计入，显式命令在所有阶段结束后按本月实付计入一次。
+    if (options.allocation_version !== 1) for (const command of commands) {
+      if (command.op_type !== "TransferMoney" || !command.authority_claim.mandate_id?.startsWith("allocation/")) continue;
+      const payer = world.actors[command.authority_claim.target_id];
+      const tracker = payer && fiscalTrackers.get(payer.country_id);
+      if (tracker) tracker.spend_local_grant += executed.get(command.cmd_id)?.applied_qty ?? 0;
+    }
+    finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers, options.sovereign_accounting_version);
+  }
 
+  auditCommitments(world);
   const conservation = verifyTurn(world, baseline, journal);
   for (const [id, ratio] of priorReserveRatios) {
     const pool = world.actors[id];
@@ -380,6 +463,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
       Object.entries(world.monetary.rates).map(([currency, quote]) => [currency, quote.rate])));
     updateFxQuotes(world, fx, [...commandFxPressures, ...fxPressure, ...(allocation?.fx ?? []), ...(dynamic ? clearedCurrencySales(logistics.result) : [])], options.next_date);
   }
+  pruneSupportReviews(world);
   const snapshot: CanonicalWorldSnapshot = world;
   const state_hash = await canonicalStateHash(snapshot);
   const preview_digest = await hashCanonicalJson({

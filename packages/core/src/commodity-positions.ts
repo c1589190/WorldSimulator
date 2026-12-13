@@ -1,3 +1,4 @@
+import { operationIndex } from "./state.js";
 import { effectiveMandates } from "./authority.js";
 import type { Id } from "./domain.js";
 import { lendingCapacity, originateLoan, spendableMoney } from "./finance.js";
@@ -56,7 +57,7 @@ export function commodityPositions(world: WorldState, policies: readonly Commodi
     const forced = held > 0 && debt > 0 && equity < rule.maintenance_margin * held * price;
     if (held > 0 && (forced || expected < 0)) {
       sell.push({ zone: zone.id, good: good.id, seller_id: holder.id, qty: held, forced: true });
-      world.op_log.push({ op_id: "INVENTORY/" + world.tick + "/" + world.op_log.length, tick: world.tick,
+      world.op_log.push({ op_id: "INVENTORY/" + world.tick + "/" + operationIndex(world), tick: world.tick,
         actor_id: holder.id, mandate_id: null, op_type: forced ? "ForcedInventorySale" : "InventoryExit",
         summary: "将持仓送入正常现货竞价", payload: { good: good.id, quantity: held, equity, debt, expected } });
       continue;

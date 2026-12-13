@@ -204,6 +204,7 @@ type TransportOptions = {
   readonly deadlineMs?: number | (() => number) | undefined;
   readonly firstResponseMs?: number | undefined;
   readonly record?: ((stage: ModelTiming, ms: number) => void) | undefined;
+  readonly prepareBody?: (() => Promise<unknown>) | undefined;
 };
 
 function configuredTimeout(name: string, fallback: number): number {
@@ -221,12 +222,14 @@ export async function requestModel(
 ): Promise<Response> {
   const attempt = async () => {
     signal.throwIfAborted();
+    const payload = options.prepareBody ? await options.prepareBody() : body;
+    signal.throwIfAborted();
     const started = performance.now();
     const firstResponse = new AbortController();
     const timer = setTimeout(() => firstResponse.abort(), options.firstResponseMs ??
       configuredTimeout("WORLDSIM_LLM_FIRST_RESPONSE_MS", 120_000));
     try {
-      return await send(url, token, body, AbortSignal.any([signal, firstResponse.signal]), fetchImpl);
+      return await send(url, token, payload, AbortSignal.any([signal, firstResponse.signal]), fetchImpl);
     } catch (error) {
       if (firstResponse.signal.aborted && !signal.aborted) {
         options.record?.("first_response_timeout", performance.now() - started);
@@ -302,7 +305,8 @@ async function readModelJson(response: Response, signal: AbortSignal, idleMs: nu
   }
 }
 
-async function* readSseEvents(response: Response, signal: AbortSignal, idleMs: number, onTimeout: () => void): AsyncGenerator<Record<string, unknown>> {
+async function* readSseEvents(response: Response, signal: AbortSignal, idleMs: number, onTimeout: () => void,
+  onDone?: () => void): AsyncGenerator<Record<string, unknown>> {
   const body = response.body;
   if (!body) return;
   const reader = body.getReader();
@@ -329,7 +333,7 @@ async function* readSseEvents(response: Response, signal: AbortSignal, idleMs: n
         const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/u);
         buffer = buffer.slice(sepIndex + (sepMatch?.[0].length ?? 2));
         const payload = extractData(rawBlock);
-        if (payload === "[DONE]") return;
+        if (payload === "[DONE]") { onDone?.(); return; }
         if (payload) {
           try {
             const parsed = JSON.parse(payload) as unknown;
@@ -345,6 +349,7 @@ async function* readSseEvents(response: Response, signal: AbortSignal, idleMs: n
       if (done) {
         buffer += decoder.decode();
         const trailing = extractData(buffer);
+        if (trailing === "[DONE]") onDone?.();
         if (trailing && trailing !== "[DONE]") {
           try {
             const parsed = JSON.parse(trailing) as unknown;
@@ -498,6 +503,19 @@ function sanitizedStreamError(apiKey: string, code: unknown, status = 502): Agen
   return new AgentError(`中转服务 HTTP ${status}${category}`, status === 429 ? "provider_rate_limit" : "provider_error");
 }
 
+function requireCompleteResponse(status: unknown) {
+  if (status === "incomplete" || status === "failed" || status === "cancelled" ||
+      status === "in_progress" || status === "queued") {
+    throw new AgentError("模型服务未完成生成响应", "provider_error");
+  }
+}
+
+function requireCompleteChoice(reason: unknown) {
+  if (reason === "length" || reason === "content_filter") {
+    throw new AgentError("模型服务未完成输出", "provider_error");
+  }
+}
+
 async function parseResponsesSse(
   response: Response,
   apiKey: string,
@@ -515,7 +533,7 @@ async function parseResponsesSse(
 
   for await (const ev of readSseEvents(response, ...flow)) {
     const evType = typeof ev.type === "string" ? ev.type : "";
-    if (evType === "error" || evType === "response.failed") {
+    if (evType === "error" || evType === "response.failed" || evType === "response.incomplete") {
       const errObj = (ev.error ?? (ev.response as { error?: unknown } | undefined)?.error) as
         | { code?: unknown; type?: unknown }
         | undefined;
@@ -572,6 +590,7 @@ async function parseResponsesSse(
       }
     } else if ((evType === "response.completed" || evType === "response.done") && ev.response && typeof ev.response === "object") {
       completedPayload = ev.response as Record<string, unknown>;
+      requireCompleteResponse(completedPayload.status);
       if (typeof completedPayload.id === "string") id = completedPayload.id;
       if (typeof completedPayload.model === "string") model = completedPayload.model;
       usage = modelUsage(completedPayload.usage);
@@ -579,7 +598,8 @@ async function parseResponsesSse(
     }
   }
 
-  const fromCompleted = completedPayload ? extractResponsesOutput(completedPayload.output) : { content: null };
+  if (!completedPayload) throw new AgentError("模型事件流提前关闭", "transport_disconnect");
+  const fromCompleted = extractResponsesOutput(completedPayload.output);
   const streamedCalls: ChatToolCall[] = [];
   for (const slot of toolSlots.values()) {
     if (slot.id && slot.name) {
@@ -615,14 +635,18 @@ async function parseChatCompletionsSse(
   let model: string | undefined;
   let usage: ModelUsage = { prompt_tokens: null, cached_tokens: null };
   const contentParts: string[] = [];
+  let finished = false;
   const toolSlots = new Map<number, { id: string; name: string; arguments: string }>();
 
-  for await (const ev of readSseEvents(response, ...flow)) {
+  for await (const ev of readSseEvents(response, ...flow, () => { finished = true; })) {
     if (typeof ev.id === "string") id = ev.id;
     if (typeof ev.model === "string") model = ev.model;
     if (ev.usage) usage = modelUsage(ev.usage);
     const choices = Array.isArray(ev.choices) ? ev.choices : [];
-    const delta = (choices[0] as { delta?: Record<string, unknown> } | undefined)?.delta;
+    const choice = choices[0] as { delta?: Record<string, unknown>; finish_reason?: unknown } | undefined;
+    requireCompleteChoice(choice?.finish_reason);
+    if (typeof choice?.finish_reason === "string") finished = true;
+    const delta = choice?.delta;
     if (!delta) continue;
     if (typeof delta.content === "string") contentParts.push(delta.content);
     if (Array.isArray(delta.tool_calls)) {
@@ -639,6 +663,7 @@ async function parseChatCompletionsSse(
     }
   }
 
+  if (!finished) throw new AgentError("模型事件流提前关闭", "transport_disconnect");
   const toolCalls: ChatToolCall[] = [...toolSlots.entries()]
     .sort((a, b) => a[0] - b[0])
     .map(([, slot]) => slot)
@@ -661,6 +686,17 @@ async function parseChatCompletionsSse(
   };
 }
 
+export interface ModelObservation {
+  /** Number of HTTP sends, including transient retries. Omitted for one send. */
+  readonly attempts?: number;
+  readonly input_bytes: number | null;
+  readonly text_bytes: number | null;
+  readonly api_format: ResolvedLlmApiFormat;
+  readonly usage: ModelUsage | null;
+  readonly duration_ms: number;
+  readonly timing_ms: Partial<Record<ModelTiming, number>>;
+}
+
 export async function callModel(params: {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -672,8 +708,20 @@ export async function callModel(params: {
   readonly deadlineMs?: number | (() => number) | undefined;
   readonly firstResponseMs?: number | undefined;
   readonly idleMs?: number | undefined;
+  readonly observe?: ((observation: ModelObservation) => void) | undefined;
+  readonly observeInput?: ((body: Record<string, unknown>) => void) | undefined;
+  readonly beforeSend?: (() => Promise<readonly LlmMessage[]>) | undefined;
 }): Promise<LlmCallResult> {
-  const record = (stage: ModelTiming, ms: number) => recordTiming(params.request.model, params.task ?? "other", stage, ms);
+  const timing: Partial<Record<ModelTiming, number>> = {};
+  let attempts = 0;
+  const record = (stage: ModelTiming, ms: number) => {
+    if (stage === "first_response") attempts++;
+    recordTiming(params.request.model, params.task ?? "other", stage, ms);
+    if (params.observe) timing[stage] = (timing[stage] ?? 0) + Math.round(ms);
+  };
+  let inputBytes: number | null = null;
+  let textBytes: number | null = null;
+  let usage: ModelUsage | null = null;
   const queued = performance.now();
   let release: (() => void) | undefined;
   let started: number | undefined;
@@ -682,7 +730,12 @@ export async function callModel(params: {
     started = performance.now();
     record("queue", started - queued);
     params.signal.throwIfAborted();
-    return await requestAndReadModel(params, record);
+    const result = await requestAndReadModel(params, record, params.observe ? (bytes, text) => {
+      inputBytes = bytes;
+      textBytes = text;
+    } : undefined);
+    usage = result.usage;
+    return result;
   } catch (error) {
     if (params.signal.aborted) record("cancelled", performance.now() - queued);
     if (started === undefined) record("queue", performance.now() - queued);
@@ -690,19 +743,30 @@ export async function callModel(params: {
   } finally {
     if (started !== undefined) record("in_flight", performance.now() - started);
     release?.();
+    if (params.observe) {
+      params.observe({ ...(attempts !== 1 && { attempts }), input_bytes: inputBytes, text_bytes: textBytes, api_format: resolveApiFormat(params.request.model, params.request.apiFormat),
+        usage, duration_ms: Math.round(performance.now() - queued), timing_ms: timing });
+    }
   }
 }
 
-async function requestAndReadModel(params: Parameters<typeof callModel>[0], record: NonNullable<TransportOptions["record"]>): Promise<LlmCallResult> {
+async function requestAndReadModel(params: Parameters<typeof callModel>[0], record: NonNullable<TransportOptions["record"]>,
+  measure?: (bytes: number, textBytes: number) => void): Promise<LlmCallResult> {
   const format = resolveApiFormat(params.request.model, params.request.apiFormat);
   const stream = resolveStream(format, params.request.stream);
   const url = endpointForFormat(params.baseUrl, format);
-  const body = format === "responses"
-    ? buildResponsesBody(params.request, stream)
-    : buildChatCompletionsBody(params.request, stream);
-
+  const encode = (request: LlmCallRequest) => {
+    const body = format === "responses" ? buildResponsesBody(request, stream) : buildChatCompletionsBody(request, stream);
+    params.observeInput?.(body);
+    if (measure) measure(Buffer.byteLength(JSON.stringify(body)),
+      request.messages.reduce((sum, message) => sum + Buffer.byteLength(message.content ?? ""), 0));
+    return body;
+  };
+  const beforeSend = params.beforeSend;
+  const body = beforeSend ? null : encode(params.request);
   const response = await requestModel(url, params.apiKey, body, params.signal, params.fetchImpl, {
     deadlineMs: params.deadlineMs, firstResponseMs: params.firstResponseMs, record,
+    ...(beforeSend ? { prepareBody: async () => encode({ ...params.request, messages: await beforeSend() }) } : {}),
   });
   if (!response.ok) throw await modelFailure(response, params.apiKey);
 
@@ -725,6 +789,7 @@ async function requestAndReadModel(params: Parameters<typeof callModel>[0], reco
 
   const raw = await readModelJson(response, params.signal, idleMs, onTimeout) as Record<string, unknown> | null;
   if (format === "responses") {
+    requireCompleteResponse(raw?.status);
     const id = typeof raw?.id === "string" ? raw.id : undefined;
     const model = typeof raw?.model === "string" ? raw.model : undefined;
     const extracted = extractResponsesOutput(raw?.output);
@@ -743,6 +808,8 @@ async function requestAndReadModel(params: Parameters<typeof callModel>[0], reco
   const chatReply = raw as ChatCompletionReply | null;
   const id = typeof chatReply?.id === "string" ? chatReply.id : undefined;
   const model = typeof chatReply?.model === "string" ? chatReply.model : undefined;
+  const rawChoices = Array.isArray(raw?.choices) ? raw.choices as { finish_reason?: unknown }[] : [];
+  requireCompleteChoice(rawChoices[0]?.finish_reason);
   const msg = chatReply?.choices?.[0]?.message;
   const tool_calls = normalizeChatToolCalls(msg?.tool_calls);
   const request_id = headerRequestId ?? id;

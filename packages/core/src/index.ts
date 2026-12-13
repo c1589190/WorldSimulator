@@ -26,9 +26,15 @@ export { freightDayMonth, readWaterborneOffers, voyageTimes } from "./waterborne
 export { hasFreightPassage } from "./logistics.js";
 
 export type * from "./government.js";
+export type * from "./personnel.js";
+export { staffingReport, personnelHistory } from "./personnel-report.js";
 export { activeAppointment, applyGovernmentChange, GovernmentError, isPoliticalDate, politicalCaseStatus } from "./government-reform.js";
 
 export type * from "./politics.js";
+export { freezeReach, type OutreachRequest, type Outreach, type ReachRule } from "./outreach.js";
+export { currentPositions, positionReview, supportReview, type SupportFollowup, type SupportPosition, type PoliticalSupport } from "./political-support.js";
+export { commitmentBudget, type Commitment, type CommitmentTerms } from "./commitments.js";
+export { spendableMoney } from "./finance.js";
 export type * from "./trade-agreement.js";
 export * from "./political-authority.js";
 export * from "./political-rules.js";
@@ -48,3 +54,5 @@ export type {
 export * from "./map-edit.js";
 export { importMilitaryFormation, formationTotals } from "./military-formation.js";
 export type { MilitaryFormation, FormationTree, FormationNode, FormationImportOptions, FormationImportResult } from "./military-formation.js";
+export { compactWorld, type PeriodBalances } from "./period-state.js";
+export { validateOpening } from "./validate.js";

@@ -1,6 +1,8 @@
+import { attachSession, createSessionTables } from "./session-store.js";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { canonicalizeJson, mergeMapTopology, type CanonicalWorldSnapshot, type Id, type MapTopology, type TopologyDelta } from "@worldsim/core";
+import { projectRegions, type RegionalPlan } from "./regions.js";
 import { useGovernmentSeats } from "./government-seats.js";
 import type { CampaignSettings, TimelineNode, TimelineSummary } from "./contracts.js";
 
@@ -31,12 +33,16 @@ function node(row: Row): TimelineNode {
 export class CampaignStore {
   readonly #db: DatabaseSync;
 
-  constructor(filename: string) {
+  readonly #session: ReturnType<typeof attachSession>;
+
+  constructor(filename: string, separate = false) {
     this.#db = new DatabaseSync(filename);
+    this.#db.exec("PRAGMA busy_timeout=5000");
+    this.#session = attachSession(this.#db, filename, separate);
     this.#db.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 5000;
-      PRAGMA journal_mode = WAL;
+
 
       CREATE TABLE IF NOT EXISTS campaign (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), config_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS credentials (token_hash TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('host', 'spectator')));
@@ -48,11 +54,6 @@ export class CampaignStore {
       );
       CREATE TABLE IF NOT EXISTS branches (
         branch TEXT PRIMARY KEY, head_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), epoch INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS seat_operator_bindings (
-        branch TEXT NOT NULL REFERENCES branches(branch), seat TEXT NOT NULL, operator_type TEXT NOT NULL,
-        operator_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, session_epoch INTEGER NOT NULL, bound_at TEXT NOT NULL,
-        PRIMARY KEY(branch, seat)
       );
       CREATE TABLE IF NOT EXISTS rounds (
         round_id TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch), base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
@@ -87,6 +88,30 @@ export class CampaignStore {
         bundle_json TEXT NOT NULL, context_hash TEXT NOT NULL, replay_input_json TEXT NOT NULL,
         preview_json TEXT NOT NULL, created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pending_trials (
+        bundle_digest TEXT PRIMARY KEY REFERENCES previews(bundle_digest),
+        bundle_json TEXT NOT NULL,
+        replay_input_json TEXT NOT NULL, preview_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS topology_assets (
+        digest TEXT PRIMARY KEY, topology TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS node_maps (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), asset TEXT REFERENCES topology_assets(digest)
+      );
+      CREATE TABLE IF NOT EXISTS trade_enactments (
+        agreement_id TEXT PRIMARY KEY REFERENCES trade_agreements(agreement_id), node_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash)
+      );
+      CREATE TABLE IF NOT EXISTS node_handover (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS imported_node (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), source TEXT NOT NULL, checksum TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS node_periods (
+        node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), period_start TEXT NOT NULL,
+        calendar_day INTEGER NOT NULL CHECK(calendar_day BETWEEN 1 AND 31)
+      );
       CREATE TABLE IF NOT EXISTS failed_previews (
         failure_id INTEGER PRIMARY KEY, round_id TEXT NOT NULL REFERENCES rounds(round_id),
         bundle_json TEXT NOT NULL, replay_input_json TEXT NOT NULL, error_json TEXT NOT NULL, created_at TEXT NOT NULL
@@ -112,40 +137,12 @@ export class CampaignStore {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_round_preparation ON round_preparations(branch)
         WHERE state IN ('preparing','locked','accepting','frozen');
-      CREATE TABLE IF NOT EXISTS delivery_drafts (
-        draft_id TEXT NOT NULL, version INTEGER NOT NULL, branch TEXT NOT NULL REFERENCES branches(branch),
-        seat TEXT NOT NULL, participant TEXT NOT NULL, scope_digest TEXT NOT NULL, binding_epoch INTEGER NOT NULL,
-        kind TEXT NOT NULL, base_hash TEXT NOT NULL, round_id TEXT, payload_json TEXT NOT NULL,
-        digest TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('draft','approved','delivered','stale','cancelled')),
-        created_at TEXT NOT NULL, approved_at TEXT, PRIMARY KEY(draft_id,version)
+      CREATE TABLE IF NOT EXISTS political_mail (
+        phase_id TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch),
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), epoch INTEGER NOT NULL,
+        matter TEXT NOT NULL, turn INTEGER NOT NULL, deadline TEXT NOT NULL, closed_at TEXT
       );
-      CREATE TABLE IF NOT EXISTS deliveries (
-        sequence INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE, draft_id TEXT NOT NULL, version INTEGER NOT NULL,
-        sent_at TEXT NOT NULL, read_at TEXT, UNIQUE(draft_id,version),
-        FOREIGN KEY(draft_id,version) REFERENCES delivery_drafts(draft_id,version)
-      );
-      CREATE INDEX IF NOT EXISTS delivery_audience ON delivery_drafts(branch, seat, participant);
-      CREATE TABLE IF NOT EXISTS seat_letters (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        message_id TEXT NOT NULL UNIQUE,
-        branch TEXT NOT NULL REFERENCES branches(branch),
-        sender_seat TEXT NOT NULL,
-        sender_participant TEXT NOT NULL,
-        recipient_seat TEXT NOT NULL,
-        recipient_participant TEXT NOT NULL,
-        content_digest TEXT NOT NULL,
-        body TEXT NOT NULL,
-        phase TEXT NOT NULL CHECK(phase IN ('activity','decision')),
-        phase_id TEXT NOT NULL,
-        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
-        reply_to TEXT REFERENCES seat_letters(message_id),
-        sent_at TEXT NOT NULL,
-        read_at TEXT,
-        handled_at TEXT,
-        handling TEXT CHECK(handling IN ('confirmed','replied'))
-      );
-      CREATE INDEX IF NOT EXISTS seat_letters_inbox ON seat_letters(branch,recipient_seat,recipient_participant,sequence);
-      CREATE INDEX IF NOT EXISTS seat_letters_pending ON seat_letters(branch,sequence) WHERE handled_at IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS political_mail_open ON political_mail(branch) WHERE closed_at IS NULL;
       CREATE TABLE IF NOT EXISTS phase_cutoffs (
         phase_id TEXT PRIMARY KEY,
         branch TEXT NOT NULL REFERENCES branches(branch),
@@ -153,48 +150,15 @@ export class CampaignStore {
         previous_deadline TEXT NOT NULL,
         deadline TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS gm_questions (
-        question_id TEXT PRIMARY KEY,
-        branch TEXT NOT NULL REFERENCES branches(branch),
-        phase_id TEXT NOT NULL,
-        phase TEXT NOT NULL CHECK(phase IN ('activity','decision')),
-        seat TEXT NOT NULL,
-        participant TEXT NOT NULL,
-        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
-        content TEXT NOT NULL,
-        opened_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS gm_questions_audience ON gm_questions(branch,seat,participant,opened_at);
       CREATE TABLE IF NOT EXISTS trade_agreements (
         agreement_id TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch), phase_id TEXT NOT NULL,
         base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), parties TEXT NOT NULL, terms TEXT NOT NULL,
         approvals TEXT NOT NULL, signed_at TEXT
       );
       CREATE INDEX IF NOT EXISTS trade_agreements_branch ON trade_agreements(branch);
-      CREATE TABLE IF NOT EXISTS gm_question_answers (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        question_id TEXT NOT NULL REFERENCES gm_questions(question_id),
-        request_id TEXT NOT NULL,
-        content TEXT NOT NULL,
-        answered_at TEXT NOT NULL,
-        UNIQUE(question_id,request_id)
-      );
-      CREATE TABLE IF NOT EXISTS transport_publications (
-        message_id TEXT PRIMARY KEY REFERENCES deliveries(message_id),
-        scope_json TEXT NOT NULL,
-        projection_version INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS transport_read_overrides (
         branch TEXT NOT NULL REFERENCES branches(branch), seat TEXT NOT NULL, scope_json TEXT NOT NULL,
         PRIMARY KEY(branch,seat)
-      );
-      CREATE TRIGGER IF NOT EXISTS transport_publication_no_update BEFORE UPDATE ON transport_publications
-        BEGIN SELECT RAISE(ABORT, 'transport publication is immutable'); END;
-      CREATE TRIGGER IF NOT EXISTS transport_publication_no_delete BEFORE DELETE ON transport_publications
-        BEGIN SELECT RAISE(ABORT, 'transport publication is immutable'); END;
-      CREATE TABLE IF NOT EXISTS participant_inbox_credentials (
-        token_hash TEXT PRIMARY KEY, branch TEXT NOT NULL REFERENCES branches(branch),
-        seat TEXT NOT NULL, participant TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS submission_participants (
         round_id TEXT NOT NULL, seat TEXT NOT NULL, participant TEXT NOT NULL, PRIMARY KEY(round_id,seat),
@@ -202,9 +166,6 @@ export class CampaignStore {
       );
       CREATE TABLE IF NOT EXISTS preparation_amendments (
         node_hash TEXT PRIMARY KEY REFERENCES timeline_nodes(node_hash), amendment_json TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS government_binding_subjects (
-        token_hash TEXT PRIMARY KEY, person TEXT NOT NULL, appointment TEXT NOT NULL, office TEXT NOT NULL, participant TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS government_drafts (
         draft_id TEXT NOT NULL, version INTEGER NOT NULL, branch TEXT NOT NULL REFERENCES branches(branch),
@@ -243,6 +204,56 @@ export class CampaignStore {
         BEGIN SELECT RAISE(ABORT, 'map draft content is immutable'); END;
       CREATE TABLE IF NOT EXISTS workflow_migrations (version INTEGER PRIMARY KEY);
       INSERT OR IGNORE INTO workflow_migrations VALUES (1);
+      CREATE TABLE IF NOT EXISTS regional_plans (
+        branch TEXT NOT NULL REFERENCES branches(branch), base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash),
+        plan_json TEXT NOT NULL, result_hash TEXT UNIQUE REFERENCES timeline_nodes(node_hash),
+        PRIMARY KEY(branch,base_hash)
+      );
+      CREATE TABLE IF NOT EXISTS adjudication_config (
+        branch TEXT PRIMARY KEY REFERENCES branches(branch), config_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS adjudication_cases (
+        branch TEXT NOT NULL REFERENCES adjudication_config(branch), case_id TEXT NOT NULL, version INTEGER NOT NULL,
+        record_json TEXT NOT NULL, request_hash TEXT NOT NULL, PRIMARY KEY(branch,case_id,version)
+      );
+      CREATE TABLE IF NOT EXISTS adjudication_skills (
+        branch TEXT NOT NULL REFERENCES adjudication_config(branch), source_id TEXT NOT NULL,
+        base_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), turn INTEGER NOT NULL, uses_json TEXT NOT NULL,
+        PRIMARY KEY(branch,source_id)
+      );
+      CREATE TABLE IF NOT EXISTS adjudication_checklists (
+        checklist_digest TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES rounds(round_id),
+        stage TEXT NOT NULL, material_json TEXT NOT NULL, confirmation_json TEXT
+      );
+      CREATE TABLE IF NOT EXISTS adjudication_reviews (
+        review_digest TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES rounds(round_id),
+        bundle_digest TEXT NOT NULL REFERENCES previews(bundle_digest), review_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS adjudication_diagnostics (
+        diagnostic_id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES rounds(round_id), detail_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS reviews_by_round ON adjudication_reviews(round_id);
+      CREATE TABLE IF NOT EXISTS adjudication_decisions (
+        review_digest TEXT NOT NULL REFERENCES adjudication_reviews(review_digest), decision_json TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS final_adjudication ON adjudication_decisions(review_digest)
+        WHERE json_extract(decision_json,'$.decision')!='pending';
+      CREATE TABLE IF NOT EXISTS adjudication_results (
+        branch TEXT NOT NULL REFERENCES adjudication_config(branch), source_id TEXT NOT NULL,
+        node_hash TEXT NOT NULL REFERENCES timeline_nodes(node_hash), result_json TEXT NOT NULL,
+        PRIMARY KEY(branch,source_id,node_hash)
+      );
+      CREATE TRIGGER IF NOT EXISTS reviewed_trial_no_update BEFORE UPDATE ON previews
+        WHEN EXISTS(SELECT 1 FROM adjudication_reviews r WHERE r.bundle_digest=OLD.bundle_digest)
+        BEGIN SELECT RAISE(ABORT, 'reviewed trial is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS adjudication_review_no_update BEFORE UPDATE ON adjudication_reviews
+        BEGIN SELECT RAISE(ABORT, 'review is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS adjudication_decision_no_update BEFORE UPDATE ON adjudication_decisions
+        BEGIN SELECT RAISE(ABORT, 'signature is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS adjudication_material_no_update BEFORE UPDATE ON adjudication_checklists
+        WHEN OLD.confirmation_json IS NOT NULL OR OLD.material_json != NEW.material_json
+        BEGIN SELECT RAISE(ABORT, 'signed checklist is immutable'); END;
+      INSERT OR IGNORE INTO workflow_migrations VALUES (2);
       CREATE TRIGGER IF NOT EXISTS timeline_no_update BEFORE UPDATE ON timeline_nodes
         BEGIN SELECT RAISE(ABORT, 'timeline node is immutable'); END;
       CREATE TRIGGER IF NOT EXISTS timeline_no_delete BEFORE DELETE ON timeline_nodes
@@ -285,12 +296,25 @@ export class CampaignStore {
         PRIMARY KEY(activity_round_id, seat)
       );
     `);
+    createSessionTables(this.#db, this.#session.schema);
+    // 缺失会话时只允许查阅和导出最新节点，防止在空白现场继续写入原库。
+    if (this.#session.detached) this.#db.exec("PRAGMA query_only=ON");
+  }
+
+  ensureGmQuestionArrivals(): void {
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS ${this.#session.schema}.gm_question_arrivals (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+      question_id TEXT NOT NULL UNIQUE REFERENCES gm_questions(question_id)
+    )`);
+    this.run(`INSERT INTO gm_question_arrivals(question_id)
+      SELECT q.question_id FROM gm_questions q LEFT JOIN gm_question_arrivals a USING(question_id)
+      WHERE a.sequence IS NULL ORDER BY q.rowid`);
   }
 
   close(): void { this.#db.close(); }
 
   transaction<T>(callback: () => T): T {
-    this.#db.exec("BEGIN IMMEDIATE");
+    this.#db.exec(this.#session.detached ? "BEGIN" : "BEGIN IMMEDIATE");
     try {
       const result = callback();
       this.#db.exec("COMMIT");
@@ -311,7 +335,26 @@ export class CampaignStore {
 
   settings(at?: Id | TimelineNode): CampaignSettings {
     const configured = parse<CampaignSettings>(this.row("SELECT config_json FROM campaign WHERE singleton = 1")?.config_json);
-    return useGovernmentSeats(configured, typeof at === "string" ? this.head(at) : at);
+    const node = typeof at === "string" ? this.head(at) : at;
+    const settings = useGovernmentSeats(configured,node);
+    if (!node || !settings.regions) return settings;
+    const branch = typeof at === "string" ? at : node.branch;
+    return projectRegions(settings,node,this.currentRegion(branch,node.node_hash) ?? this.priorRegion(node.node_hash));
+  }
+
+  currentRegion(branch: string, base: string): RegionalPlan | null {
+    const row = this.row("SELECT plan_json FROM regional_plans WHERE branch=? AND base_hash=?",branch,base);
+    return row ? parse(row.plan_json) : null;
+  }
+
+  // 分叉只继承祖先已发布的分配，不能看见母分支在同一基点上后补的名单。
+  priorRegion(head: string): RegionalPlan | null {
+    const current = this.row("SELECT json_extract(payload,'$.region') AS plan FROM node_handover WHERE node_hash=?", head);
+    if (current) return current.plan ? parse(current.plan) : null;
+    const row = this.row(`WITH RECURSIVE ancestors(hash,depth) AS (
+      SELECT ?,0 UNION ALL SELECT n.parent_hash,depth+1 FROM ancestors a JOIN timeline_nodes n ON n.node_hash=a.hash WHERE n.parent_hash IS NOT NULL
+    ) SELECT p.plan_json FROM ancestors a JOIN regional_plans p ON p.result_hash=a.hash ORDER BY a.depth LIMIT 1`,head);
+    return row ? parse(row.plan_json) : null;
   }
 
   transportOverride(branch: Id, seat: Id) {
@@ -319,17 +362,21 @@ export class CampaignStore {
     return row ? parse<Pick<import("./contracts.js").VisibilityScope, "owned_actor_ids" | "transport_dispatch">>(row.scope_json) : undefined;
   }
 
-  initialize(config: CampaignSettings, opening: CanonicalWorldSnapshot, date: string, now: string): string {
+  initialize(config: CampaignSettings, opening: CanonicalWorldSnapshot, date: string, now: string,
+    init?: (hash: string) => void, sourceChecksum?: string): string {
     return this.transaction(() => {
       if (this.row("SELECT 1 AS exists_flag FROM campaign WHERE singleton = 1")) throw new Error("对局已初始化");
       const rootToken = newToken();
       const stateHash = digest(opening);
-      const nodeHash = digest(["root", date, stateHash]);
+      const nodeHash = digest(sourceChecksum ? ["import", date, stateHash, sourceChecksum] : ["root", date, stateHash]);
       this.run("INSERT INTO campaign VALUES(1, ?)", canonicalizeJson(config));
       this.run("INSERT INTO credentials VALUES(?, 'host')", tokenHash(rootToken));
       this.run(`INSERT INTO timeline_nodes(node_hash,branch,parent_hash,world_tick,sim_date,state_hash,snapshot_json,created_at)
         VALUES(?, 'main', NULL, ?, ?, ?, ?, ?)`, nodeHash, opening.tick, date, stateHash, canonicalizeJson(opening), now);
+      this.run("INSERT INTO node_periods VALUES(?,?,?)", nodeHash, date, new Date(date).getUTCDate());
       this.run("INSERT INTO branches(branch,head_hash) VALUES('main',?)", nodeHash);
+      this.run("INSERT INTO node_maps VALUES(?,NULL)", nodeHash);
+      init?.(nodeHash);
       return rootToken;
     });
   }
@@ -358,7 +405,20 @@ export class CampaignStore {
     ) SELECT hash FROM ancestors WHERE hash=? LIMIT 1`, head, target));
   }
 
+  carryMap(from: string, to: string, delta?: TopologyDelta) {
+    if (!delta?.provinces.length && !delta?.railways.length &&
+        this.run("INSERT INTO node_maps SELECT ?,asset FROM node_maps WHERE node_hash=?", to, from)) return;
+    const base = this.mapTopology(from, this.settings().topology);
+    const topology = delta && (delta.provinces.length || delta.railways.length) ? mergeMapTopology(base, delta) : base;
+    const key = topology ? digest(topology) : null;
+    if (topology) this.run("INSERT OR IGNORE INTO topology_assets VALUES(?,?)", key, canonicalizeJson(topology));
+    this.run("INSERT INTO node_maps VALUES(?,?)", to, key);
+  }
+
   mapTopology(head: string, base: MapTopology | undefined): MapTopology | undefined {
+    const saved = this.row(`SELECT m.asset,t.topology FROM node_maps m LEFT JOIN topology_assets t ON t.digest=m.asset
+      WHERE m.node_hash=?`, head);
+    if (saved) return saved.asset === null ? base : parse<MapTopology>(saved.topology);
     const deltas = this.rows(`WITH RECURSIVE lineage(hash,depth) AS (
       SELECT ?,0 UNION ALL
       SELECT n.parent_hash,l.depth+1 FROM lineage l JOIN timeline_nodes n ON n.node_hash=l.hash WHERE n.parent_hash IS NOT NULL

@@ -98,7 +98,7 @@ export class AgentToolkit {
     readonly roundId: string;
     readonly simDate?: string | undefined;
     readonly dryRun: boolean;
-    readonly mode?: "decision" | "activity" | "communication" | undefined;
+    readonly mode?: "decision" | "activity" | "political" | "communication" | undefined;
     readonly mailEnabled?: boolean | undefined;
     readonly reportFeedback?: ((requestId: string, item: OocFeedbackItem) => unknown) | undefined;
     readonly restrictToActivityPublic?: boolean | undefined;
@@ -146,10 +146,15 @@ export class AgentToolkit {
           after, timeout_ms: { type: "integer", minimum: 0, maximum: 15000 },
         } }, z.strictObject({ after: sequence, timeout_ms: z.number().int().min(0).max(15000).optional() }),
         args => callMcp("seat_wait_letters", { phase_id: roundId, timeout_ms: 10000, ...args })));
-      const ask = z.strictObject({ request_id: idSchema, category: z.enum(["rules", "tool", "briefing"]),
+      const waitForGm = z.strictObject({ question_id: idSchema, after: sequence.optional(),
+        timeout_ms: z.number().int().min(0).max(60000).optional() });
+      if (mode !== "communication") register(defineTool("world_wait_gm", "按本人问题编号等待答复，最多60秒。超时可继续行动。",
+        z.toJSONSchema(waitForGm), waitForGm, args => callMcp("seat_wait_gm", { phase_id: roundId, timeout_ms: 30000, ...args })));
+      const ask = z.strictObject({ request_id: idSchema, category: z.enum(["rules", "tool", "briefing", "inquiry"]),
         text: z.string().trim().min(1).max(8000), message_id: optionalId });
-      register(defineTool("world_ask_gm", "给主持私下提问。提交后可继续任务。可引用本席实收消息编号。",
+      register(defineTool("world_ask_gm", "给主持私下提问。inquiry 用于调查档案或接触无席人物。可引用本席实收消息编号。",
         z.toJSONSchema(ask), ask, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_ask_gm", { ...args, phase_id: roundId })));
+      if (mode === "political") return;
       const readQuestions = z.strictObject({ after: sequence.optional() });
       register(defineTool("world_list_gm_questions", "读取自己的主持问答，after 为答复序号",
         z.toJSONSchema(readQuestions), readQuestions, args => callMcp("seat_list_gm_questions", args)));
@@ -175,19 +180,20 @@ export class AgentToolkit {
     register(defineTool("world_political_inbox", "按实发通知获取本席议案及可用授权",
       z.toJSONSchema(noArgs), noArgs, () => callMcp("seat_political_inbox")));
     const political = z.strictObject({ message_id: hashSchema, request_id: idSchema, grant: idSchema, input: politicalInputSchema });
-    register(defineTool("world_submit_political", "对实发议事通知提交获准的协商、表决或签署原单",
+    if (mode === "decision") register(defineTool("world_submit_political", "对实发议事通知提交获准的协商、表决或签署原单",
       z.toJSONSchema(political), political, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_submit_political", args)));
     const publicActivity = z.strictObject({ market_id: optionalId });
     register(defineTool("world_activity_public", "按实发活动简报读公开报价、机构、宏观和班期",
-      z.toJSONSchema(publicActivity), publicActivity, args => callMcp("seat_query_public_activity", { branch, ...args })));
-    const receipt = z.strictObject({ node_hash: hashSchema, include_settlements: z.boolean().optional() });
-    register(defineTool("world_get_receipt", "读取已实发的本席逐命令结算回执",
-      z.toJSONSchema(receipt), receipt, async ({ node_hash, include_settlements }) => {
-        const result = await callMcp<import("@worldsim/runtime").SeatReceipt>("seat_get_receipt", { node_hash });
-        if (include_settlements) return result;
-        const { settlements: _settlements, summary, ...facts } = result;
-        return { summary, ...facts };
-      }));
+      z.toJSONSchema(publicActivity), publicActivity, args => callMcp("seat_query_public_activity", { branch, ...args, ...(args.market_id ? { market_only: true } : {}) })));
+    const receipt = z.strictObject({ node_hash: hashSchema, include_settlements: z.boolean().optional(),
+      section: z.enum(["summary", "facts", "decisions", "settlements"]).optional(), item_id: optionalId,
+      batch_id: optionalId, cursor: optionalId, limit: z.number().int().min(1).max(100).optional() });
+    register(defineTool("world_get_receipt", "查本席有效实发回执。按 section 查摘要、实付/执行事实、原单裁定或结算批次。next_cursor 非空则沿用相同筛选续页。",
+      z.toJSONSchema(receipt), receipt, ({ include_settlements, section, ...args }) =>
+        callMcp("seat_query_receipt", { ...args, section: section ?? (include_settlements ? "settlements" : "summary") })));
+    const document = z.strictObject({ message_id: idSchema });
+    register(defineTool("world_read_material", "按来源编号读取本席有效的实发说明、战报或活动记录。",
+      z.toJSONSchema(document), document, args => callMcp("seat_model_document", args)));
     if (mode === "decision") {
       register(defineTool("world_carry_items", "查看实发回执中等候重新确认的到期条款",
         z.toJSONSchema(noArgs), noArgs, () => callMcp("seat_carry_items")));

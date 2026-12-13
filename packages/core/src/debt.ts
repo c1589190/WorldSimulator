@@ -1,15 +1,16 @@
+import { operationIndex } from "./state.js";
 import { effectiveMandates } from "./authority.js";
 import { householdRiskSurplus } from "./dynamic-capital.js";
 import { actorCurrency, allocateMinorUnits, currencyScale, quantizeMoney, sameCurrency } from "./monetary.js";
 import type { Actor, CreditPool, FundAsset, Id } from "./domain.js";
-import { changeDeposit, spendableMoney, syncBorrower, transferMoney } from "./finance.js";
+import { changeDeposit, postPoolAmount, spendableMoney, syncBorrower, transferMoney } from "./finance.js";
 import { moneyEntry, type Journal } from "./ledger.js";
 import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { compareIds, type JsonObject, type WorldState } from "./snapshot.js";
 import { addAmount, amount, economicTick, lookup, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, sumAmounts } from "./state.js";
 
 function record(world: WorldState, actor: Id, auth: Id | null, action: string, summary: string, payload: JsonObject): void {
-  world.op_log.push({ op_id: `AUTO/${world.tick}/${world.op_log.length}`, tick: world.tick,
+  world.op_log.push({ op_id: `AUTO/${world.tick}/${operationIndex(world)}`, tick: world.tick,
     actor_id: actor, mandate_id: auth, op_type: action, summary,
     payload: world.economy_month === undefined ? payload : { ...payload, month: world.economy_month } });
 }
@@ -36,8 +37,8 @@ function absorbLoss(world: WorldState, pool: CreditPool, journal: Journal) {
     if (debit <= 0) continue;
     const holder = requireEntry(world.actors, id, "存款人");
     changeDeposit(pool, holder, -debit);
-    if (holder.actor_type === "credit_pool") holder.capital_equity -= debit;
-    pool.capital_equity += debit;
+    if (holder.actor_type === "credit_pool") postPoolAmount(holder, "capital_equity", -debit);
+    postPoolAmount(pool, "capital_equity", debit);
     totalCut += debit;
     const minorUnits = scale ? Math.round(debit * scale) : undefined;
     moneyEntry(journal, "deposit_haircut", id, null, debit, pool.id, -debit, debit, curr, minorUnits);
@@ -49,7 +50,7 @@ function absorbLoss(world: WorldState, pool: CreditPool, journal: Journal) {
 }
 
 function reduceLiability(borrower: Actor, qty: number): void {
-  if (borrower.actor_type === "credit_pool") borrower.capital_equity += qty;
+  if (borrower.actor_type === "credit_pool") postPoolAmount(borrower, "capital_equity", qty);
 }
 
 export function resolveDebts(world: WorldState, journal: Journal): void {
@@ -106,7 +107,7 @@ export function resolveDebts(world: WorldState, journal: Journal): void {
           collateral.operator_id = pool.id;
         }
         const writtenOff = loan.principal - recovered;
-        pool.capital_equity -= writtenOff;
+        postPoolAmount(pool, "capital_equity", -writtenOff);
         loan.principal = 0;
         collateral.batch_cash = 0;
         record(world, pool.id, null, "BatchLiquidation", "批次资产清算与坏账",
@@ -122,7 +123,7 @@ export function resolveDebts(world: WorldState, journal: Journal): void {
         collateral.operator_id = acquirer;
         loan.principal -= offset;
         loan.overdue_ticks = 0;
-        pool.capital_equity -= offset;
+        postPoolAmount(pool, "capital_equity", -offset);
         reduceLiability(borrower, offset);
         record(world, pool.id, mandate?.id ?? null, "CollateralSeizure", "抵押品依合同转移", {
           loan_id: loan.loan_id, fund_id: collateral.id, from: borrower.id, to: acquirer, debt_offset: offset,
@@ -130,7 +131,7 @@ export function resolveDebts(world: WorldState, journal: Journal): void {
         if (loan.liquidate_collateral && loan.principal > 0) {
           const recovered = transferMoney(world, borrower, pool, loan.principal, "loan_repayment", journal, loan.loan_id);
           const writtenOff = loan.principal - recovered;
-          pool.capital_equity -= writtenOff;
+          postPoolAmount(pool, "capital_equity", -writtenOff);
           reduceLiability(borrower, writtenOff);
           loan.principal = 0;
           record(world, pool.id, null, "BankruptcyWriteoff", "抵押品移交后核销剩余坏账", {
@@ -167,7 +168,7 @@ export function resolveDebts(world: WorldState, journal: Journal): void {
               to_zone: pool.market_zone_id, qty: pledged, reference: loan.loan_id });
           }
         }
-        pool.capital_equity -= writtenOff;
+        postPoolAmount(pool, "capital_equity", -writtenOff);
         reduceLiability(borrower, writtenOff);
         loan.principal = 0;
         record(world, pool.id, null, "BankruptcyWriteoff", "清偿可用资金后核销未收回贷款", {

@@ -1,8 +1,9 @@
+import { operationIndex } from "./state.js";
 import { currencyAuthority, openingPrice, priceFloor } from "./monetary.js";
 import { effectiveMandates } from "./authority.js";
 import { CommandGate, executeCommand, type ApplyPhase, type WorldCommand } from "./commands.js";
 import type { Amounts, Id, Mandate, Pop } from "./domain.js";
-import { addCashInCurrency, cashInCurrency, lendingCapacity, originateLoan, spendableMoney, transferMoney } from "./finance.js";
+import { addCashInCurrency, cashInCurrency, freeCash, lendingCapacity, originateLoan, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
 import type { LocalMarketPolicy } from "./local-pricing.js";
 import type { LaborMarketPolicy } from "./production.js";
@@ -67,7 +68,7 @@ export interface EconomyPolicies {
 
 const policyAuthority = { seats: {}, host_operator_ids: ["economic-policy"] } as const;
 
-export function settleTreasuryMoney(world: WorldState, rules: EconomyPolicies, journal: Journal): void {
+export function settleTreasuryMoney(world: WorldState, rules: EconomyPolicies, journal: Journal, sovereignVersion: 1 | 2 = 2): void {
   for (const rule of rules.treasury_money ?? []) {
     finiteQuantity(rule.amount, "发行或回笼金额");
     const authority = requireEntry(world.mandates, rule.mandate_id, "货币发行授权");
@@ -93,7 +94,12 @@ export function settleTreasuryMoney(world: WorldState, rules: EconomyPolicies, j
     const bonds = issuer.public_bonds ??= {};
     const liabilities = treasury.public_debt ??= {};
     const issuing = rule.operation === "issue";
-    if (!issuing && (rule.amount > amount(bonds, treasury.id) || rule.amount > cashInCurrency(treasury, issuer.currency) ||
+    const listed = !issuing && sovereignVersion === 2 ? orderedValues(world.state_economy ?? {})
+      .flatMap(regime => orderedValues(regime.sovereign_bonds))
+      .filter(bond => bond.holder_id === issuer.id && bond.issuer_treasury_id === treasury.id)
+      .reduce((total, bond) => total + bond.principal, 0) : 0;
+    if (!issuing && (rule.amount > amount(bonds, treasury.id) - listed + (sovereignVersion === 2 ? QUANTITY_EPSILON : 0) ||
+      rule.amount > (treasury.currency === issuer.currency ? freeCash(treasury) : cashInCurrency(treasury, issuer.currency)) ||
       rule.amount > (issuer.issued_currency_liability ?? 0))) {
       throw new Error("回笼缺少对应本金或国库基础货币");
     }
@@ -102,7 +108,7 @@ export function settleTreasuryMoney(world: WorldState, rules: EconomyPolicies, j
     issuer.issued_currency_liability = (issuer.issued_currency_liability ?? 0) + delta;
     addAmount(bonds, treasury.id, delta);
     addAmount(liabilities, issuer.id, delta);
-    const reference = `CURRENCY/${world.tick}/${world.op_log.length}`;
+    const reference = `CURRENCY/${world.tick}/${operationIndex(world)}`;
     journal.push({ type: "money", category: "transfer", payer: issuing ? null : treasury.id,
       payee: issuing ? treasury.id : null, qty: rule.amount, minor_units: minorUnits, reference, currency: issuer.currency,
       payer_liquid_delta: issuing ? 0 : delta, payee_liquid_delta: issuing ? delta : 0, base_delta: delta });

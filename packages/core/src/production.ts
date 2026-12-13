@@ -1,3 +1,4 @@
+import { operationIndex } from "./state.js";
 import { newClaim } from "./claims.js";
 import {
   SKILL_ORDER, type Actor, type Amounts, type FundAsset, type Id, type LaborBinding, type Pop, type ProductionUnit,
@@ -212,7 +213,7 @@ function renewalWage(
   if (wage > ceiling + QUANTITY_EPSILON) return false;
   if (world.economy_month !== undefined) binding.signed_month = world.economy_month;
   if (wage !== binding.wage_per_hour) {
-    world.op_log.push({ op_id: `LABOR/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: unit.operator_id,
+    world.op_log.push({ op_id: `LABOR/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: unit.operator_id,
       mandate_id: null, op_type: "WageRenewal", summary: "按现有岗位和备选生计重订工资",
       payload: { unit: unit.id, binding: binding.id, pop: pop.id, before: binding.wage_per_hour, after: wage, reservation: outside,
         job_ratio: jobRatio, hhi_labor: hhiLabor } });

@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { decisionEffectiveMonth } from "@worldsim/runtime/decision-intent";
+import { classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent } from "@worldsim/runtime/decision-intent";
 import { dependencyOrder, type CanonicalWorldSnapshot, type Id, type Mandate, type WorldCommand } from "@worldsim/core";
 
 type CommandKind = WorldCommand["op_type"];
@@ -12,7 +12,8 @@ import {
   type AdjudicationRuling,
   type BriefingPacket,
   type DecisionSubmission,
-  type FrozenSubmission,
+  type DecisionIntent,
+  type SubmissionItem,
   type TurnBundle,
 } from "@worldsim/runtime";
 import {
@@ -164,6 +165,10 @@ const llmGmReplySchema = z.strictObject({
     item_id: z.string().min(1),
     mapped: z.boolean(),
     outcome: z.enum(["approved", "approved_capped", "rejected_unauthorized", "deferred"]).optional(),
+    intent: classificationSchema.optional(),
+    quantity_cap: z.number().optional(),
+    requested_qty: z.number().optional(),
+    quantity_unit: z.string().max(160).optional(),
     authority_basis: z.string().min(1).max(300).optional(),
     evidence: z.string().min(1).max(500).optional(),
     command: deterministicJsonCmdSchema.optional(),
@@ -172,6 +177,42 @@ const llmGmReplySchema = z.strictObject({
     suggested_capability: z.string().min(1).max(160).optional(),
   })),
 });
+
+type Translation = z.output<typeof llmGmReplySchema>["translations"][number];
+
+// 原单不改写。独立核对否定、条件与办理请求，避免数值匹配直接产生反向命令。
+function reviewIntent(item: SubmissionItem, translation?: Translation): DecisionIntent {
+  const inferred = suggestDecisionIntent(item);
+  const original = item.intent ?? inferred;
+  const conflicts = [
+    original.ambiguity,
+    inferred.kind !== "unclear" && inferred.kind !== original.kind && `原文提示 ${inferred.kind}，原单声明 ${original.kind}`,
+    item.structured && original.kind !== "execute" && "结构化执行命令与原意不符",
+    translation?.intent?.ambiguity,
+    original.target_id && translation?.intent?.target_id && original.target_id !== translation.intent.target_id &&
+      "转译建议的办理对象与原单不符",
+    translation?.intent && translation.intent.kind !== original.kind &&
+      `转译建议 ${translation.intent.kind}（${translation.intent.basis}），与原意 ${original.kind} 不符`,
+  ].filter(Boolean);
+  if (conflicts.length) return { ...original, ambiguity: conflicts.join("。").slice(0, 8000) };
+  // 席位可以在依据中解释动机。主持认定维持现状时引用原文，原单和解释原样保存。
+  if (original.kind === "maintain" && inferred.kind === "maintain") return { ...original, basis: inferred.basis };
+  return original;
+}
+
+function checkCap(t: Translation, commands: readonly { payload: Record<string, unknown> }[]) {
+  const { quantity_cap, requested_qty, quantity_unit } = t;
+  if (quantity_cap === undefined || quantity_cap <= 0 || requested_qty === undefined || requested_qty <= quantity_cap ||
+    !quantity_unit?.trim() || !t.evidence?.trim() || !commands.length) return;
+  let total = 0;
+  for (const { payload } of commands) {
+    const qty = asPositiveNumber(payload.qty);
+    if (!qty) return;
+    total += qty;
+  }
+  if (total > quantity_cap + 1e-9) return;
+  return { quantity_cap, requested_qty, quantity_unit: quantity_unit.trim() };
+}
 
 const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令转译官。
 你的职责是将决策席提交的自然语言决策条款（raw_order）严格转译为该席位授权范围内可执行的结构化 WorldCommand，不得越权，也不得捏造不存在的授权或实体。
@@ -618,6 +659,7 @@ function tryDeterministicTranslation(
 }
 
 export interface AdjudicateFrozenRoundParams {
+  readonly politicalAdjudication?: boolean | undefined;
   readonly world: CanonicalWorldSnapshot;
   readonly input: AdjudicationInput;
   readonly seatOperators: Readonly<Record<string, string>>;
@@ -637,6 +679,7 @@ export interface AdjudicateFrozenRoundParams {
     readonly timeoutMs?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly fetchImpl?: typeof fetch | undefined;
+    readonly observe?: Parameters<typeof callModel>[0]["observe"];
   } | undefined;
   readonly unmappedStore?: UnmappedOrdersStore | undefined;
 }
@@ -648,7 +691,10 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
   readonly usage: readonly ModelUsage[];
 }> {
   const { world, input, seatOperators, mode, bundleId } = params;
-  const rulesVersion = params.rulesVersion ?? input.economy_rules_version ?? "pilot-gm/1.0";
+  if (input.economy_rules_version && params.rulesVersion && params.rulesVersion !== input.economy_rules_version) {
+    throw new Error("转译规则与已冻结的经济规则不一致");
+  }
+  const rulesVersion = input.economy_rules_version ?? params.rulesVersion ?? "pilot-gm/1.0";
   const roundId = input.anchor.round_id ?? `${bundleId}-round`;
   const simDate = params.simDate ?? input.briefings[0]?.sim_date ?? `tick-${input.anchor.turn}`;
   const llmConcurrency = Math.max(1, params.concurrency ?? 4);
@@ -656,6 +702,20 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
 
   const rulings: AdjudicationRuling[] = [];
   const commands: WorldCommand[] = [];
+  // 旧式登记仅提供授权。由主持明确排入阶段的独立事件才参与自动编译。
+  for (const [id, event] of Object.entries(input.scenario_events ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    if (!event.apply_phase) continue;
+    const cmdId = `event/${input.anchor.turn}/${id}`;
+    commands.push({
+      cmd_id: cmdId, source_type: "scenario_event", source_ruling_id: id, quantity_policy: "strict",
+      apply_phase: event.apply_phase, ...(event.economic_substep && { economic_substep: event.economic_substep }),
+      authority_claim: { seat_id: null, operator_id: event.operator_id, actor_id: event.actor_id, principal_id: event.principal_id,
+        mandate_id: null, target_id: event.target_id, effective_tick: event.effective_tick },
+      op_type: event.op_type, payload: event.payload,
+    } as WorldCommand);
+    rulings.push({ ruling_id: id, source_type: "scenario_event", source_ref: id, outcome: "approved",
+      command_ids: [cmdId], authority_basis: "主持在冻结前登记的独立剧本事件", evidence: id });
+  }
   const unmapped: UnmappedOrderRecord[] = [];
   const usage: ModelUsage[] = [];
   let cmdSeq = 0;
@@ -680,7 +740,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
   interface PreResolvedItem {
     readonly item: DecisionSubmission["items"][number];
     readonly condRes?: AdjudicationRuling["condition_resolution"] | undefined;
-    readonly status: "deferred_condition" | "deterministic" | "needs_llm" | "unmapped_deterministic";
+    readonly status: "deferred_condition" | "deterministic" | "needs_llm" | "unmapped_deterministic" | "no_action";
     readonly deterministic?: NonNullable<ReturnType<typeof tryDeterministicTranslation>> | undefined;
     readonly substep?: 1 | 2 | 3 | undefined;
     readonly hold?: string | undefined;
@@ -707,30 +767,33 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     const pendingForLlm: DecisionSubmission["items"][number][] = [];
 
     for (const item of dependencyOrder(decision.items, row => row.item_id, row => row.depends_on)) {
-      const month = decisionEffectiveMonth(item);
-      const offset = month ? (Number(month.slice(0, 4)) - Number(simDate.slice(0, 4))) * 12 +
-        Number(month.slice(5)) - Number(simDate.slice(5, 7)) : 0;
-      const beforeEnd = briefing?.settlement_date === undefined ? offset < 3 : !month || month < briefing.settlement_date.slice(0, 7);
-      if (month && (!beforeEnd || offset < 0 || offset > 2 || !Number.isFinite(offset) ||
-        (offset !== 0 && input.economy_rules_version !== "dynamic-market-v2"))) {
-        resolvedItems.push({ item, status: "deferred_condition", hold: `计划生效月份 ${month} 不在本次结算内，请在适用轮次重新确认` });
+      const month = decisionEffectiveMonth(item) ??
+        (briefing?.economy_start_date && rulesVersion === "dynamic-market-v2" ? briefing.sim_date.slice(0, 7) : undefined);
+      const step = month ? decisionSubstep(month, briefing ?? { sim_date: simDate }, rulesVersion) : 1;
+      const condRes = item.conditional && briefing
+        ? resolveCondition(item.conditional, seatId, briefing, input.offers, commands, step ?? 0) : undefined;
+      if (month && !step) {
+        resolvedItems.push({ item, condRes, status: "deferred_condition", hold: `计划生效月份 ${month} 不在本次结算内，请在适用轮次重新确认` });
         continue;
       }
-      const substep = month && input.economy_rules_version === "dynamic-market-v2" ? (offset + 1) as 1 | 2 | 3 : undefined;
-      let condRes: AdjudicationRuling["condition_resolution"] | undefined;
+      const substep = month && rulesVersion === "dynamic-market-v2" ? step : undefined;
       if (item.conditional) {
-        if (!briefing) {
+        if (!condRes) {
           resolvedItems.push({ item, status: "deferred_condition" });
           continue;
         }
-        condRes = resolveCondition(item.conditional, seatId, briefing, input.offers, []);
         if (condRes.chosen_branch !== "triggered") {
           resolvedItems.push({ item, condRes, status: "deferred_condition" });
           continue;
         }
       }
 
-      if (mode !== "llm" || item.structured) {
+      const intent = params.politicalAdjudication ? reviewIntent(item) : undefined;
+      if (intent && !intent.ambiguity && (intent.kind === "stance" || intent.kind === "maintain") && mode !== "llm") {
+        resolvedItems.push({ item, condRes, status: "no_action" });
+        continue;
+      }
+      if ((!intent || intent.kind === "execute" && !intent.ambiguity) && (mode !== "llm" || item.structured)) {
         const matched = tryDeterministicTranslation(item, seatMandates, mode);
         if (matched) {
           resolvedItems.push({ item, condRes, status: "deterministic", deterministic: matched, substep });
@@ -738,7 +801,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         }
       }
       if (item.structured) {
-        resolvedItems.push({ item, condRes, status: "deferred_condition", hold: "结构化条款缺少同客体的已发授权" });
+        resolvedItems.push({ item, condRes, status: "deferred_condition", hold: intent?.ambiguity ?? "结构化条款缺少同客体的已发授权" });
         continue;
       }
 
@@ -765,6 +828,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         const seatPlan = llmSeats[nextIdx++]!;
         const outcome = await translateWithGmLlm({
           llm: params.llm!,
+          politicalAdjudication: params.politicalAdjudication,
           seatId: seatPlan.seatId,
           mandates: seatPlan.seatMandates,
           items: seatPlan.pendingForLlm,
@@ -784,23 +848,33 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     for (const entry of seatPlan.items) {
       const { item, condRes } = entry;
       const rulingId = `${seatId}/${item.item_id}`;
+      const t = entry.status === "needs_llm" ? llmOutcome?.byItemId.get(item.item_id) : undefined;
+      const intent = params.politicalAdjudication ? reviewIntent(item, t) : undefined;
+      const addRuling = (ruling: AdjudicationRuling) => rulings.push(intent ? { intent, ...ruling } : ruling);
+      const holdForReview = (reason: string) => {
+        recordUnmapped(seatId, item, reason);
+        addRuling({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
+          outcome: "deferred", authority_basis: reason, evidence: item.raw_order.slice(0, 200), command_ids: [],
+          ...(intent ? { intent: { ...intent, ambiguity: reason } } : {}),
+          ...(condRes ? { condition_resolution: condRes } : {}) });
+      };
       const needed = (item.depends_on ?? []).map(id => rulings.find(ruling => ruling.source_seat_id === seatId &&
         ruling.source_ref === id)?.command_ids ?? []);
       const dependencies = [...new Set(needed.flat())];
       const holdReason = entry.hold ?? (needed.some(ids => !ids.length) ? "前置条款尚未获准执行" : undefined);
       if (holdReason) {
         recordUnmapped(seatId, item, holdReason);
-        rulings.push({
+        addRuling({
           ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId, outcome: "deferred",
           authority_basis: holdReason, evidence: item.raw_order.slice(0, 160), command_ids: [],
-          ...(item.conditional && briefing ? { condition_resolution: condRes ?? resolveCondition(item.conditional, seatId, briefing, input.offers, []) } : {}),
+          ...(condRes ? { condition_resolution: condRes } : {}),
         });
         continue;
       }
 
       if (entry.status === "deferred_condition") {
         if (!condRes) {
-          rulings.push({
+          addRuling({
             ruling_id: rulingId,
             source_type: "seat_item",
             source_ref: item.item_id,
@@ -811,7 +885,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             command_ids: [],
           });
         } else {
-          rulings.push({
+          addRuling({
             ruling_id: rulingId,
             source_type: "seat_item",
             source_ref: item.item_id,
@@ -826,6 +900,18 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         continue;
       }
 
+      const declined = t && !t.mapped && (t.outcome === "deferred" || t.outcome === "rejected_unauthorized") &&
+        (t.unmapped_reason?.trim() || t.authority_basis?.trim()) && !t.commands?.length && !t.command;
+      if (!declined && (intent?.ambiguity || intent?.kind === "unclear")) {
+        holdForReview(intent.ambiguity ?? "意图待主持核实");
+        continue;
+      }
+      if (entry.status === "no_action") {
+        addRuling({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
+          outcome: "approved", authority_basis: intent?.kind === "stance" ? "原单仅表明立场" : "原单要求维持现状",
+          evidence: item.raw_order, command_ids: [], ...(condRes ? { condition_resolution: condRes } : {}) });
+        continue;
+      }
       if (entry.status === "deterministic" && entry.deterministic) {
         const matched = entry.deterministic;
         const opType = matched.commandSpec.op_type as CommandKind;
@@ -849,7 +935,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
           payload: useCommodityIds(opType, matched.commandSpec.payload, commodityCatalog),
         }));
         translatedCount += 1;
-        rulings.push({
+        addRuling({
           ruling_id: rulingId,
           source_type: "seat_item",
           source_ref: item.item_id,
@@ -866,7 +952,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       if (entry.status === "unmapped_deterministic") {
         const reason = "确定性规则未能将自然语言决策条款映射为已授权引擎命令";
         recordUnmapped(seatId, item, reason, "gm_llm_or_cmd_json");
-        rulings.push({
+        addRuling({
           ruling_id: rulingId,
           source_type: "seat_item",
           source_ref: item.item_id,
@@ -880,8 +966,16 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         continue;
       }
 
-      const t = llmOutcome?.byItemId.get(item.item_id);
       const specList = t?.commands ?? (t?.command ? [t.command] : []);
+      if (intent && specList.length && (intent.kind !== "execute" || t?.outcome === "deferred" ||
+        t?.outcome === "rejected_unauthorized" || t?.commands && t.command)) {
+        holdForReview("转译命令与原单意图或裁定不符，需主持核实");
+        continue;
+      }
+      if (intent && t?.outcome === "approved_capped" && (!t.mapped || !specList.length)) {
+        holdForReview("限批缺少可执行命令，需主持核实");
+        continue;
+      }
       const mixesFundingAndPurchase = specList.some(spec => spec.op_type === "TransferMoney") &&
         specList.some(spec => spec.op_type === "UpdateBudgetLine" && ["procurement", "public_works", "military_upkeep"]
           .includes(String(spec.payload.kind)));
@@ -889,7 +983,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         const reason = mixesFundingAndPurchase ? "一条指令同时生成拨款与采购科目，请分别明确资金来源和采购授权，避免重复占用预算" :
           "整体成立的条款需要一个原子引擎动作，当前转译拆成了多条";
         recordUnmapped(seatId, item, reason);
-        rulings.push({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
+        addRuling({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
           outcome: "deferred", authority_basis: reason, evidence: item.raw_order.slice(0, 200), command_ids: [],
           ...(condRes ? { condition_resolution: condRes } : {}) });
         continue;
@@ -922,6 +1016,11 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         }
 
         if (!rejectReason && builtSpecs.length === specList.length) {
+          const cap = intent && t.outcome === "approved_capped" ? checkCap(t, builtSpecs) : undefined;
+          if (intent && t.outcome === "approved_capped" && !cap) {
+            holdForReview("限批须核对申请量、上限、单位、原文证据和命令合计量，请主持复核");
+            continue;
+          }
           const itemCmdIds: string[] = [];
           for (const built of builtSpecs) {
             cmdSeq += 1;
@@ -946,12 +1045,13 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             itemCmdIds.push(cmdId);
             translatedCount += 1;
           }
-          rulings.push({
+          addRuling({
             ruling_id: rulingId,
             source_type: "seat_item",
             source_ref: item.item_id,
             source_seat_id: seatId,
-            outcome: t.outcome === "approved_capped" ? "approved" : (t.outcome ?? "approved"),
+            outcome: t.outcome === "approved_capped" && !cap ? "approved" : (t.outcome ?? "approved"),
+            ...cap,
             authority_basis: t.authority_basis ?? `GM 转译匹配委托 ${builtSpecs.map(b => b.mandate.id).join(", ")}`,
             evidence: t.evidence ?? item.raw_order.slice(0, 200),
             command_ids: itemCmdIds,
@@ -961,7 +1061,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         }
 
         recordUnmapped(seatId, item, rejectReason!, rejectCap);
-        rulings.push({
+        addRuling({
           ruling_id: rulingId,
           source_type: "seat_item",
           source_ref: item.item_id,
@@ -976,13 +1076,17 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       }
 
       if (t?.mapped && t.outcome === "approved" && specList.length === 0) {
-        rulings.push({
+        const missing = intent && intent.kind !== "maintain" && intent.kind !== "stance";
+        const reason = "空批准缺少有效执行命令或受理记录，请主持逐项补充办理依据、驳回或暂缓";
+        // 保留模型原建议，明确标出不可提交的缺项。只有主持可补办案引用或改判。
+        if (missing) recordUnmapped(seatId, item, reason);
+        addRuling({
           ruling_id: rulingId,
           source_type: "seat_item",
           source_ref: item.item_id,
           source_seat_id: seatId,
           outcome: "approved",
-          authority_basis: t.authority_basis ?? "决策项经裁定维持现状或无需引擎指令变更",
+          authority_basis: missing ? reason : t.authority_basis ?? "决策项经裁定维持现状或无需引擎指令变更",
           evidence: t.evidence ?? item.raw_order.slice(0, 200),
           command_ids: [],
           ...(condRes ? { condition_resolution: condRes } : {}),
@@ -992,7 +1096,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
 
       const reason = t?.unmapped_reason ?? "GM 转译判定当前条款尚无直接对应的引擎命令";
       recordUnmapped(seatId, item, reason, t?.suggested_capability);
-      rulings.push({
+      addRuling({
         ruling_id: rulingId,
         source_type: "seat_item",
         source_ref: item.item_id,
@@ -1017,7 +1121,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     rules_version: rulesVersion,
     gm_mode: mode === "deterministic" ? "hybrid" : mode,
     frozen_submission_hashes: input.submissions.map(s => s.content_hash),
-    loaded_skills: ["gm-turn-adjudication@0.3.0"],
+    loaded_skills: params.politicalAdjudication ? [] : ["gm-turn-adjudication@0.3.0"],
     rulings,
     commands,
   };
@@ -1094,6 +1198,7 @@ function buildWorldCommand(args: {
 }
 
 async function translateWithGmLlm(params: {
+  readonly politicalAdjudication?: boolean | undefined;
   readonly llm: NonNullable<AdjudicateFrozenRoundParams["llm"]>;
   readonly seatId: string;
   readonly mandates: readonly Mandate[];
@@ -1111,10 +1216,13 @@ async function translateWithGmLlm(params: {
     apiKey: params.llm.apiKey,
     signal,
     fetchImpl: params.llm.fetchImpl,
+    observe: params.llm.observe,
     request: {
       model: params.llm.model,
       messages: [
-        { role: "system", content: GM_TRANSLATOR_SYSTEM_PROMPT },
+        { role: "system", content: GM_TRANSLATOR_SYSTEM_PROMPT + (params.politicalAdjudication ? `
+你只提出候选转译。可用 intent 给出分类建议，kind 选 execute、case、report、stance、maintain 或 unclear，basis 引用原文，ambiguity 标注待核实内容。
+任免、调查和补报交主持核实受理去向。不得虚构案号或用无关命令代替。限批须返回 approved_capped、requested_qty、quantity_cap、quantity_unit 和 evidence，命令合计量不得超过上限。` : "") },
         {
           role: "user",
           content: JSON.stringify({

@@ -263,6 +263,13 @@ dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .government-body section, .government-body details { padding: .35rem 0; border-bottom: 1px solid #65736e69; }
 .government-body details summary { cursor: pointer; }
 .government-body .government-blocker { color: #f5b6a6; }
+.government-personnel dl { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin: .55rem 0; gap: .3rem; }
+.government-personnel dl > div { padding: .45rem .16rem; border: 1px solid #65736e69; border-radius: .35rem; text-align: center; }
+.government-personnel dt { font-size: .76rem; color: var(--muted); }
+.government-personnel dd { margin: .15rem 0 0; font-variant-numeric: tabular-nums; font-size: 1.1rem; }
+.government-personnel details { padding-inline-start: .55rem; border-inline-start: 2px solid #65736e69; }
+.government-personnel :is(p, h4) { margin: .4rem 0; }
+.government-personnel [hidden] { display: none; }
 .government-status { min-height: 1.25em; }
 .government-status:empty { display: none; }
 @media (max-width: 850px) {
@@ -567,3 +574,23 @@ dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
   .freight-detail { padding: .6rem 0 0; border-left: 0; border-top: 1px solid var(--line); }
   .layer-toggles { flex-wrap: wrap; }
 }
+
+/* 主持裁定、试算与发件使用同一纵向滚动区，便于逐项核对。 */
+#adjudication-window { overflow-y: auto; }
+#adjudication-window > .window-bar { position: sticky; top: 0; z-index: 2; }
+#adjudication-window > .work-panel { flex: none; overflow: visible; }
+#political-adjudication { font-size: .83rem; line-height: 1.55; margin: .8rem 0; overflow-wrap: anywhere; }
+#political-adjudication h3 { margin: 0; font-size: .92rem; }
+#political-adjudication details { margin: .35rem 0; padding: .4rem .6rem; border: 1px solid var(--soft-line); border-radius: .35rem; }
+#political-adjudication details details { border-width: 0 0 1px 2px; border-radius: 0; }
+#political-adjudication summary { cursor: pointer; color: var(--accent); }
+#political-adjudication p { margin: .35rem 0; white-space: pre-line; }
+#political-adjudication pre { white-space: pre-wrap; overflow: auto; max-height: 18rem; margin: .4rem 0; }
+#political-adjudication :is(input, textarea, select) { max-width: 100%; padding: .35rem; }
+#political-adjudication :is(button, label) { margin: .25rem .5rem .25rem 0; }
+#political-adjudication label { display: flex; gap: .4rem; align-items: center; }
+#political-adjudication :is(textarea, input[type="text"]) { min-width: 6rem; flex: 1; }
+#political-adjudication :is(form > label, .round-actions) { min-width: 0; max-width: 100%; }
+#political-adjudication .politics-form > label:has(textarea) { flex: 1 0 100%; }
+#political-adjudication .politics-table td { white-space: normal; font-size: .8rem; }
+#political-adjudication .politics-table td:has(input) { min-width: 14rem; }

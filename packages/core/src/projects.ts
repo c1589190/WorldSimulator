@@ -1,3 +1,4 @@
+import { operationIndex } from "./state.js";
 import { SKILL_ORDER, type ExpansionOrder, type Project } from "./domain.js";
 import { spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
@@ -98,7 +99,7 @@ export function changeProjects(world: WorldState, journal: Journal): void {
       delta: project.target_capacity, reference: project.id });
     journal.push({ type: "project", project: project.id, delta: -project.accumulated_progress, reference: id });
     world.op_log.push({
-      op_id: `AUTO/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: project.owner_id,
+      op_id: `AUTO/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: project.owner_id,
       mandate_id: null, op_type: "CompleteProject", summary: "建造项目完工转固",
       payload: { project_id: project.id, fund_id: id },
     });
@@ -114,7 +115,7 @@ export function changeProjects(world: WorldState, journal: Journal): void {
     journal.push({ type: "fund", fund_type: fund.fund_type, node: fund.node_id, delta: order.delta_capacity, reference: order.id });
     delete world.expansion_orders[order.id];
     world.op_log.push({
-      op_id: `AUTO/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: order.operator_id,
+      op_id: `AUTO/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: order.operator_id,
       mandate_id: null, op_type: "CompleteExpansion", summary: "扩建完工",
       payload: { order_id: order.id, fund_id: fund.id, delta_capacity: order.delta_capacity },
     });

@@ -1,13 +1,37 @@
+import { operationIndex } from "./state.js";
 import type { Actor, Amounts, CreditPool, Id, LoanRecord, ResolutionRule } from "./domain.js";
 import { moneyEntry, type Journal, type MoneyCategory } from "./ledger.js";
 import { acceptedMarketCurrencies, marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
 import { actorCurrency, allocateMinorUnits, currencyScale, exchange, quantizeMoney, sameCurrency } from "./monetary.js";
 import type { EconomyPolicies } from "./policies.js";
-import { compareIds, type WorldState } from "./snapshot.js";
+import { compareIds, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
 import { provideLolrLiquidity, type CountryFiscalSnapshot } from "./state-economy.js";
 import {
   addAmount, amount, economicTick, finiteQuantity, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry, setAmount, sumAmounts,
 } from "./state.js";
+
+// Neumaier 补偿求和。每次把可表示的高位写回账户，低位随快照传递。
+// 只使用该科目自身的流水，绝不以资产负债表的差额回填权益。
+export function postPoolAmount(pool: CreditPool, field: "cash" | "capital_equity", delta: number): void {
+  const before = pool[field];
+  const sum = before + delta;
+  const carry = pool.posting_residual;
+  if (!carry) {
+    pool[field] = sum;
+    return;
+  }
+  const error = Math.abs(before) >= Math.abs(delta) ? (before - sum) + delta : (delta - sum) + before;
+  const low = carry[field] + error;
+  // 取清库现时，前序入账的负尾差不能变成可见透支。
+  const next = field === "cash" && sum === 0 && low < 0 ? 0 : sum + low;
+  carry[field] = next === 0 ? 0 : (sum - next) + low;
+  pool[field] = next;
+}
+
+function postCash(actor: Actor, delta: number): void {
+  if (actor.actor_type === "credit_pool") postPoolAmount(actor, "cash", delta);
+  else actor.cash += delta;
+}
 
 export function liquidMoney(actor: Readonly<Actor>): number {
   return actor.cash + sumAmounts(actor.deposits);
@@ -22,7 +46,22 @@ export function poolGap(pool: Readonly<CreditPool>): number {
     sumAmounts(pool.deposits_in) - sumAmounts(pool.loans) - sumAmounts(pool.public_debt ?? {}) - pool.capital_equity;
 }
 
-export function spendableMoney(actor: Readonly<Actor>, world?: Readonly<WorldState>): number {
+export function freeCash(actor: CanonicalWorldSnapshot["actors"][Id]): number {
+  return actor.earmarked ? Math.max(0, actor.cash - actor.earmarked.cash) : actor.cash;
+}
+
+export function freeDeposit(actor: CanonicalWorldSnapshot["actors"][Id], pool: Id): number {
+  const qty = amount(actor.deposits, pool);
+  return actor.earmarked ? Math.max(0, qty - amount(actor.earmarked.deposits, pool)) : qty;
+}
+
+export function spendableMoney(actor: CanonicalWorldSnapshot["actors"][Id], world?: Pick<CanonicalWorldSnapshot, "actors">): number {
+  if (actor.earmarked) {
+    return freeCash(actor) + orderedKeys(actor.deposits).reduce((sum, id) => {
+      const pool = world?.actors[id];
+      return pool?.actor_type === "credit_pool" && pool.liquidity_suspended ? sum : sum + freeDeposit(actor, id);
+    }, 0);
+  }
   const usableDeposits = world
     ? orderedKeys(actor.deposits).reduce((sum, poolId) => {
         const pool = world.actors[poolId];
@@ -40,7 +79,7 @@ export function cashInCurrency(actor: Readonly<Actor>, currency: Id | undefined)
 
 export function addCashInCurrency(actor: Actor, currency: Id | undefined, delta: number): void {
   if (!currency || actor.currency === currency) {
-    actor.cash += delta;
+    postCash(actor, delta);
     return;
   }
   const bag = actor.cash_by_currency ??= {};
@@ -74,7 +113,7 @@ export function transferCashInCurrency(
 
   const currentVault = () => payer.actor_type === "credit_pool" && payer.currency === currency && payer.reserve_ratio >= 1
     ? Math.max(0, payer.cash - sumAmounts(payer.deposits_in))
-    : cashInCurrency(payer, currency);
+    : payer.currency === currency ? freeCash(payer) : cashInCurrency(payer, currency);
   let vault = currentVault();
   if (vault + QUANTITY_EPSILON < remaining && payer.currency === currency) {
     for (const poolId of orderedKeys(payer.deposits)) {
@@ -95,8 +134,8 @@ export function transferCashInCurrency(
   const creditAsEquity = category !== "loan_repayment" && category !== "bond_purchase" &&
     category !== "bond_redemption" && category !== "lolr_advance" && category !== "lolr_repayment";
   if (creditAsEquity) {
-    if (payer.actor_type === "credit_pool" && payer.currency === currency) payer.capital_equity -= actualPaid;
-    if (payee.actor_type === "credit_pool" && payee.currency === currency) payee.capital_equity += actualPaid;
+    if (payer.actor_type === "credit_pool" && payer.currency === currency) equitize(payer, -actualPaid);
+    if (payee.actor_type === "credit_pool" && payee.currency === currency) equitize(payee, actualPaid);
   }
   const minorUnits = scale ? Math.round(actualPaid * scale) : undefined;
   moneyEntry(journal, category, payer.id, payee.id, actualPaid, reference, -actualPaid, actualPaid, currency, minorUnits);
@@ -167,7 +206,7 @@ export function changeDeposit(pool: CreditPool, actor: Actor, delta: number): vo
 }
 
 function equitize(actor: Actor, delta: number): void {
-  if (actor.actor_type === "credit_pool") actor.capital_equity += delta;
+  if (actor.actor_type === "credit_pool") postPoolAmount(actor, "capital_equity", delta);
 }
 
 export function transferMoney(
@@ -186,14 +225,14 @@ export function transferMoney(
   if (remaining <= 0) return 0;
   const vaultCash = Math.max(0, payer.actor_type === "credit_pool" && payer.reserve_ratio >= 1
     ? payer.cash - sumAmounts(payer.deposits_in)
-    : payer.cash);
-  const internalAvail = payee.actor_type === "credit_pool" ? Math.max(0, amount(payer.deposits, payee.id)) : 0;
+    : freeCash(payer));
+  const internalAvail = payee.actor_type === "credit_pool" ? Math.max(0, freeDeposit(payer, payee.id)) : 0;
   let externalDeposits = 0;
   for (const poolId of orderedKeys(payer.deposits)) {
     const pool = requirePool(world, poolId);
     if (pool.liquidity_suspended && payee.id !== pool.id) continue;
     if (payee.actor_type === "credit_pool" && poolId === payee.id) continue;
-    externalDeposits += Math.max(0, amount(payer.deposits, poolId));
+    externalDeposits += Math.max(0, freeDeposit(payer, poolId));
   }
   const totalAvail = internalAvail + vaultCash + externalDeposits;
   if (scale && totalAvail + QUANTITY_EPSILON < remaining) {
@@ -212,8 +251,8 @@ export function transferMoney(
   }
   const cash = Math.min(remaining, vaultCash);
   if (cash > 0) {
-    payer.cash -= cash;
-    payee.cash += cash;
+    postCash(payer, -cash);
+    postCash(payee, cash);
     remaining -= cash;
     paid += cash;
   }
@@ -222,7 +261,7 @@ export function transferMoney(
     if (remaining <= QUANTITY_EPSILON) break;
     const pool = requirePool(world, poolId);
     if (pool.liquidity_suspended && payee.id !== pool.id) continue;
-    const deposit = Math.min(remaining, Math.max(0, amount(payer.deposits, poolId)));
+    const deposit = Math.min(remaining, Math.max(0, freeDeposit(payer, poolId)));
     if (deposit <= 0) continue;
     changeDeposit(pool, payer, -deposit);
     if (payee.id !== pool.id) changeDeposit(pool, payee, deposit);
@@ -245,13 +284,13 @@ export function depositCash(actor: Actor, pool: CreditPool, requested: number, j
   if ((actor.currency || pool.currency) && actor.currency !== pool.currency) throw new Error("仅支持本币存款");
   const cash = actor.actor_type === "credit_pool" && actor.reserve_ratio >= 1
     ? Math.max(0, actor.cash - sumAmounts(actor.deposits_in))
-    : actor.cash;
+    : freeCash(actor);
   const raw = Math.min(requested, Math.max(0, cash));
   const quantized = world ? quantizeMoney(world, actorCurrency(world, actor), raw, "floor") : { qty: raw };
   const qty = Math.min(quantized.qty, Math.max(0, cash));
   if (qty <= 0) return 0;
-  actor.cash -= qty;
-  pool.cash += qty;
+  postCash(actor, -qty);
+  postCash(pool, qty);
   changeDeposit(pool, actor, qty);
   moneyEntry(journal, "deposit_placement", actor.id, pool.id, qty, pool.id, 0, qty, actor.currency, quantized.minor_units);
   return qty;
@@ -263,14 +302,14 @@ export function withdrawCash(
   finiteQuantity(requested, "提现量");
   if (actor.id === pool.id || requested <= 0) return 0;
   if (!sameCurrency(world, actor, pool)) throw new Error("仅支持本币提现");
-  const held = amount(actor.deposits, pool.id);
+  const held = freeDeposit(actor, pool.id);
   const raw = Math.min(requested, held, Math.max(0, pool.cash));
   const curr = actorCurrency(world, actor);
   const quantized = quantizeMoney(world, curr, raw, "floor");
   const qty = Math.min(quantized.qty, held, Math.max(0, pool.cash));
   if (qty <= 0) return 0;
-  pool.cash -= qty;
-  actor.cash += qty;
+  postCash(pool, -qty);
+  postCash(actor, qty);
   changeDeposit(pool, actor, -qty);
   moneyEntry(journal, "deposit_withdrawal", pool.id, actor.id, qty, reference, -qty, 0, curr, quantized.minor_units);
   return qty;
@@ -347,8 +386,8 @@ export function originateLoan(
   const qty = quantized.qty;
   if (qty <= QUANTITY_EPSILON) return null;
   if (pool.reserve_ratio >= 1) {
-    pool.cash -= qty;
-    borrower.cash += qty;
+    postCash(pool, -qty);
+    postCash(borrower, qty);
   } else changeDeposit(pool, borrower, qty);
   loan.principal = qty;
   pool.next_loan_seq++;
@@ -377,7 +416,7 @@ export function serviceLoans(world: WorldState, journal: Journal): void {
       const paidInterest = transferMoney(world, borrower, pool, Math.min(interest, available), "loan_interest", journal, loan.loan_id);
       const capitalized = scale ? Math.max(0, Math.round((interest - paidInterest) * scale) / scale) : Math.max(0, interest - paidInterest);
       loan.principal = scale ? Math.round((loan.principal + capitalized) * scale) / scale : loan.principal + capitalized;
-      pool.capital_equity += capitalized;
+      equitize(pool, capitalized);
       equitize(borrower, -capitalized);
       pool.tick_claim_income += paidInterest;
       realizedInterest += paidInterest;
@@ -406,7 +445,7 @@ export function serviceLoans(world: WorldState, journal: Journal): void {
       const depositor = requireEntry(world.actors, id, "存款人");
       const minorUnits = scale ? Math.round(qty * scale) : undefined;
       changeDeposit(pool, depositor, qty);
-      pool.capital_equity -= qty;
+      equitize(pool, -qty);
       depositor.tick_claim_income += qty;
       equitize(depositor, qty);
       moneyEntry(journal, "deposit_interest", null, id, qty, pool.id, -qty, qty, actorCurrency(world, depositor), minorUnits);
@@ -432,7 +471,7 @@ export function processBankRuns(
       if (cooledOff && pool.capital_equity >= minCapital && pool.cash >= recoveredCash) {
         pool.liquidity_suspended = false;
         world.op_log.push({
-          op_id: `BANK/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
+          op_id: `BANK/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
           op_type: "BankReopened", summary: "银行流动性与资本充足率恢复，解除停兑",
           payload: { pool: pool.id, month, capital_equity: pool.capital_equity, cash: pool.cash, deposits },
         });
@@ -479,7 +518,7 @@ export function processBankRuns(
     }
     if (exhausted) pool.liquidity_suspended = true;
     world.op_log.push({
-      op_id: `BANK/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
+      op_id: `BANK/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
       op_type: "BankRun", summary: exhausted ? "储户挤兑耗尽库现，银行停兑" : "储户集中提现冲击银行库现",
       payload: {
         pool: pool.id, month, panic_fraction: panicFraction, requested: totalRequested, paid: totalPaid,
@@ -488,7 +527,7 @@ export function processBankRuns(
     });
     if (exhausted) {
       world.op_log.push({
-        op_id: `BANK/${world.tick}/${world.op_log.length}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
+        op_id: `BANK/${world.tick}/${operationIndex(world)}`, tick: world.tick, actor_id: pool.id, mandate_id: null,
         op_type: "BankSuspension", summary: "银行停兑冻结剩余存款并暂停新增信贷",
         payload: { pool: pool.id, month, frozen_deposits: sumAmounts(pool.deposits_in), remaining_cash: pool.cash },
       });

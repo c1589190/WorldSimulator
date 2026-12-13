@@ -158,7 +158,7 @@ export function createRuntimeServer(runtime: CampaignRuntime, options: ServerOpt
           if (ownSeatId !== undefined && seatId !== ownSeatId) throw new RuntimeError("ERR_SCOPE");
           let file: ReturnType<AgentContextProvider["readFile"]> = null;
           try {
-            file = options.agentContext.readFile(seatId, relPath);
+            file = options.agentContext.readFile(seatId, relPath, feedbackAudience);
           } catch {
             file = null;
           }

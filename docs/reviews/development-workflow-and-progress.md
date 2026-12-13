@@ -4,6 +4,8 @@
 
 ## 当前项目基线
 
+**2026-12-13 更新。** [B 批第一阶段](./monthly-political-settlement-acceptance.md)已处理跨月裁定、地方拨款、自然季购债、国债重复统计与第 32 个月的银行误差。两种空命令节奏都已结算到 1941-06-01。长期经济警报和[政治出资任务](../../openspec/changes/connect-political-support-to-settlement/tasks.md)分别跟踪。
+
 | 项目 | 当前情况 | 证据 |
 | --- | --- | --- |
 | 工作台与权限 | 地形、地图窗口与主持审签现已接上整备、草稿及决策席收件 | [工作台设计](../architecture/workbench-design.md)、[工作台变更](../../openspec/changes/archive/2026-12-09-workbench-spatial-and-gm-workflow/tasks.md) |
@@ -71,3 +73,5 @@
 | 2026-12-05 | 在比荷卢旧局副本完成工作台实际改组、政府权限和 MCP 重放验收。同步主持规程、决策席规程和 [OpenSpec 任务](../../openspec/changes/archive/2026-12-09-add-government-establishment-and-editing/tasks.md)。 |
 | 2026-12-06 ~ 12-08 | 统一 `default` 剧本扩展至 16 国 37 市场区；上线方案 A 多代理编排器（`pilot-runner`、常规活动轮、OOC 反馈、`gm:wait` 触发器）、Codex `/v1/responses` SSE 提示缓存，并完成社会经济综合满意度与财税关税全量校准（16 国 12 个月 0 异常）。见[算法台账](../simulation-algorithm-backlog.md)与[方案 A 指南](../multi-agent-guide.md)。 |
 | 2026-12-09 | 完成文档体系与 OpenSpec 归档整理：16 个根目录文档按分类迁入 `docs/`，补齐方案 A `--serve-only` 与 `pilot-profiles.example.json` 端到端测试，同步 27 份主规范并归档 14 项已完成/已取代 OpenSpec 变更。 |
+| 2026-12-12 | 确认[1936 年大区参演设计](../architecture/1936-regional-political-simulation.md)。美苏各拟七区，每区采用 3+2 名册，按事项唤醒。已登记[方案 A 提案](../../openspec/changes/schedule-regional-decision-seats/proposal.md)，调度与用量对照待实施，默认剧本保持原状。 |
+| 2026-12-12 | 记录[八步回合与六类算法](../architecture/political-state-transitions.md)，复核旧版竞选分值对照。按[开发修正计划](./political-state-development-plan.md)安排跨月付款、支持关系、组织与历史验收。[C0 出资和动员提案](../../openspec/changes/connect-political-support-to-settlement/proposal.md)待实施。 |

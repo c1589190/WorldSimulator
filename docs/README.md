@@ -12,6 +12,11 @@
 
 ### `docs/architecture/`（架构与系统设计）
 
+- [节点独立与流程精简方案](./architecture/node-and-agent-separation.md) 说明节点续推、决策人更换、政治复查去重及 GM 批量审签的边界。
+- [行政办理与跨模块交互设计](./architecture/administration-and-module-interactions.md) 列出模块职责、原单与执行结果、GM 与 DM 的权限、跨模块操作和对照验收。当前为设计稿。
+- [政治支持、履行与复查](./architecture/political-support-ledger.md) 说明按议题登记、原币占用与释放、送达去重和两版模拟计票。
+- [政治推演的回合顺序与数据写入规则](./architecture/political-state-transitions.md) 用八步工作流、六类算法和一笔出资说明 DM、GM 及程序对世界状态的写入权限。
+- [1936 年政治推演的大区划分与决策人安排](./architecture/1936-regional-political-simulation.md) 收录美苏分区草案、两份 3+2 名册、按需参演规则和人数预算。见[方案 A 配置](./multi-agent-guide.md#按大区选择地方代表)。
 - [决策人只读手册、即时通信与工程反馈](./architecture/decision-agent-communication-and-feedback.md) 保存已确认的通信、唤醒和反馈设计及验收场景。
 - [水运物流设计 · 沿海、跨洋与内河](./architecture/waterborne-freight-design.md) 描述船期、燃料、共享吞吐、中转交割和验收顺序。
 - [project-architecture.md](./architecture/project-architecture.md)：项目总纲、HOI4 双层解耦底图策略与 TS Monorepo 四模块架构。
@@ -22,6 +27,20 @@
 
 ### `docs/reviews/`（工程进度、评审与算法台账）
 
+- [独立节点与决策人分离开发计划](./reviews/independent-node-development-plan.md) 列出代码拆分、数据迁移、实施顺序和隔离验收。附[独立续推验收](./reviews/independent-node-development-plan.md#8-独立续推验收)及[主持交接步骤](./multi-agent-guide.md#交接已发布的世界)。
+- [C0 政治支持与结算验收](./reviews/political-support-acceptance.md) 对照预留后撤回、付款后未送达、已送达和中断恢复。
+- [大区调度验收](./reviews/regional-scheduling-acceptance.md) 对照全员、按需和提交中断恢复，核查两阶段参演、交接、重复办理与模拟请求量。
+- [人物、职位和干部供给验收](./reviews/government-personnel-acceptance.md) 追踪升迁留下的原岗空缺，核对兼任工时、具名去重、两组人数和人口去向。
+- [政治推演开发修正计划](./reviews/political-state-development-plan.md) 从跨月与重复付款的回归开始，安排政治出资、动员、大区调度、组织能力和独立剧本的验收。附[政治支持与结算任务](../openspec/changes/connect-political-support-to-settlement/tasks.md)。
+- [跨月裁定、地方拨款和长期对账验收](./reviews/monthly-political-settlement-acceptance.md) 对照第 32 个月的原始失败、两种节奏的 65 个月结果及空命令下仍出现的经济警报。
+- [1936 年剧本复核 · 政治势力的经济与组织基础](./reviews/1936-political-foundations.md) 记录美苏资产收益和模拟计票对照，提出按资源、组织与争议确定参演席位的做法。
+- [政治议事通信开发计划](../openspec/changes/enable-political-consultation/design.md) 及[验收任务](../openspec/changes/enable-political-consultation/tasks.md) 覆盖分席求证、动议、信件继承和月度实账。
+- [三个月人事试局复盘](./reviews/political-consultation-trial.md) 追踪两份独立签署、三项任免、主持答复及三次工程工资过账。
+- [三席人事试局](./reviews/live-personnel-trial.md) 核对真实模型的动议、签署与调任条件，记录利率原单误判及修正。
+- [方案 A 政治审签验收记录](./reviews/political-adjudication-acceptance-2026-12-12.md) 对照合成任免、Codex 值守、回执恢复和真实模型追加验收。
+- [标准 Agent 推演工作流与组织能力开发计划](./reviews/agent-workflow-and-institutional-capacity-plan.md) 说明 GM 与 DM 的分工、五批改造和验收顺序，附[首批政治审签任务](../openspec/changes/connect-agent-political-adjudication/tasks.md)。
+- [1936—1941 年苏联历史检验](./reviews/soviet-purge-historical-test-2026-12-12.md) 记录任免、政治动议、军政数据和跨年结算的实测范围及对照设计。
+- [算法与机制审查报告](./reviews/worldsimulator-algorithm-audit-2026-12-12.md) 汇总原单、时间、财政、市场、政治和恢复的反例与回归建议。
 - [1936 首轮决策人推演开发计划](./reviews/decision-agent-first-pilot-remediation-plan.md)列出首轮剩余问题、修法、验收和待裁决项。
 - [1936 首轮经济数值复核](./reviews/first-pilot-economic-comparison.md)记录同一开局下的实跑和无决策对照。
 - [1936 默认剧本德国地图修订](./reviews/default-1936-germany-map-revision.md)记录德国历史归属、市场区划分、国内通道与边界待考项。

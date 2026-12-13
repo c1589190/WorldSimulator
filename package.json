@@ -7,7 +7,7 @@
   "scripts": {
     "typecheck": "tsc -b && tsc --noEmit -p apps/workbench",
     "build": "npm run typecheck && npm run map:demo && npm run build -w @worldsim/workbench",
-    "test": "tsc -b && node --test packages/*/test/*.test.mjs",
+    "test": "tsc -b && node --test packages/*/test/*.test.mjs scenarios/default/*.test.mjs",
     "scenario:default": "tsc -b && node scenarios/default/serve.mjs",
     "scenario:default:generate": "tsc -b && node scenarios/default/generate.mjs --write",
     "scenario:default:verify": "tsc -b && node scenarios/default/verify.mjs",

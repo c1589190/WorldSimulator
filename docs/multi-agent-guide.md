@@ -12,10 +12,12 @@
 - **27 个政党与地方政治席**（`actor:<CC>/...`）：在回合前的**常规活动轮**启用（通过 `--include-political-seats` 控制范围），发表公开表态或向行政席提交请愿。
 - **6 个由 GM 按规则代管的国家**：`BE, HU, LU, NL, RO, SE`。每季度提交结算后，由 GM 根据实绩生成节点摘要与施政取向更新并抄送各席。
 
-每个推演回合按以下 5 步自动推进并落盘校验：
+启用 [GM 政治审签](#7-可选的政治审签) 时，所有参演者先交流，再按实际议事通知和有效委托定向决策。GM 可以先完成任免再锁定行政收单，在试算后审签精确版本。
+
+默认自动模式按下列五步推进。
 1. **常规活动轮（可选，`--activity-round` 默认开启）**：行政席与受邀政治席发言/私信交互，关闭时自动转发至收件箱。
 2. **GM 整备与投递**：`gm_prepare_round` → `gm_lock_round_base` → 审签投递简报与上轮回执 → `gm_open_intake`。
-3. **决策代理工具调用与交单**：各 AI 行政席并行为本轮思考，通过受限只读工具查询本国经济/财政/市场与读写个人工作区笔记，最终提交 `DecisionSubmission`（失败席自动以减步方式重试 1 次）。
+3. **决策代理工具调用与交单**：各 AI 行政席并行为本轮思考，通过受限只读工具查询本国经济/财政/市场与读写个人工作区笔记，最终提交 `DecisionSubmission`（连接中断、限流或超时可按原步数重试一次）。
 4. **冻结、GM 转译与引擎试跑发布**：`freeze_round` → `adjudicateFrozenRound`（先匹配确定性规则命令如 `SetPolicyRate`/`SetTariff`/`SetTaxRates`/`UpdateBudgetLine`，其余交 LLM 转译并记录未映射项至 `unmapped-orders.jsonl`）→ 若单条校验报错则自动剥离并记为暂缓 → `simulate_turn` → `commit_turn` → `verify_replay` 重放一致校验。
 5. **代管更新与 OOC 反馈**：生成 6 国 GM 节点更新，收集 `post_turn` OOC 反馈（`ooc-feedback.jsonl`），最后写出汇总报告 `pilot-report.md`。
 
@@ -95,6 +97,10 @@ npm run scenario:default:pilot -- \
 | `--no-activity-round` | 开启活动轮 | 关闭季度前常规活动轮 |
 | `--include-political-seats` | `none` | 活动轮参演政治席范围：`none` / `major` / `all` |
 | `--max-political-per-country` | `2` | `major` 模式下每国最多纳入多少个政党/地方席位 |
+| `--political-review` | 关闭 | 开启主持确认名单、按事项分流、逐版审签与审发 |
+| `--reviewer` / `--gm-actor` | `human` / `GM` | 审签方式和主持标识。测试轮由 Codex 主持时填 `llm` 和 `Codex` |
+| `--personnel-trial` | 关闭 | 在默认开局副本上启用 SU 三席人事审签试局。可加 `--verified-deputy` 核实一名原有后备人员，独立于离线替身 |
+| `--political-fixture` | 不启用 | 与 `--mock-llm` 合用。`retain` 或 `appoint` 对照留任和换任 |
 | `--political-model <模型>` | 同默认模型 | 为政治席指定轻量模型以控制时延和费用 |
 | `--activity-max-tool-steps` | `3` | 活动轮每席最大工具步数 |
 | `--max-tool-steps` | `10` | 决策轮每席最大工具步数 |
@@ -102,12 +108,31 @@ npm run scenario:default:pilot -- \
 | `--timeout-ms` | `600000` | 单席单轮 LLM 请求/工具循环超时毫秒数 |
 | `--enable-search` | `false` | 启用 DeepSeek 联网检索工具（需另设 `DEEPSEEK_API_KEY`） |
 | `--no-ooc-feedback` | 开启 OOC | 关闭阶段内工程反馈与 `post_decision` / `post_turn` 复盘反馈 |
+| `--export-node` | 关闭 | 完成时把当前主分支的独立节点写到本次 `.local/` 目录 |
+| `--from-node <路径>` | 无 | 在新目录导入已发布节点，重新绑定所有席位。回合数自导入节点起算 |
 | `--resume` | `false` | 从已有 `--dir` 中已提交进度断点续跑至目标 `--quarters` |
 | `--allow-offline-defaults` | `false` | 主持确认后允许在两席以上未交单时按缺省结算。单席推演未交单时也需要显式确认。 |
 | `--serve` | `false` | 推演过程中即监听只读/MCP HTTP 服务（默认端口 `4140`），完成后保持挂起 |
 | `--serve-only` | `false` | 不调用任何模型，仅挂载已有 `--dir` 提供只读观战与工作台接口（默认端口 `4140`） |
 | `--port <端口>` | `0`（启用 `--serve` 时为 `4140`） | 指定运行时服务监听端口 |
 | `--mock-llm` | `false` | 启用内置离线模拟服务器，免 Key 验证完整跑通 |
+
+### 交接已发布的世界
+
+新方案 A 对局使用压缩节点。`campaign.sqlite` 保存世界和正式结果，`campaign.sqlite.sessions.sqlite` 保存与它配对的运行现场。原席位断线、审发中断或补发回执时保留整个目录，使用原参数加 `--resume`。恢复同一对局不会重复结算。旧版单库按原格式打开。
+
+更换决策人团队或验证单节点续推时，用主持身份导出，在新目录重新开局。下面是两个各推一季的离线示例，使用未占用的目录。第二条命令假定源目录恰有一份节点文件。有多份时请指定本次输出的完整文件名。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/handover-a --countries DE,GB --mock-llm --quarters 1 --export-node
+npm run scenario:default:pilot -- --dir .local/handover-b --countries DE,GB --mock-llm --quarters 1 --from-node .local/handover-a/world-node-*.json
+```
+
+已结束的对局还可以用 `node scenarios/default/world-node.mjs .local/handover-a` 导出主分支当前头，末尾可追加该分支的历史节点哈希。历史节点以发布时为准，当前头另带导出前已生效的签署。保留原库供重放和查档。文件含全局事实和未公开情报，仅供主持使用，校验摘要只能检查内容一致性。
+
+- 新开局继承期长、日历与世界状态。不要同时指定 `--from-node` 和 `--resume`、`--months-per-turn`、新名册或合成试局参数。原先采用政治审签的节点仍需 `--political-review` 重新确认主持与席位。使用与原剧本匹配的模型配置和有效职位。
+- 现场库遗失时，保留主库和主持凭据。通过上述导出工具抢救已发布进度，再在新目录导入。旧会话、私信、未交草案与投递游标不会恢复。配对不符的两个库不能混用。
+- 工作台在常规邀请、活动材料、简报和回执旁列出收件席位与版本，单次最多审发 100 份。换任或改稿的条目需重审。政治签署、问答和特殊通知照常单独处理。
 
 ---
 
@@ -130,7 +155,7 @@ npm run scenario:default:pilot -- \
 
 ## 5. 工作台联调与事后复盘
 
-`pilot-runner` 启动 HTTP 服务时会默认挂载 `observerToken` 与 `agentContext` 只读端点（`/observe/agent-context/*`）。配合编译好的工作台，即可在浏览器中查看地图、多国经济趋势图表，并在「决策人」面板查看每位 AI 席位的沙盒工作区文档、工具审计日志、联网记录与 OOC 反馈：
+默认自动模式启动 HTTP 服务时会挂载 `observerToken` 与 `agentContext` 只读端点（`/observe/agent-context/*`）。配合编译好的工作台，即可在浏览器中查看地图、多国经济趋势图表，并在「决策人」面板查看每位 AI 席位的沙盒工作区文档、工具审计日志、联网记录与 OOC 反馈：
 
 ```bash
 # 如推演已跑完，可免密钥单独拉起展示服务：
@@ -163,3 +188,170 @@ WORLDSIM_RUNTIME_URL=http://127.0.0.1:4140 WORLDSIM_MAP_DIR=local_maps/compiled/
 - **部分席位未交单**：连接中断、限流和超时可在截止前按原工具步数重试一次。正式收单有两席以上未交单时，运行器暂停冻结，保留原收单截止。复用原启动参数加 `--resume` 可在截止前续跑待交席位。主持确认接受缺省结果后可以使用 `--allow-offline-defaults`。
 - **验证 GPT/Codex 是否命中提示缓存**：确保对应席位设置 `"api_format": "responses"` 与 `"stream": true`（或在环境变量设 `WORLDSIM_LLM_API_FORMAT=auto`），结束后在 `agent-memory.sqlite` 的 `model_usage` 表查看 `cached_tokens` 与 `prompt_tokens`。
 - **仅看已有存档却不想重新花钱跑大模型**：务必使用 `--serve-only --dir <目录>`，切勿在不传 `--serve-only` 时对已存在目录启动不带 `--resume` 的运行（会提示初始化碰撞或覆盖外部参数）。
+
+### GM 实时值守
+
+为每次方案 A 启动分配一个新运行标识。主持先启动推演，再在同一个 GM Agent 会话里等事件。用已有目录续跑时也分配新的运行标识。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/host-demo --run-id host-demo-1 --mock-llm --rounds 1 --mail-tail-ms 30000 --serve
+npm run gm:wait -- --mode host --dir .local/host-demo --run-id host-demo-1 --timeout-ms 60000
+```
+
+- 活动、正式决策及通信收尾的新问题出现在 `questions`。主持按 `question_id` 用 MCP 的 `gm_resolve_question` 或工作台「主持 → 席位问答」答复、转正式投递或延后。启动时输出的 MCP 地址与主持凭证仍从本地运行目录取得。
+- 把返回的 `cursor` JSON 原样作为下次命令的 `--cursor '<JSON>'`。收到全员提交后继续值守，直到该阶段关闭或冻结。一次输出可以同时有问题和里程碑；连接断开后重试时带上最后收到的游标。
+- `wait_timeout` 表示本次等待超时。运行状态为 `pilot_complete`、`pilot_paused` 或 `process_exited` 时，分别表示完成、暂停冻结或进程退出。正常完成或暂停会留下最后的阶段事件。若 `recovery_needed` 为真，可用方案 A 的 `--serve-only` 接回存档并通过主持鉴权调用 `gm_list_questions`；阶段事件文件只保存元数据。旧报告不代表本次完成。
+- 推演默认使用精简输入，可用 `--decision-input reference` 切换到对照输入。每阶段逐席请求字节、供应商用量和运行时往返写入推演目录的 `seat-request-metrics.jsonl`。请在隔离副本执行对照。
+
+### 议事期间值守
+
+方案 A 在实发议事通知后用 `gm_open_political_mail` 开启正式决策内的通信，主持事件为 `consultation_opened` 和 `consultation_closed`。截止或 `gm_close_political_mail` 后停止新通信。议案和行政收单分别保留原有权限。席位通过 `seat_consultation_context` 读取本人近期活动、收发信和问答，通过 `seat_wait_gm` 等自己的答复。每次最多等 60 秒，可以提前返回。
+
+主持对照 `questions` 与动议原文逐项处理。程序从主持可见的政策动议、地方请愿中提示常见的中文求证措辞，可能漏报或误报。用 `gm_list_questions` 核对余项，`gm_resolve_question` 的可选 `source` 记录资料类型、出处、世界日期和复查日。访谈、报告和推测保留原有不确定性。通过 `seat_confirm_answers` 登记的 `model_inputs` 表示携带该答复的模型请求收到非空内容或工具调用，不证明交单成功或模型采信。消息投递、问答记录和正式签署分别查验。
+
+在正式议事中调用 `world_ask_gm` 后，席位驱动在剩余时限内自动等候，合计最多 45 秒。活动问题在同回合议事中收到补答时，下一次请求也能带入。已交的原单不会被改写。通信结束后仍可由主持登记答复，下一阶段按参与者读取近期材料。
+
+## 7. 可选的政治审签
+
+默认运行沿用自动裁定。新对局加 `--political-review` 后，主持须确认参演名单、审发材料、核对初裁并签署试算版本。运行器只在本机监听。真人可在工作台以主持身份进入「政治审签」，GM Agent 用同一运行时的 MCP。下例由 Codex 担任主持，先用固定模型应答检查流程。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/su-review --countries SU --include-political-seats all \
+  --political-review --reviewer llm --gm-actor Codex --mock-llm --rounds 1 --months-per-turn 1 \
+  --run-id su-review-1 --port 4140
+```
+
+主持在同一会话用事件触发器接手。可将运行器放在后台，第一次等待时加 `--pid` 传入本次进程号，以便识别连接预检阶段的退出。
+
+```bash
+npm run gm:wait -- --dir .local/su-review --mode host --run-id su-review-1 --timeout-ms 600000
+npm run gm:mcp -- --runtime http://127.0.0.1:4140/mcp --credentials .local/su-review/credentials.json \
+  gm_adjudication_status '{"branch":"main"}'
+```
+
+使用真实决策模型时在**新目录**省略 `--mock-llm`。真人主持用 `--reviewer human`，也可选择 `hybrid`。该参数记录实际审签方式，`--gm-mode` 单独控制候选命令的转译。`--gm-actor` 是主持标识，操作权限取决于主持凭证。未启用审签的旧档可按旧参数继续。启用审签后，旁观端关闭决策人私人工作区，已授权的席位只能查本参与者的材料。
+
+| 主持事件 | 需要核对的材料和操作 |
+| --- | --- |
+| `pending_configuration` | 对照 `config.participants` 与 `roster` 核对席位目标、代管、任期、委托和查询权。确认原清单时将原 `participants` 与 `confirmed: true` 传给 `gm_configure_adjudication`。名单确认后随分支保存。换绑自身不授予职权。 |
+| `pending_handover` | 在发件箱或 `gm_list_delivery_drafts` 逐一核对收件人和正文。先发邀请、交接和纠正，再发活动材料、定向通知或正式简报。将相同的 `draft_id`、`version`、`digest` 放入 `versions`，依次调用 `gm_approve_delivery` 与 `gm_deliver`。结算后的事实回执和叙事也须审发。 |
+| `pending_triage` | 查看每个来源的原文、受众和版本。用 `gm_route_case` 带上 `branch`、`case_id`、`version`、`action` 和 `reason`。立案 `open` 引用已有 `matter` 或 `government_case_id`，合并 `link` 指定 `target_case_id`。转询 `refer` 和暂缓 `defer` 需指定 `assignee` 与 `revisit`。驳回用 `reject`，纯意见用 `opinion`。 |
+| `pending_regional_plan` | 在活动轮前核准当期地方代表、代管依据和交接待办，见[按大区选择地方代表](#按大区选择地方代表)。 |
+| `pending_political_intake` | 主持立案后，运行器按有效委托起草议事通知。实发后仅召集获准的政治主体。用 `gm_list_political_requests` 查原单，`gm_save_political_intake` 保存选中的记录，`gm_preview_government_change` 核对影响，`gm_commit_government_change` 签发。另需任免程序时在政府编制页开案、登记独立步骤、预览及签发，或将未决事项延期。 |
+| `pending_initial` | 以 `gm_prepare_checklist` 查看当前 `initial` 的正文、冻结原单、分歧及权限。沿用运行器提议的 `actor_id` 和规程名称列表。用 `gm_confirm_checklist` 提交对应 `checklist_digest` 和本次确认标识 `reference`。 |
+| `pending_review` | 查看同版 `review.items`、`issues`、`diagnostics`、`conservation`、各月结果和 `final` 清单。用 `gm_review_turn` 指定 `review_digest`、`checklist_digest`、`reference`、`reason` 与决定 `decision`。批准用 `approve`，待审用 `pending`。退回用 `return`，在工作台或用 `simulate_turn` 交修改后的 `bundle` 和 `rules` 重算。批准后由运行器提交并验证重放。 |
+
+`cursor` 只标记已获取的事件。一次可收到多种事件，按最新 `gm_adjudication_status` 复核未办事项。超时保留待办。要核实缺少投递记录的转询，先找版本和收件人，再查实发记录。主持答疑、普通信件与工程反馈各走原通道。席位在正式决策时仍可收发信件，通信不会产生新的交单权。
+
+原单可在 `intent` 指明 `kind`、`basis` 和可选的 `ambiguity`、`target_id`。办理对象可用议案、程序、职位、人物或应收补报的席位编号。初裁另记分类，禁止改写冻结原文。批准立案或补报时在裁决 `disposition` 填入 `case_id`、`version`、`source_id`。要求实际执行的请求必须有命令，否决或维持原状必须保留文字依据。限批还需原申请量、上限、单位和证据。
+
+### 三席人事试局
+
+第二版试局向三席分发不同的合成干部背景和已结算的经济材料。每月由主持核对活动草稿的说明，下一期再查实际支出和人事登记。财政代表从财政职务获得提名委托，复核代表由 SU/head 授权，主席由原行政席办理。资金、签署权与个人财产分别核验。开局对支持者的判断在首月标记复查，不自动出资或变更站队。
+
+将下例改为 `--rounds 3` 并追加 `--verified-deputy` 可做三个月的具名后备试验。每次新局使用独立目录。续跑沿用原目录、分席与回合总数，使用新的运行编号和 `--resume`，省略 `--months-per-turn`。完成并关闭运行器后执行 `node scenarios/default/verify-personnel-trial.mjs .local/trial-a`。核对国库付给经营者的资本支出、工程工资分录、住户公共薪酬合计和工程总支出。工程工资同时计入后两项，不能相加。缺逐笔合同和到期日时不推定拖欠。参见[三个月复盘](./reviews/political-consultation-trial.md)。
+
+这组试局会调用真实模型。使用已配置的本地连接，先核对[分席示例](../scenarios/default/personnel-trial-profiles.example.json)里的模型编号是否适用于自己的供应商。示例只指定模型和协议。人民委员会主席使用 Claude，财政部门提名代表使用 DeepSeek，地方复核代表使用 GPT Terra。试局的[模型切换与原单结果](./reviews/live-personnel-trial.md)分别记录两组的实际采用情况。主持在本地用 GM MCP 审签。新目录用一个月一回合，保留默认世界的其余经济账户。
+
+```bash
+npm run scenario:default:pilot -- --personnel-trial --reviewer llm --gm-actor Codex \
+  --dir .local/trial-a --run-id trial-a --rounds 1 --months-per-turn 1 \
+  --profiles scenarios/default/personnel-trial-profiles.example.json --gm-model deepseek-flash \
+  --gm-mode hybrid --timeout-ms 420000 --mail-tail-ms 3000 --no-ooc-feedback \
+  --activity-max-tool-steps 2 --max-tool-steps 3 --concurrency 3
+```
+
+单席总时限 `--timeout-ms` 与供应商首响应时限独立。后者默认 120 秒。若已确认首响应超时，可在本次命令前设置 `WORLDSIM_LLM_FIRST_RESPONSE_MS=300000`。活动轮关闭后不补造缺席意见。正式议事暂停时，检查已收原单，再按原条件续跑缺失席。
+
+用本节的 `npm run gm:wait` 主持模式监听当前目录和运行标识。后续等待把上一次结果中的 `cursor` 作为 `--cursor` 的 JSON 参数。先核对三份邀请与活动材料，再按实际动议立案和合案。只向有权者发 `SU/succession` 议事通知。需要补充事实时修改通知说明并重新审发。席位私信不能替代正式签署。
+
+- 从 `gm_query_personnel` 核对 `SU/person/candidate` 的工时和现职。对照组在不同目录和运行标识下加入 `--verified-deputy`，原组的后备人员 `SU/person/relief` 有资格在同日接岗，人数不增加。
+- 核对两席议事原单的内容再受理。`propose` 可能提出延期，`amend` 可能附条件，两者均不能充作 `sign`。缺少明确同意的案子用 `gm_route_case` 登记暂缓及复核条件，或按事实驳回。不要将补证请求视为已经取得证明。
+- 若两席明确同意同一版调任，核查有效职权，在 `SU/succession` 政府程序按原单登记提名、会签和独立批准。以正式批准清单办理免职、调任及获准的补位。将已办结的 `government_case_id` 与原议题关联。主持须处置已受理的任免动议，之后才锁定行政收单。
+- 主席席的行政原单单独核对，审签试算并投递事实回执。关闭运行器后，用 `node scenarios/default/verify-personnel-trial.mjs .local/trial-a` 核对已完成的一回合试局。重启续跑时保留原有选项与席位，换运行标识、移除月数并加 `--resume`。
+
+### 跨月指令与事件
+
+用 `get_frozen_submissions` 核对 `economy_rules_version`、`economy_start_date` 与 `settlement_date`。期内政治节点会改变决策日，经济起点保持不变。动态规则下，原单的 `effective_month` 填自然月。以一月开局的两月回合为例，二月指令在第二子步执行，三月指令留到下轮复核。
+
+主持在冻结前用 `register_scenario_event` 登记外部事件。只登记授权时沿用人工裁定。要求自动主持排入本轮时，在事件中写明 `apply_phase`，动态规则还可用 `economic_substep` 指定自经济期初起算的月序。判断条件时只能引用当时已生效的独立事件。冻结时还不能依据当轮即将发生的天气付款。若事件校验失败，需核对裁定与相关条款，再重新试算。
+
+### 恢复当前分支
+
+重启时使用新运行标识，保留原席位选择、目标、审核方式及规则版本。月数只在初始化时给出。政治节点变化会废止旧受理和预览，原任仍可核对自己实收的材料。新任须拿到交接和新简报，再按当前任期重新交单。年度或月份不因审议和重开而跳进一期。
+
+升级结算规则后，已提交节点按存档版本重放，未提交的旧版试算需要重新试算和审签。保留完整时间线，首次续跑需要从旧流水恢复已生效地方项目的实付凭据。参见[兼容与对账记录](./reviews/monthly-political-settlement-acceptance.md)。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/su-review --countries SU --include-political-seats all \
+  --political-review --reviewer llm --gm-actor Codex --mock-llm --rounds 1 --resume \
+  --run-id su-review-2 --port 4140
+```
+
+`pilot-policy.json` 保存启动约定。每个已提交经济节点用 `settlement-<节点摘要>.json` 记录事实回执、摘要、投递、交接与反馈进度。恢复时按当前分支祖先顺序重放，按节点核对已存在的摘要和已送达版本。目录触发器的 `quarter_committed` 只表示经济提交，其他节点变化使用 `timeline_changed`。未完成事项按原编号保留，席位的下期简报只引用已实发且仍有效的待办。
+
+### 两回合合成对照
+
+`--political-fixture` 只允许与 `--mock-llm` 一起使用，限定 SU，自动启用政治审签和固定主持应答。它在开局副本添加提名人、独立复核人、候选人和程序。两个组都收到相反的活动意见。正式阶段一组明确拒绝，一组完成独立签署，结果由程序按真正收到的记录决定。缺少同意时保持原任。两组首期均退回外汇倡议补写复议条件，再试算和审签。该合成对照不代表真实历史人事关系。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/su-retain --rounds 2 --months-per-turn 1 --mock-llm --political-fixture retain
+npm run scenario:default:pilot -- --dir .local/su-appoint --rounds 2 --months-per-turn 1 --mock-llm --political-fixture appoint
+```
+
+离线恢复验收可在选定的一次启动添加 `--mock-interrupt after-government` 或 `before-review`。常规对照使用 `--countries SU --include-political-seats all --rounds 2 --months-per-turn 1 --mock-llm`，分别在新目录运行连续组与恢复组。恢复组首次用 `--mock-interrupt after-commit`，之后依次在同目录加 `--resume` 并移除月数参数，将中断点换成 `after-summary`、`after-receipt`，最后移除中断参数并续跑。预设中断以非零状态退出。全部模型服务关闭后，可用下列命令核对四份存档。
+
+```bash
+node scenarios/default/verify-political-pilot.mjs --appoint .local/su-appoint --retain .local/su-retain \
+  --control .local/su-control --resumed .local/su-resumed
+```
+
+### 政治支持与投递恢复对照
+
+下列命令分别使用独立的合成开局。每回合两个月，企业和工会各一席。仅允许离线替身，自动启用政治审签。选用新的本地目录，已存在的存档使用 `--resume`。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/c0/final/withdraw --rounds 2 --mock-llm --support-fixture withdraw
+npm run scenario:default:pilot -- --dir .local/c0/final/missed --rounds 2 --mock-llm --support-fixture missed
+npm run scenario:default:pilot -- --dir .local/c0/final/delivered --rounds 2 --mock-llm --support-fixture delivered
+```
+
+恢复组依次执行下列命令。前三次分别在预留提交、实付提交和首份事实回执投递后以预设中断退出。核对报错中的检查点再续跑。最后一条在服务退出后离线核对四份存档，比较世界状态和分席实发记录。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/c0/final/resume --rounds 2 --mock-llm --support-fixture delivered --mock-interrupt after-commit
+npm run scenario:default:pilot -- --dir .local/c0/final/resume --rounds 2 --mock-llm --support-fixture delivered --resume --mock-interrupt after-commit
+npm run scenario:default:pilot -- --dir .local/c0/final/resume --rounds 2 --mock-llm --support-fixture delivered --resume --mock-interrupt after-receipt
+npm run scenario:default:pilot -- --dir .local/c0/final/resume --rounds 2 --mock-llm --support-fixture delivered --resume
+node scenarios/default/verify-support-pilot.mjs .local/c0/final
+```
+
+[验收记录](./reviews/political-support-acceptance.md)列出两回合结果和适用范围。模型服务地址、凭证、工作区和运行存档均留在本机。
+
+### 按大区选择地方代表
+
+新局可给方案 A 传入 `--regional-config .local/regions.json`。文件内容是大区数组，结构见[名册定义](../packages/runtime/src/regions.ts)和[两份合成样例](../scenarios/default/regional-fixture.mjs)。大区按同一国家的辖区编号或地区节点编号列出 `areas`，可以只有一个省州。三个常驻和两个备用名额都按 Tier 1 登记，填写席位、角色、唤醒条件、`before_activity` 和无人应答时的 `hold`、`defer` 或 `caretaker`。事项分别填写原经济主体、议题、可选代表、已有委托和自身已知依据。只有表态权的事项可以没有行动委托。
+
+自定义名册自动开启主持审签。大区局使用[地方代表附录](../skills/decision-seat-play/REGIONAL.md)和[主持附录](../skills/gm-turn-adjudication/REGIONAL.md)，在开局时合入相应规程并记录全文摘要。续跑保持同一份名册和启动选项，增加 `--resume`，去掉新局月数。未配置大区的旧存档沿用原选席和投递路径，无需补录名册。合成样例使用独立开局，不能把样例的虚构主体编号直接挂到默认世界。
+
+主持确认总名册后，收到 `pending_regional_plan` 事件时读取 `gm_adjudication_status.regional`。每回合自由交流前调用 `gm_confirm_regional_plan`。提交当前 `branch`、`base_node_hash`、`turn`、`enabled`、主持理由 `reason` 和逐项的 `assignments`。
+
+- 经办项写 `task`、`seat_id`、选席理由 `reason`，新待办用 `pending` 追加。交接时沿用原事项编号，为下一任审发送达。处理完毕用 `resolved` 登记待办编号 `ref` 和依据 `evidence`。独立同意仍需相应法定程序。
+- 未出席的主体写 `seat_id: null`。在 `custody` 里用 `choice` 选择维持、延期或转询（`hold`、`defer`、`refer`），`evidence` 只引用该事项 `materials` 中的编号。主持掌握的其他证据留在主持裁定中。
+- 同一基点重复提交相同内容可取回原核准记录。已经生效的分配不可覆写。新基点重新审定。需要停用时，在下个活动轮前提交 `enabled: false` 并逐项转交代管，之后沿用固定收单流程。
+- 核对实发交接、两轮名单、各主体账款、未决义务和终审记录。分别查看 `pilot-report.md` 和 `regional-usage.json` 中的参演人数、实际请求与缺报项。
+
+### 大区调度离线对照
+
+下面使用新目录跑两份相同开局和一份恢复组。每回合一个月，两名中央代表固定参演。第三条命令在首次提交后按设计中断，确认错误含 `after-commit` 再续跑。最后两次恢复可检验收尾幂等。所有命令均在仓库根目录执行。
+
+```bash
+npm run scenario:default:pilot -- --dir .local/regions/recheck/full --mock-llm --regional-fixture full --rounds 4 --no-ooc-feedback
+npm run scenario:default:pilot -- --dir .local/regions/recheck/demand --mock-llm --regional-fixture demand --rounds 4 --no-ooc-feedback
+npm run scenario:default:pilot -- --dir .local/regions/recheck/resume --mock-llm --regional-fixture demand --rounds 4 --no-ooc-feedback --mock-interrupt after-commit
+npm run scenario:default:pilot -- --dir .local/regions/recheck/resume --mock-llm --regional-fixture demand --rounds 4 --no-ooc-feedback --resume
+npm run scenario:default:pilot -- --dir .local/regions/recheck/resume --mock-llm --regional-fixture demand --rounds 4 --no-ooc-feedback --resume
+node scenarios/default/verify-regional-pilot.mjs .local/regions/recheck
+```
+
+[大区调度验收](./reviews/regional-scheduling-acceptance.md)列出逐回合的范围和已核对的账务。复跑请另选新目录，已存在的局只用原参数续跑。

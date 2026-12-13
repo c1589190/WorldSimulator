@@ -282,7 +282,7 @@ export class Communications {
     const packet = draft(row).payload.packet;
     if (packet) {
       const base = this.store.lookupNode(packet.base_node_hash);
-      const scope = base && this.store.settings(base).scopes.find(item => item.scope_id === packet.scope_id && item.seat_id === row.seat);
+      const scope = base && this.store.settings({ ...base, branch: packet.branch }).scopes.find(item => item.scope_id === packet.scope_id && item.seat_id === row.seat);
       if (scope) this.store.run("INSERT INTO transport_publications VALUES(?,?,1)", id,
         canonicalizeJson({ ...scope, ...this.store.transportOverride(packet.branch, packet.seat_id) }));
     }

@@ -15,11 +15,12 @@ export const seatStatus = {
   pending: "待交", submitted: "已提交", abstained: "弃权", offline_default: "离线兜底", inactive: "无已发记录",
 };
 const operatorNames = { human: "真人操作者", ai_agent: "AI 决策人", caretaker: "代管" };
-const rulingNames = {
+export const intentNames = { execute: "执行", case: "立案办理", report: "报告或补报", stance: "表达立场", maintain: "维持现状", unclear: "待核实" };
+export const rulingNames = {
   approved: "批准", approved_capped: "限量批准", rejected_unauthorized: "越权驳回", deferred: "暂缓",
   political_friction: "按政治摩擦裁定",
 };
-const executionNames = { applied: "已执行", partially_applied: "部分执行", no_effect: "未生效" };
+export const executionNames = { applied: "已执行", partially_applied: "部分执行", no_effect: "未生效" };
 const conditionPoints = { on_freeze: "冻结收单时", pre_stage1: "结算前", post_stage4: "运输结算后" };
 const conditionBases = { known_intel: "已知情报", formal_response: "正式答复", objective_event: "客观事件" };
 
@@ -125,6 +126,7 @@ export function appendDecisions(target: HTMLElement, seat: AtlasSeat, unit: (id:
   for (const { intent, ruling, facts } of seat.decisions ?? []) {
     const card = text("article", "", "decision-item");
     card.append(text("h4", "提交事项"), text("p", intent.raw_order));
+    if (intent.intent) card.append(text("p", [intentNames[intent.intent.kind], intent.intent.basis, intent.intent.ambiguity].filter(Boolean).join(" · ")));
     const condition = intent.conditional;
     if (condition) {
       card.append(text("p", `条件 · ${conditionBases[condition.trigger_basis]} / ${condition.condition_target} · ${conditionPoints[condition.eval_point]}核对 · 未决时 ${condition.default_if_unresolved}`));

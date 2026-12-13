@@ -145,6 +145,8 @@ export function mountPolitics(root: HTMLElement, client: RuntimeClient, onCommit
           element("pre", JSON.stringify({ 原记录: change.before, 新记录: change.after }, null, 2))))),
         element("p", "受影响参与者 " + (preview.recipients.join("、") || "无")),
         element("p", "经济结算日期 " + preview.next_economic_date + " · 保留原单 " + preview.retained_submissions));
+      if (preview.will_reopen_intake) details.append(element("p",
+        "发布后旧基点、试算和审签失效。请重新核对任期和委托，审发交接后重新整备并收单。", "result-error"));
       if (preview.digest) details.append(action("确认并发布", () => handle(async () => {
         await client.call("gm_commit_government_change", { ...ref, digest: preview.digest });
         report("政治节点已发布。");
@@ -337,7 +339,7 @@ export function mountPolitics(root: HTMLElement, client: RuntimeClient, onCommit
       ["法定身份", "所在辖区", "权限", "起止", "来源"], grants.filter(grant => grant.actor === actor.id).map(grant =>
         [grant.target.id, register.jurisdictions[grant.jurisdiction]?.name ?? grant.jurisdiction, grant.permissions.join("、"),
           grant.from + " → " + (grant.until ?? "有效期未设上限"), grant.source]))))));
-    if (editable()) {
+    if (editable() && view?.audience === "host" && !view.adjudication_enabled) {
       const delegates = grants.filter(grant => grant.target.kind === "office" && register.jurisdictions[grant.jurisdiction]?.country === country() &&
         grant.from <= date() && (!grant.until || date() < grant.until));
       if (delegates.length) {
@@ -375,7 +377,7 @@ export function mountPolitics(root: HTMLElement, client: RuntimeClient, onCommit
 
   function renderMatter(matter: MatterView, register: PoliticalState) {
     const panel = element("article");
-    panel.append(element("h3", matter.title), element("p", phases[matter.phase] + " · 第 " + matter.revision + " 版 · 截止 " + matter.deadline),
+    panel.append(element("h3", matter.title), element("p", matter.id + " · " + phases[matter.phase] + " · 第 " + matter.revision + " 版 · 截止 " + matter.deadline),
       element("p", matter.text));
     for (const [index, vote] of matter.votes.entries()) {
       const result = vote.result;

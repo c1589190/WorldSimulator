@@ -8,7 +8,8 @@ export async function runComparison(world, date, periods, caseRules, controlRule
   { monthsPerTurn = 1, rulesVersion = "economy-crises-v1", settings: suppliedSettings, amendment, timeout, includeLedger = false,
     summarize = (preview, date) => ({ ...preview, date }) } = {}) {
   const runtime = new CampaignRuntime(":memory:");
-  const settings = { seats: [], scopes: [], spectators_enabled: true, ...suppliedSettings, months_per_turn: monthsPerTurn };
+  const settings = { seats: [], scopes: [], spectators_enabled: true, ...suppliedSettings,
+    months_per_turn: monthsPerTurn, economy_rules_version: rulesVersion };
   const token = runtime.initialize(settings, world, date);
   const { server, close } = createRuntimeServer(runtime);
   server.listen(0, "127.0.0.1");

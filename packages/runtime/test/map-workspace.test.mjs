@@ -269,6 +269,15 @@ test("跨国改划须显式迁移锚点并重绑线路，提交后可重开、�
     assert.equal(snapshot.transport_links.route.phys_capacity, world.transport_links.route.phys_capacity);
     exported = runtime.exportMapOverlay(host, at);
     assert.deepEqual(exported.transport_link_bindings.route.province_chain, [4, 3, 2]);
+    const isolated = new CampaignRuntime(":memory:", undefined, undefined, mount(substrate));
+    try {
+      const saved = runtime.exportNode(host, "main");
+      const gm = isolated.importNode(saved);
+      const transfer = isolated.exportMapOverlay(gm, at);
+      assert.deepEqual(transfer.transport_link_bindings, exported.transport_link_bindings);
+      assert.deepEqual(transfer.province_controls, exported.province_controls);
+      assert.deepEqual(isolated.exportNode(gm, "main").settings.topology, saved.settings.topology);
+    } finally { isolated.close(); }
     assert.deepEqual(exported.province_controls[1], { owner_id: "C", controller_id: "C", market_zone_id: "C", stat_region_id: null });
   } finally { runtime.close(); }
 

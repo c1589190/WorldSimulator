@@ -1,0 +1,5 @@
+{
+  "government:SU/SU/premier": { "model": "claude-sonnet-5-5", "api_format": "chat_completions" },
+  "actor:SU/nominator": { "model": "deepseek-flash", "api_format": "chat_completions" },
+  "actor:SU/dissenter": { "model": "gpt-6.1-terra", "api_format": "chat_completions", "stream": false }
+}

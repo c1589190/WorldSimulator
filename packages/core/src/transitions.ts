@@ -27,6 +27,7 @@ export function splitPop(world: WorldState, id: Id, childId: Id, requested: numb
     tick_claim_income: 0, tick_operating_income: 0, tick_wage_income: 0, cash_endurance_ticks: 0,
   };
   delete child.foreign_wallets;
+  delete child.earmarked;
   delete child.invoice_wallets;
   delete child.trading_inventory;
   delete child.inventory_costs;

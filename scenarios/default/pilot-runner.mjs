@@ -1,5 +1,16 @@
+import { readWorldNode, writeWorldNode } from "./world-node.mjs";
+import { canonicalStateHash, compactWorld } from "@worldsim/core";
+import { checkPilotConfig, createPilotHost, pilotOptions } from "./pilot-adjudication.mjs";
+import { readUsage, regionalUsage, usageSummary } from "./regional-usage.mjs";
+import { regionalFixture, regionalActivity, regionalOrders } from "./regional-fixture.mjs";
+import { supportFixture, supportOrders, certifySupportPoll } from "./support-fixture.mjs";
+import { personnelTrial, personnelTrialProfiles, personnelNotes } from "./personnel-trial.mjs";
+import { POLITICAL_FIXTURE, createPoliticalFixture, fixtureInitiative, fixturePoliticalReply } from "./political-fixture.mjs";
+import { activityReport, replaceFile, settlementFinisher } from "./pilot-settlement.mjs";
+import { randomUUID } from "node:crypto";
+import { hostRunIdPattern, publishHostRun } from "./host-wait.mjs";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -23,7 +34,7 @@ import {
   SeatMailCoordinator,
   takeModelMetrics,
 } from "@worldsim/decision-agent";
-import { CampaignRuntime, RuntimeMcpClient, createRuntimeServer, readMapSubstrate, runtimeMcpUrl } from "@worldsim/runtime";
+import { CampaignRuntime, regionalRosterSchema, RuntimeMcpClient, createRuntimeServer, readMapSubstrate, runtimeMcpUrl } from "@worldsim/runtime";
 import { readBaseline } from "./baseline.mjs";
 
 const { values } = parseArgs({
@@ -31,6 +42,8 @@ const { values } = parseArgs({
   options: {
     dir: { type: "string", default: ".local/pilot-1936" },
     quarters: { type: "string" },
+    "from-node": { type: "string" },
+    "export-node": { type: "boolean", default: false },
     rounds: { type: "string" },
     "months-per-turn": { type: "string" },
     countries: { type: "string" },
@@ -46,10 +59,22 @@ const { values } = parseArgs({
     "timeout-ms": { type: "string", default: "600000" },
     "mail-tail-ms": { type: "string" },
     resume: { type: "boolean", default: false },
+    "run-id": { type: "string" },
+    "decision-input": { type: "string" },
     "allow-offline-defaults": { type: "boolean", default: false },
     "activity-round": { type: "boolean", default: true },
     "include-political-seats": { type: "string", default: "none" },
     "max-political-per-country": { type: "string", default: "2" },
+    "political-review": { type: "boolean", default: false },
+    "political-fixture": { type: "string" },
+    "personnel-trial": { type: "boolean", default: false },
+    "verified-deputy": { type: "boolean", default: false },
+    "support-fixture": { type: "string" },
+    "regional-fixture": { type: "string" },
+    "regional-config": { type: "string" },
+    reviewer: { type: "string" },
+    "gm-actor": { type: "string" },
+    "mock-interrupt": { type: "string" },
     "political-model": { type: "string" },
     "activity-max-tool-steps": { type: "string", default: "3" },
     "api-format": { type: "string" },
@@ -65,15 +90,17 @@ const { values } = parseArgs({
 
 if (values.help) {
   process.stdout.write(
-    "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--rounds 2|--quarters 2] [--months-per-turn 1|2|3] [--countries DE,GB,FR,US] " +
+    "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--from-node .local/.../world-node-....json] [--export-node] [--rounds 2|--quarters 2] [--months-per-turn 1|2|3] [--countries DE,GB,FR,US] " +
     `[--llm-config <配置文件，默认 ${defaultLlmConfigPath}>] [--profiles <分席模型覆写 JSON>] ` +
     "[--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] " +
     "[--api-format auto|responses|chat_completions] [--gm-api-format auto|responses|chat_completions] [--stream true|false] " +
     "[--economy-version dynamic-market-v2|fixed-v1] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
-    "[--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
+    "[--political-review] [--personnel-trial [--verified-deputy]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
+    "[--regional-config <名册文件> | --mock-llm --regional-fixture full|demand] " +
+    "[--mock-llm --support-fixture withdraw|missed|delivered] [--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
     "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] [--mail-tail-ms 30000] " +
-    "[--resume] [--allow-offline-defaults] [--mock-llm] [--serve] [--serve-only] [--port 4140]\n" +
+    "[--resume] [--run-id <id>] [--decision-input compact|reference] [--allow-offline-defaults] [--mock-llm] [--serve] [--serve-only] [--port 4140]\n" +
     "环境变量：WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_API_KEY / WORLDSIM_LLM_KEY_FILE、WORLDSIM_LLM_MODEL、" +
     "WORLDSIM_GM_MODEL、WORLDSIM_LLM_API_FORMAT、WORLDSIM_LLM_STREAM、WORLDSIM_MAP_SUBSTRATE、WORLDSIM_HTTP_ORIGINS。\n",
   );
@@ -87,11 +114,15 @@ const concurrency = Number(values.concurrency);
 const maxToolSteps = Number(values["max-tool-steps"]);
 const activityMaxToolSteps = Number(values["activity-max-tool-steps"]);
 const maxPoliticalPerCountry = Number(values["max-political-per-country"]);
-const includePoliticalSeats = values["include-political-seats"];
+const policy = pilotOptions(values);
+const successionTrial = policy.fixture || policy.personnel;
+const includePoliticalSeats = successionTrial ? "all" : values["include-political-seats"];
 const timeoutMs = Number(values["timeout-ms"]);
 const engineTimeoutMs = 300_000;
 const mailTailMs = Number(values["mail-tail-ms"] ?? (values["mock-llm"] ? 0 : 30000));
 if (!Number.isSafeInteger(mailTailMs) || mailTailMs < 0 || mailTailMs > 300_000) throw new Error("--mail-tail-ms 须为 0..300000 整数");
+const inputProfile = values["decision-input"] ?? "compact";
+if (inputProfile !== "compact" && inputProfile !== "reference") throw new Error("--decision-input 须为 compact|reference");
 const gmMode = values["gm-mode"];
 const economyVersion = values["economy-version"];
 const validApiFormats = new Set(["chat_completions", "responses", "auto"]);
@@ -222,9 +253,38 @@ function startMockLlmServer() {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const { isResponses, isStream, sys, userObjects, hasTools, hasToolOutput } = parseMockPrompt(req, body);
 
-    if (sys.includes("常规活动轮")) {
+    const docket = userObjects.find(o => o.docket)?.docket;
+    if (docket && policy.fixture) {
+      sendMockReply(res, isResponses, isStream, body.model, {
+        id: "mock-political-" + docket.actor,
+        content: JSON.stringify(fixturePoliticalReply(docket, policy.fixture === "appoint")),
+      });
+      return;
+    }
+    if (userObjects.some(o => o.activity_briefing) || sys.startsWith("你是 WorldSimulator 每回合「常规活动轮")) {
       const ctx = userObjects.find(o => o.activity_briefing) ?? {};
       const b = ctx.activity_briefing ?? {};
+      if (policy.regional) {
+        sendMockReply(res, isResponses, isStream, body.model, {
+          id: "mock-regional-debate-" + b.seat_id, content: JSON.stringify(regionalActivity(b)),
+        });
+        return;
+      }
+      if (policy.support) {
+        const detail = b.seat_id === "support:US/firm" ? "赞同投资，反对任免提案，支出待正式授权。" : "赞同投资及任免提案，保留独立意见。";
+        sendMockReply(res, isResponses, isStream, body.model, {
+          id: "mock-debate-" + b.seat_id, content: JSON.stringify({ activity_status: "active", summary: detail,
+            items: [{ item_id: "stance", kind: "public_statement", title: "两项议题的意见", detail, visibility: "public" }] }),
+        });
+        return;
+      }
+      if (policy.fixture) {
+        const activity = fixtureInitiative(b);
+        if (activity) {
+          sendMockReply(res, isResponses, isStream, body.model, { id: "mock-initiative-" + b.seat_id, content: JSON.stringify(activity) });
+          return;
+        }
+      }
       const country = b.country ?? "DE";
       const targetExec = country === "DE" || country === "US"
         ? `government:${country}/${country}/head`
@@ -310,6 +370,18 @@ function startMockLlmServer() {
 
     const userContext = userObjects.find(o => o.briefing) ?? { briefing: {} };
     const seatId = userContext.briefing.seat_id ?? "government:DE/DE/head";
+    if (policy.regional) {
+      sendMockReply(res, isResponses, isStream, body.model, {
+        id: "mock-regional-" + seatId, content: JSON.stringify(regionalOrders(userContext.briefing)),
+      });
+      return;
+    }
+    if (policy.support) {
+      sendMockReply(res, isResponses, isStream, body.model, {
+        id: "mock-support-" + seatId, content: JSON.stringify(supportOrders(userContext.briefing, policy.support)),
+      });
+      return;
+    }
     const country = seatId.split(":")[1]?.split("/")[0] ?? "DE";
     const key = `${userContext.briefing.round_id ?? "r0"}:${seatId}`;
     const step = (seenSteps.get(key) ?? 0) + 1;
@@ -392,7 +464,9 @@ function summarizeFiscalMetrics(world, selectedCountries) {
 
 function normalizeSeatOverride(raw, mockLlm = false) {
   if (!raw || typeof raw !== "object") return {};
-  const { base_url, api_key_env, api_format, ...rest } = raw;
+  // Model overrides are not seat credentials, entitlements or alternate identities.
+  const { base_url, api_key_env, api_format, model, stream, store, role, objective, maxToolSteps } = raw;
+  const rest = Object.fromEntries(Object.entries({ model, stream, store, role, objective, maxToolSteps }).filter(([,v]) => v !== undefined));
   return {
     ...rest,
     ...(!mockLlm && base_url ? { baseUrl: base_url } : {}),
@@ -496,7 +570,7 @@ async function buildGmNonSeatNodeUpdate({
   gmModel,
   gmApiFormat,
   streamOverride,
-  timeoutMs,
+  timeoutMs, observe,
 }) {
   const snapshots = collectNonSeatCountrySnapshots(postWorld, prevWorld, countryCodes, simDate);
   let llmUpdates = {};
@@ -505,6 +579,7 @@ async function buildGmNonSeatNodeUpdate({
   if ((gmMode === "hybrid" || gmMode === "llm") && !mockLlm && snapshots.length > 0) {
     try {
       const reply = await callModel({
+        observe,
         baseUrl: llmBaseUrl,
         apiKey: llmApiKey,
         signal: AbortSignal.timeout(Math.min(timeoutMs, 180_000)),
@@ -605,7 +680,7 @@ function openPilotRuntimeServer(runtime, host, agentContext, mounted) {
     origins,
     observerToken: runtime.grantSpectator(host),
     agentContext,
-    allowObserverAgentContext: true,
+    allowObserverAgentContext: !policy.enabled && !runtime.adjudicationStatus(host, "main").config,
     ...(mounted ? { substrate: mounted.substrate } : {}),
   });
 }
@@ -686,7 +761,23 @@ async function main() {
     throw new Error("--api-format / --gm-api-format 须为 chat_completions|responses|auto");
   }
 
-  const { settings, world, date, profiles, provenance } = await readBaseline();
+  if (values["from-node"] && (values.resume || policy.offline || policy.roster || policy.personnel || monthsPerTurn !== undefined)) {
+    throw new Error("独立节点在新目录接续，沿用原名册与期长，不叠加模拟夹具或 --resume");
+  }
+  const imported = values["from-node"] && await readWorldNode(values["from-node"]);
+  if (imported?.handover?.requires_review && !policy.enabled) throw new Error("本节点须重新确认 --political-review");
+  if (imported?.settings?.economy_rules_version && imported.settings.economy_rules_version !== economyVersion) {
+    throw new Error("请选择与节点一致的经济版本");
+  }
+  const baseline = policy.regional ? regionalFixture() : policy.support ? supportFixture() : await readBaseline();
+  const { date } = baseline;
+  const settings = imported ? imported.settings : policy.roster ? { ...baseline.settings, regions: regionalRosterSchema.parse(JSON.parse(await readFile(policy.roster,"utf8"))) } : baseline.settings;
+  policy.regions = settings.regions;
+  const world = imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy) :
+    policy.fixture ? createPoliticalFixture(baseline.world) : baseline.world);
+  const profiles = { ...baseline.profiles, ...(policy.fixture && POLITICAL_FIXTURE.profiles),
+    ...(policy.personnel && personnelTrialProfiles(policy.verifiedDeputy)) };
+  const openingHash = await canonicalStateHash(world);
   const mockServer = mockLlm ? startMockLlmServer() : undefined;
   let llmBaseUrl;
   let llmApiKey;
@@ -721,6 +812,26 @@ async function main() {
 
   await mkdir(dirname(directory), { recursive: true });
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  const runId = values["run-id"] ?? randomUUID();
+  if (!hostRunIdPattern.test(runId)) throw new Error("--run-id 格式无效");
+  const hostRun = { run_id: runId };
+  const metricFile = join(directory, "seat-request-metrics.jsonl");
+  let metricTurn = 0;
+  let metricsUnavailable = false;
+  const recordMetric = metric => {
+    if (metricsUnavailable) return;
+    try {
+      appendFileSync(metricFile, JSON.stringify({ run_id: runId, input_profile: inputProfile, ...metric,
+        ...((policy.regions || policy.personnel) && { turn: metricTurn, ...(metric.kind === "model" && { request_id: randomUUID() }) }) }) + "\n", { mode: 0o600 });
+    } catch {
+      metricsUnavailable = true;
+      process.stderr.write("[pilot] 席位请求计量无法写入，本次推演继续。\n");
+    }
+  };
+  const observeGm = phase => policy.regions || policy.personnel ? observation =>
+    recordMetric({ role: "gm", seat: "GM", phase, kind: "model", ...observation }) : undefined;
+  await publishHostRun(directory, hostRun, { status: "running" });
+  process.stderr.write(`[pilot] run_id=${runId}\n`);
 
   let webResearch;
   if (values["enable-search"]) {
@@ -738,28 +849,30 @@ async function main() {
     agentContext,
   } = createPilotContextProvider(directory);
 
-  const runtime = new CampaignRuntime(join(directory, "campaign.sqlite"), undefined, undefined, mounted);
+  const runtime = new CampaignRuntime(join(directory, "campaign.sqlite"), undefined, undefined, mounted, { separateSessions: true });
   const resuming = Boolean(values.resume);
   const host = resuming
     ? JSON.parse(await readFile(join(directory, "credentials.json"), "utf8")).host
-    : runtime.initialize(monthsPerTurn === undefined ? settings : { ...settings, months_per_turn: monthsPerTurn }, world, date);
+    : imported ? runtime.importNode(imported) : runtime.initialize({ ...settings, economy_rules_version: economyVersion, months_per_turn: monthsPerTurn ?? (policy.regional ? 1 : policy.support ? 2 : 3) }, world, date);
   const existingTokens = resuming
     ? JSON.parse(await readFile(join(directory, "seat-tokens.json"), "utf8"))
     : undefined;
   const { server, close } = openPilotRuntimeServer(runtime, host, agentContext, mounted);
 
   const atlasSeats = runtime.atlasView(host, "main").seats;
-  const allExecutiveSeats = atlasSeats.filter(s => s.seat_id.startsWith("government:"));
-  const aiCountrySet = new Set(allExecutiveSeats.map(s => s.seat_id.slice("government:".length).split("/")[0]));
+  const prefix = policy.regional ? "central:" : policy.support ? "support:" : "government:";
+  const allExecutiveSeats = atlasSeats.filter(s => s.seat_id.startsWith(prefix));
+  const aiCountrySet = new Set(allExecutiveSeats.map(s => s.seat_id.slice(prefix.length).split("/")[0]));
   const gmManagedCountries = Object.keys(world.government?.countries ?? {})
     .filter(code => !aiCountrySet.has(code))
     .sort();
-  const countryFilter = values.countries
-    ? new Set(values.countries.split(",").map(s => s.trim().toUpperCase()).filter(Boolean))
+  const countries = successionTrial ? "SU" : values.countries;
+  const countryFilter = countries
+    ? new Set(countries.split(",").map(s => s.trim().toUpperCase()).filter(Boolean))
     : undefined;
 
   const selectedSeats = allExecutiveSeats.filter(s => {
-    const code = s.seat_id.slice("government:".length).split("/")[0];
+    const code = s.seat_id.slice(prefix.length).split("/")[0];
     return !countryFilter || (code && countryFilter.has(code));
   });
   if (selectedSeats.length === 0) throw new Error("未匹配到任何可执行国家席位");
@@ -768,8 +881,8 @@ async function main() {
   const seatOperators = {};
   const agentSeats = [];
   for (const seat of selectedSeats) {
-    const code = seat.seat_id.slice("government:".length).split("/")[0];
-    const office = seat.seat_id.slice(`government:${code}/`.length);
+    const code = seat.seat_id.slice(prefix.length).split("/")[0];
+    const office = seat.seat_id.slice(prefix.length + code.length + 1);
     const operatorId = `pilot-agent/${seat.seat_id.replace(/\s+/gu, "_")}`;
     const token = resuming
       ? existingTokens?.[seat.seat_id]
@@ -806,6 +919,7 @@ async function main() {
         Number(b.political_kind === "party") - Number(a.political_kind === "party") || a.seat_id.localeCompare(b.seat_id),
       );
       for (const seat of sorted.slice(0, cap)) {
+        if (successionTrial && !Object.hasOwn(POLITICAL_FIXTURE.profiles, seat.seat_id)) continue;
         const actorKey = seat.seat_id.slice("actor:".length);
         const token = resuming
           ? existingTokens?.[seat.seat_id]
@@ -827,11 +941,26 @@ async function main() {
     }
   }
 
+  // All representatives have an address for incoming mail. Only the GM's selection is dispatched.
+  const regionalSeats = (policy.regions ?? []).flatMap(region => region.slots.map(slot => {
+    const id = slot.seat_id;
+    const operator = `pilot-agent/${id.replace(/\s+/gu, "_")}`;
+    const token = resuming ? existingTokens?.[id] : runtime.bindSeat(host, "main", id, operator, "ai_agent").active_session_token;
+    if (!token) throw new Error("恢复模式缺少地方席位凭证 " + id);
+    seatTokens[id] = token;
+    seatOperators[id] = operator;
+    return { id, token, country: region.country, role: slot.role, objective: slot.trigger,
+      ...normalizeSeatOverride(profileOverrides[id], mockLlm) };
+  }));
+  const regionalIds = new Set(regionalSeats.map(s => s.id));
+  const capacitySeats = [...agentSeats, ...regionalSeats];
+  if (policy.regions) for (const seat of [...capacitySeats, ...politicalAgentSeats]) seat.regional = true;
   const allActivitySeats = [
-    ...agentSeats.map(s => ({ ...s, maxToolSteps: activityMaxToolSteps })),
+    ...capacitySeats.map(s => ({ ...s, maxToolSteps: activityMaxToolSteps })),
     ...politicalAgentSeats,
   ];
 
+  await checkPilotConfig(directory, resuming, policy, allActivitySeats, economyVersion);
   if (!resuming) {
     await writeFile(join(directory, "credentials.json"), JSON.stringify({ host }) + "\n", { mode: 0o600 });
     await writeFile(join(directory, "seat-tokens.json"), JSON.stringify(seatTokens, null, 2) + "\n", { mode: 0o600 });
@@ -841,90 +970,140 @@ async function main() {
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  if (values.serve) {
+  if (values.serve || policy.live) {
     process.stderr.write(`[pilot] runtime & agent-context viewer listening on ${baseUrl} (mcp: ${baseUrl}/mcp)\n`);
   }
   const gm = new RuntimeMcpClient(runtimeMcpUrl(baseUrl), host, "pilot-gm");
+  runtime.startHostRun(host, "main", runId);
   await gm.connect();
+  hostRun.mcp = `${baseUrl}/mcp`;
+  const initialHostEvents = await runtime.waitForHostEvents(host, "main", { run_id: runId, timeout_ms: 0 });
+  if (initialHostEvents.cursor) hostRun.cursor = { ...initialHostEvents.cursor, question_after: 0, events: [] };
+  await publishHostRun(directory, hostRun, { status: "running" });
+
+  async function publishTerminalState(status) {
+    const page = await runtime.waitForHostEvents(host, "main", { run_id: runId, timeout_ms: 0 });
+    const cursor = page.cursor && { ...page.cursor, question_after: 0, events: [] };
+    await publishHostRun(directory, hostRun, {
+      status, ...runtime.hostInboxState(host, "main"), cursor, phases: page.phases, milestones: page.milestones,
+    });
+  }
 
   const oocStore = new OocFeedbackStore(oocFeedbackPath);
   const unmappedStore = new UnmappedOrdersStore(unmappedPath);
   const quarterReports = [];
-  const selectedSet = new Set(agentSeats.map(s => s.id));
-  async function publishSettlementDrafts(nodeHash) {
-    const drafts = (await gm.call("gm_list_delivery_drafts", { branch: "main" }))
-      .filter(d => ["draft", "approved"].includes(d.state) && selectedSet.has(d.seat_id) &&
-        d.base_node_hash === nodeHash && ["receipt", "narrative"].includes(d.kind));
-    const reference = ({ draft_id, version, digest }) => ({ draft_id, version, digest });
-    const pending = drafts.filter(d => d.state === "draft").map(reference);
-    if (pending.length) await gm.call("gm_approve_delivery", { versions: pending });
-    if (drafts.length) await gm.call("gm_deliver", { versions: drafts.map(reference) });
-  }
   const selectedCountries = [...new Set(agentSeats.map(s => s.country))].sort();
+  try {
+    const desk = createPilotHost({ runtime, host, gm, policy, seats: allActivitySeats, directory, timeoutMs, recordAttempts });
+    await desk.configure();
 
-  const gmUpdatesPath = join(directory, "gm-non-seat-updates.jsonl");
-  const gmUpdatesByQuarter = new Map();
-  if (resuming && existsSync(gmUpdatesPath)) {
-    for (const line of (await readFile(gmUpdatesPath, "utf8")).split(/\r?\n/u).filter(Boolean)) {
-      const rec = JSON.parse(line);
-      gmUpdatesByQuarter.set(rec.quarter, rec.countries ?? []);
+    async function refreshBindings() {
+      if (!policy.enabled) return;
+      const { roster } = await desk.status();
+      for (const seat of allActivitySeats) {
+        const binding = roster.find(row => row.seat_id === seat.id);
+        const operator = `pilot-agent/${seat.id.replace(/\s+/gu, "_")}`;
+        if (!binding || binding.operator_id !== operator || binding.operator_type !== "ai_agent") {
+          throw new Error("席位已被撤回或更换操作者，暂停旧调度 " + seat.id);
+        }
+        try {
+          if (runtime.seatContext(seat.token).seat_id !== seat.id) throw new Error("席位凭证不符");
+        } catch (error) {
+          if (binding.active !== false || !seat.id.startsWith("government:")) throw error;
+          const next = runtime.bindSeat(host, "main", seat.id, operator, "ai_agent");
+          seat.token = seatTokens[seat.id] = next.active_session_token;
+          const executive = agentSeats.find(row => row.id === seat.id);
+          executive.token = seat.token;
+          await replaceFile(join(directory, "seat-tokens.json"), JSON.stringify(seatTokens, null, 2) + "\n");
+        }
+      }
+      await desk.drafts(d => ["government", "authority", "correction", "handover", "invitation"].includes(d.kind));
     }
-  }
 
-  let completedTurns = 0;
-  if (resuming) {
-    const timeline = (await gm.call("list_timeline")).filter(n => n.branch === "main").sort((a, b) => a.tick - b.tick);
-    completedTurns = Math.max(0, ...timeline.map(n => n.tick));
-    const replayedNodes = completedTurns > 0 ? await gm.call("verify_replay", { branch: "main" }, undefined, engineTimeoutMs) : [];
-    const stateHashByNode = new Map(replayedNodes.map(r => [r.node_hash, r.state_hash]));
-    const latestSettlement = timeline.find(n => n.tick === completedTurns);
-    if (completedTurns > 0 && latestSettlement) await publishSettlementDrafts(latestSettlement.node_hash);
-    const existingActRounds = await gm.call("gm_list_activity_rounds", { branch: "main" });
-    for (let prevQ = 1; prevQ <= completedTurns; prevQ++) {
-      const node = timeline.find(n => n.tick === prevQ);
-      if (!node) continue;
-      const chronicle = await gm.call("read_chronicle", { node_hash: node.node_hash });
-      const bundle = chronicle?.archive?.bundle;
-      const subs = chronicle?.archive?.submissions ?? [];
-      const actRound = existingActRounds.find(r => r.turn === prevQ);
-      const gmCountries = gmUpdatesByQuarter.get(prevQ);
-      quarterReports.push({
-        quarter: prevQ,
-        round_id: chronicle?.archive?.round_id ?? bundle?.round_id ?? node.node_hash,
-        sim_date: node.sim_date,
-        state_hash: stateHashByNode.get(node.node_hash) ?? node.node_hash,
-        ...(actRound ? {
-          activity_round: {
-            activity_round_id: actRound.activity_round_id,
-            participants: actRound.seats.length,
-            active_seats: actRound.stats?.active_seats ?? actRound.submitted_seats.length,
-            quiet_seats: actRound.stats?.quiet_seats ?? 0,
-            failed_seats: Math.max(0, actRound.seats.length - actRound.submitted_seats.length),
-            public_statements: actRound.stats?.public_statements ?? 0,
-            direct_messages: actRound.stats?.direct_messages ?? 0,
-            gm_initiatives: actRound.stats?.gm_initiatives ?? 0,
-            relayed_messages: actRound.seats.length,
-          },
-        } : {}),
-        submitted_seats: subs.filter(s => s.decision?.submission_status !== "offline_default").length,
-        failed_seats: subs.filter(s => s.decision?.submission_status === "offline_default").length,
-        translated_commands: bundle?.commands?.length ?? 0,
-        unmapped_orders: unmappedStore.readAll({ roundId: chronicle?.archive?.round_id ?? bundle?.round_id }).length,
-        fiscal: prevQ === completedTurns ? summarizeFiscalMetrics(await gm.call("query_world_slice", { branch: "main" }).then(r => r.snapshot), selectedCountries) : {},
-        ...(gmCountries ? { gm_non_seat_updates: gmCountries } : {}),
-      });
-    }
-    if (completedTurns > 0) {
+    const finishSettlement = settlementFinisher({
+      directory, runtime, host, gm, seats: capacitySeats, drafts: desk.drafts, interrupt: policy.interrupt,
+      fiscal: snapshot => summarizeFiscalMetrics(snapshot, selectedCountries), unmappedStore, modelMetrics: takeModelMetrics,
+      usage: policy.regions && (async ({ regional, submissions }, turn) => {
+        const { rows, missing } = await readUsage(metricFile, turn);
+        return regionalUsage({ turn, regions: policy.regions, plan: regional, submissions, rows,
+          missing: metricsUnavailable || missing, mock: mockLlm, external: policy.live });
+      }),
+      gmUpdate: (quarter, simDate, postWorld, prevWorld) => gmManagedCountries.length ? buildGmNonSeatNodeUpdate({
+        quarter, simDate, postWorld, prevWorld, countryCodes: gmManagedCountries, observe: observeGm("summary"),
+        gmMode, mockLlm, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, streamOverride, timeoutMs,
+      }) : undefined,
+      async collectFeedback(eligible, committed, headNode, roundId) {
+        if (!values["ooc-feedback"]) return [];
+        await runConcurrent(eligible, concurrency, async s => {
+          const seatCtx = runtime.seatContext(s.token);
+          const collect = async context => {
+            try {
+              await collectOocFeedback({
+                observe: policy.regions ? obs => recordMetric({ kind: "model", seat: s.id, phase: "feedback", ...obs }) : undefined,
+                baseUrl: s.baseUrl ?? llmBaseUrl,
+                apiKey: s.apiKey ?? (s.apiKeyEnv ? process.env[s.apiKeyEnv]?.trim() : undefined) ?? llmApiKey,
+                model: s.model ?? llmModel,
+                apiFormat: s.apiFormat ?? apiFormat,
+                ...(s.stream !== undefined ? { stream: s.stream } : streamOverride !== undefined ? { stream: streamOverride } : {}),
+                ...(s.store !== undefined ? { llmStore: s.store } : {}),
+                timeoutMs: Math.min(timeoutMs, 180_000),
+                store: oocStore,
+                context,
+              });
+            } catch {
+              oocStore.recordFailure(context);
+            }
+          };
+          try {
+            const { settlements, ...receipt } = runtime.readReceipt(s.token, committed.node_hash);
+            const context = {
+              campaign_id: seatCtx.campaign_id,
+              participant_id: seatCtx.participant_id,
+              seat_id: s.id,
+              country: s.country,
+              role: s.role,
+              round_id: roundId,
+            };
+            oocStore.defer({
+              ...context, sim_date: committed.sim_date, order_sim_date: headNode.sim_date, stage: "post_turn", receipt_summary: receipt,
+            });
+          } catch {
+            oocStore.recordFailure({ seat_id: s.id, round_id: roundId, stage: "post_turn" });
+          }
+          for (const job of oocStore.pending()) {
+            if (job.seat_id === s.id && job.campaign_id === seatCtx.campaign_id && job.participant_id === seatCtx.participant_id) {
+              await collect(job);
+            }
+          }
+        });
+        return oocStore.readAll({ roundId }).map(({ seat_id, stage, feedback_id }) => ({ seat_id, stage, feedback_id }));
+      },
+    });
+
+    const startingTick = resuming ? Math.min(...runtime.timeline(host).map(node => node.tick)) : world.tick;
+    let completedTurns = startingTick;
+    if (resuming) {
+      await refreshBindings();
+      // Replay follows ancestors of the current head, excluding withdrawn paths. Several
+      // government nodes may share a tick with a single economic settlement.
+      const replay = await gm.call("verify_replay", { branch: "main" }, undefined, engineTimeoutMs);
+      const activity = await gm.call("gm_list_activity_rounds", { branch: "main" });
+      for (const entry of replay.slice(1)) {
+        if (!runtime.chronicle(host, entry.node_hash).archive?.bundle) continue;
+        const node = runtime.readArchivedNode(host, "main", entry.node_hash);
+        metricTurn = completedTurns = node.snapshot.tick;
+        const report = activityReport(activity.find(r => r.turn === completedTurns && r.state === "closed"));
+        quarterReports.push(await finishSettlement(node, report, { recover: true }));
+      }
       process.stderr.write(`[pilot] resumed existing campaign with ${completedTurns} committed round(s)\n`);
     }
-  }
 
-  try {
     async function recordAttempts(phase, roundId, attempt, outcomes) {
       if (!outcomes.length) return;
       const rows = outcomes.map(result => JSON.stringify({
         phase, round_id: roundId, seat_id: result.seat, attempt, status: result.status,
         ...(result.decision_status ? { decision_status: result.decision_status } : {}),
+        ...(result.skill_uses?.length ? { skill_uses: result.skill_uses } : {}),
         ...(result.failure ? { failure: result.failure } : {}),
       }));
       await appendFile(join(directory, "seat-attempts.jsonl"), rows.join("\n") + "\n", { mode: 0o600 });
@@ -935,51 +1114,58 @@ async function main() {
 
     async function checkPendingDecisions(roundId) {
       const { round } = await gm.call("round_status", { branch: "main" });
-      if (!round || round.round_id !== roundId) throw new Error("无法核对本轮正式收单状态");
+      if (!round || round.round_id !== roundId) throw Object.assign(new Error("无法核对本轮正式收单状态"), {
+        code: "ERR_STALE_ROUND",
+      });
       const pending = round.states.filter(s => s.status === "pending");
       if (!round.frozen && !values["allow-offline-defaults"] && pending.length >= Math.min(2, round.states.length) && pending.length) {
+        await publishTerminalState("pilot_paused");
         throw new Error(`正式收单暂停冻结：${pending.length}/${round.states.length} 席未交单。可在截止前续跑未交单席，或由主持确认按缺省结算。`);
       }
       return round.states.length - pending.length;
     }
 
-    for (let q = completedTurns + 1; q <= rounds; q++) {
+    function trialNotes() {
+      const head = runtime.worldView(host,"main");
+      return personnelNotes(head.snapshot,head.sim_date,runtime.worksPayments(host,"main"));
+    }
+    const mailRoster = allActivitySeats;
+    async function runTurn(q) {
+      const allocation = await desk.schedule();
+      const participating = seat => !regionalIds.has(seat.id) || allocation?.active.includes(seat.id);
+      const agentSeats = capacitySeats.filter(participating);
+      const allActivitySeats = mailRoster.filter(participating);
+      await refreshBindings();
       let activitySummary;
       if (values["activity-round"]) {
-        const existingActRounds = resuming ? await gm.call("gm_list_activity_rounds", { branch: "main" }) : [];
-        const existingClosed = existingActRounds.find(r => r.turn === q && r.state === "closed");
+        const existingActRounds = resuming || policy.enabled ? await gm.call("gm_list_activity_rounds", { branch: "main" }) : [];
+        const sameTurn = r => r.turn === q && (!allocation || r.base_node_hash === allocation.request.base_node_hash);
+        const existingClosed = existingActRounds.find(r => sameTurn(r) && r.state === "closed");
         if (existingClosed) {
-          activitySummary = {
-            activity_round_id: existingClosed.activity_round_id,
-            participants: existingClosed.seats.length,
-            active_seats: existingClosed.stats?.active_seats ?? existingClosed.submitted_seats.length,
-            quiet_seats: existingClosed.stats?.quiet_seats ?? 0,
-            failed_seats: Math.max(0, existingClosed.seats.length - existingClosed.submitted_seats.length),
-            public_statements: existingClosed.stats?.public_statements ?? 0,
-            direct_messages: existingClosed.stats?.direct_messages ?? 0,
-            gm_initiatives: existingClosed.stats?.gm_initiatives ?? 0,
-            relayed_messages: existingClosed.seats.length,
-          };
+          activitySummary = activityReport(existingClosed);
           process.stderr.write(
-            `[pilot] R${q}/${rounds}: resuming past already-closed activity round (${activitySummary.active_seats}/${activitySummary.participants})\n`,
+            `[pilot] R${q}/${startingTick + rounds}: resuming past already-closed activity round (${activitySummary.active_seats}/${activitySummary.participants})\n`,
           );
         } else {
-          process.stderr.write(`[pilot] R${q}/${rounds}: activity round starting (${allActivitySeats.length} seats)\n`);
-          const actRound = existingActRounds.find(r => r.turn === q && r.state === "open") ?? await gm.call("gm_open_activity_round", {
+          process.stderr.write(`[pilot] R${q}/${startingTick + rounds}: activity round starting (${allActivitySeats.length} seats)\n`);
+          const actRound = existingActRounds.find(r => sameTurn(r) && r.state === "open") ?? await gm.call("gm_open_activity_round", {
             branch: "main",
             seat_ids: allActivitySeats.map(s => s.id),
             deadline: new Date(Date.now() + Math.max(timeoutMs * 4, 2_400_000)).toISOString(),
-            auto_deliver: true,
+            auto_deliver: !policy.live,
+            ...(policy.personnel && { notes: trialNotes() }),
           });
+          if (policy.live) await desk.drafts(d => d.round_id === actRound.activity_round_id && d.kind === "activity");
           if (Date.now() < Date.parse(actRound.deadline)) {
             const activityMail = new SeatMailCoordinator({
               host: gm, runtime: baseUrl, branch: "main", baseUrl: llmBaseUrl, apiKey: llmApiKey, model: llmModel, apiFormat,
               stream: streamOverride, timeoutMs, phase: "activity", phaseId: actRound.activity_round_id, deadline: actRound.deadline,
-              finishAfterMs: mailTailMs,
+              finishAfterMs: mailTailMs, consultation: policy.live, inputProfile, recordMetric,
               feedbackFile: values["ooc-feedback"] ? oocFeedbackPath : undefined,
-            }, allActivitySeats);
+            }, mailRoster);
             await activityMail.run(async () => {
-              const activityResults = await runActivityRound({
+              const activityOptions = {
+                politicalAdjudication: policy.enabled,
                 runtime: baseUrl,
                 branch: "main",
                 baseUrl: llmBaseUrl,
@@ -993,10 +1179,20 @@ async function main() {
                 workspaceBaseDir,
                 enableTools: true,
                 maxToolSteps: activityMaxToolSteps,
-                mail: activityMail,
+                mail: activityMail, inputProfile, recordMetric,
                 ...(webResearch ? { webResearch } : {}),
-              }, allActivitySeats);
+              };
+              const participants = allActivitySeats.filter(s => !actRound.submitted_seats.includes(s.id));
+              const activityResults = await runActivityRound(activityOptions, participants);
               await recordAttempts("activity", actRound.activity_round_id, 1, activityResults);
+              if (policy.live && Date.now() < Date.parse(actRound.deadline)) {
+                const missing = participants.filter(seat => activityResults.some(r => r.seat === seat.id && r.status === "failed" &&
+                  r.failure.stage === "model" && ["timeout","transport_disconnect","provider_rate_limit"].includes(r.failure.category)));
+                if (missing.length) {
+                  const retry = await runActivityRound(activityOptions, missing);
+                  await recordAttempts("activity", actRound.activity_round_id, 2, retry);
+                }
+              }
             });
           }
           const closed = await gm.call("gm_close_activity_round", {
@@ -1028,12 +1224,24 @@ async function main() {
             relayed_messages: closed.relayed_messages,
           };
           process.stderr.write(
-            `[pilot] R${q}/${rounds}: activity round done (active=${activitySummary.active_seats}, quiet=${activitySummary.quiet_seats}, failed=${activitySummary.failed_seats}, relayed=${activitySummary.relayed_messages})\n`,
+            `[pilot] R${q}/${startingTick + rounds}: activity round done (active=${activitySummary.active_seats}, quiet=${activitySummary.quiet_seats}, failed=${activitySummary.failed_seats}, relayed=${activitySummary.relayed_messages})\n`,
           );
         }
       }
 
-      const existingStatus = resuming ? await gm.call("round_status", { branch: "main" }) : { round: null };
+      if (policy.enabled) {
+        await desk.politics(q, {
+          runtime: baseUrl, branch: "main", baseUrl: llmBaseUrl, apiKey: llmApiKey,
+          model: llmModel, apiFormat, stream: streamOverride, timeoutMs, concurrency,
+          memoryPath: join(directory, "agent-memory.sqlite"), workspaceBaseDir, inputProfile, recordMetric,
+          maxToolSteps, finishAfterMs: mailTailMs, feedbackFile: values["ooc-feedback"] ? oocFeedbackPath : undefined,
+        });
+        if (allocation && (await desk.status()).node_hash !== allocation.request.base_node_hash) return false;
+        await refreshBindings();
+        await desk.drafts(d => d.round_id === null && d.kind === "narrative" && d.payload.case_notice);
+      }
+
+      const existingStatus = await gm.call("round_status", { branch: "main" });
       let planRoundId;
       let roundDeadline;
       let roundFrozen = false;
@@ -1045,31 +1253,21 @@ async function main() {
         const pendingIds = new Set(existingStatus.round.states.filter(s => s.status === "pending").map(s => s.seat_id));
         dispatchSeats = agentSeats.filter(s => pendingIds.has(s.id));
         process.stderr.write(
-          `[pilot] R${q}/${rounds}: resuming existing decision round (frozen=${roundFrozen}, pending=${dispatchSeats.length}/${agentSeats.length})\n`,
+          `[pilot] R${q}/${startingTick + rounds}: resuming existing decision round (frozen=${roundFrozen}, pending=${dispatchSeats.length}/${agentSeats.length})\n`,
         );
       } else {
-        const plan = await gm.call("gm_prepare_round", {
+        const existingPlan = await gm.call("gm_get_preparation", { branch: "main" });
+        const plan = existingPlan && ["preparing", "locked"].includes(existingPlan.state)
+          ? existingPlan : await gm.call("gm_prepare_round", {
           branch: "main",
           seat_ids: agentSeats.map(s => s.id),
         });
         planRoundId = plan.round_id;
         await gm.call("gm_lock_round_base", { round_id: planRoundId });
-        const allPendingDrafts = (await gm.call("gm_list_delivery_drafts", { branch: "main" }))
-          .filter(d => d.state === "draft" && selectedSet.has(d.seat_id));
-        const preBriefingDrafts = allPendingDrafts
-          .filter(d => d.round_id === null)
-          .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
-        if (preBriefingDrafts.length > 0) {
-          await gm.call("gm_approve_delivery", { versions: preBriefingDrafts });
-          await gm.call("gm_deliver", { versions: preBriefingDrafts });
-        }
-        const drafts = allPendingDrafts
-          .filter(d => d.round_id === planRoundId)
-          .map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
-        if (drafts.length > 0) {
-          await gm.call("gm_approve_delivery", { versions: drafts });
-          await gm.call("gm_deliver", { versions: drafts });
-        }
+        const invited = new Set(agentSeats.map(s => s.id));
+        await desk.drafts(d => d.round_id === null && invited.has(d.seat_id) && (!policy.enabled ||
+          ["invitation", "handover", "government", "correction", "authority"].includes(d.kind)));
+        await desk.drafts(d => d.round_id === planRoundId && invited.has(d.seat_id));
         const deadlineIso = new Date(Date.now() + Math.max(timeoutMs * 4, 2_400_000)).toISOString();
         roundDeadline = Date.parse(deadlineIso);
         await gm.call("gm_open_intake", {
@@ -1085,12 +1283,13 @@ async function main() {
         const mail = new SeatMailCoordinator({
           host: gm, runtime: baseUrl, branch: "main", baseUrl: llmBaseUrl, apiKey: llmApiKey, model: llmModel, apiFormat,
           stream: streamOverride, timeoutMs, phase: "decision", phaseId: planRoundId, deadline: new Date(roundDeadline).toISOString(),
-          finishAfterMs: mailTailMs,
+          finishAfterMs: mailTailMs, consultation: policy.live, inputProfile, recordMetric,
           feedbackFile: values["ooc-feedback"] ? oocFeedbackPath : undefined,
-        }, allActivitySeats);
+        }, mailRoster);
         decisionResults = await mail.run(async () => {
           if (!dispatchSeats.length) return [];
           const decisionOptions = {
+            politicalAdjudication: policy.enabled,
             runtime: baseUrl,
             branch: "main",
             baseUrl: llmBaseUrl,
@@ -1104,7 +1303,7 @@ async function main() {
             workspaceBaseDir,
             enableTools: true,
             maxToolSteps,
-            mail,
+            mail, inputProfile, recordMetric,
             gmManagedCountries,
             diplomacyCounterparties,
             ...(webResearch ? { webResearch } : {}),
@@ -1118,7 +1317,7 @@ async function main() {
           if (failedResults.length > 0 && Date.now() < roundDeadline) {
             const failedSeats = dispatchSeats.filter(s => failedResults.some(f => f.seat === s.id));
             process.stderr.write(
-              `[pilot] R${q}/${rounds}: retrying ${failedSeats.length} transient decision failure(s): ${failedResults.map(f => `${f.seat}(${f.failure.category})`).join(", ")}\n`,
+              `[pilot] R${q}/${startingTick + rounds}: retrying ${failedSeats.length} transient decision failure(s): ${failedResults.map(f => `${f.seat}(${f.failure.category})`).join(", ")}\n`,
             );
             const retried = await runDecisionAgents(decisionOptions, failedSeats);
             await recordAttempts("decision", planRoundId, 2, retried);
@@ -1132,14 +1331,26 @@ async function main() {
       const submittedCount = await checkPendingDecisions(planRoundId);
       const failedAfterRetryCount = decisionResults.filter(r => r.status === "failed").length;
       process.stderr.write(
-        `[pilot] R${q}/${rounds}: decision round done (submitted=${submittedCount}/${agentSeats.length}, failed=${failedAfterRetryCount})\n`,
+        `[pilot] R${q}/${startingTick + rounds}: decision round done (submitted=${submittedCount}/${agentSeats.length}, failed=${failedAfterRetryCount})\n`,
       );
 
-      await gm.call("freeze_round", { branch: "main", close_deferred: true, close_absent: true });
+      if (!roundFrozen) await gm.call("freeze_round", { branch: "main", close_deferred: true, close_absent: true });
       const frozenInput = await gm.call("get_frozen_submissions", { branch: "main" });
       const headNode = await gm.call("query_world_slice", { branch: "main" });
 
-      let { bundle, unmapped } = await adjudicateFrozenRound({
+      const docket = policy.enabled && await desk.status();
+      const prior = docket && !docket.review?.stale && docket.review;
+      const skills = ["gm-turn-adjudication", "gm-economy-audit"];
+      const hasSupport = frozenInput.submissions.some(({ decision }) => decision.items.some(item =>
+        ["RecordSupport","ReserveCommitment","PayCommitment","ReleaseCommitment","RecordOutreach"].includes(item.structured?.op_type)));
+      if (docket && (hasSupport || docket.cases.some(c => !c.stale && (["open", "refer", "defer"].includes(c.action) ||
+          c.sources.some(s => s.turn === q && (s.phase === "activity" || ["case", "report"].includes(s.intent?.kind ?? s.suggestion?.kind))))))) {
+        skills.push("gm-politics-diplomacy");
+      }
+      const checklist = policy.enabled && !prior && await desk.prepare("initial", skills);
+      if (policy.enabled && !prior && !checklist) return false;
+      let { bundle } = prior || await adjudicateFrozenRound({
+        politicalAdjudication: policy.enabled,
         world: headNode.snapshot,
         input: frozenInput,
         seatOperators,
@@ -1154,6 +1365,7 @@ async function main() {
             apiKey: llmApiKey,
             model: gmModel,
             apiFormat: gmApiFormat,
+            observe: observeGm("translation"),
             ...(streamOverride !== undefined ? { stream: streamOverride } : {}),
             timeoutMs,
           }
@@ -1161,12 +1373,13 @@ async function main() {
         unmappedStore,
       });
 
-      let unmappedCount = unmapped.length;
-      let preview = await gm.call("simulate_turn", { bundle }, undefined, engineTimeoutMs);
+      if (checklist) bundle = desk.attach(bundle, checklist);
+      let preview = prior ? { kind: "valid", ...prior } : await gm.call("simulate_turn", { bundle }, undefined, engineTimeoutMs);
       while (preview.kind === "validation" && preview.command_id) {
         const badCmdId = preview.command_id;
         const badCmd = bundle.commands.find(c => c.cmd_id === badCmdId);
-        if (!badCmd) break;
+        // 独立事件可能是其他裁定的证据，不能只删去事件继续批准关联付款。
+        if (!badCmd || badCmd.source_type === "scenario_event") break;
         const omitted = new Set([badCmdId]);
         let expanded;
         do {
@@ -1182,9 +1395,11 @@ async function main() {
         const rulings = bundle.rulings.map(r => {
           if (!r.command_ids.some(id => omitted.has(id))) return r;
           const remaining = r.command_ids.filter(id => !omitted.has(id));
-          return remaining.length > 0
-            ? { ...r, command_ids: remaining }
-            : { ...r, outcome: "deferred", authority_basis: `命令校验未通过 (${preview.code}): ${preview.message}`, command_ids: [] };
+          const omittedIds = r.command_ids.filter(id => omitted.has(id));
+          const reason = `剔除命令 ${omittedIds.join("、")}。校验未通过 ${badCmdId} (${preview.code}) ${preview.message}`;
+          if (remaining.length) return { ...r, command_ids: remaining, authority_basis: r.authority_basis + "。" + reason };
+          const { quantity_cap, requested_qty, quantity_unit, ...deferred } = r;
+          return { ...deferred, outcome: "deferred", authority_basis: reason, command_ids: [] };
         });
         unmappedStore.append({
           round_id: plan.round_id,
@@ -1196,7 +1411,7 @@ async function main() {
           reason: `引擎命令校验拒收: ${preview.code} (${preview.message})`,
           created_at: new Date().toISOString(),
         });
-        unmappedCount++;
+        process.stderr.write(`[pilot] R${q} 校验退回 ${omitted.size} 条关联命令\n`);
         bundle = { ...bundle, commands, rulings };
         preview = await gm.call("simulate_turn", { bundle }, undefined, engineTimeoutMs);
       }
@@ -1204,130 +1419,66 @@ async function main() {
         throw new Error(`第 ${q} 回合试跑失败 (${preview.kind}): ${preview.message}`);
       }
 
-      const committed = await gm.call("commit_turn", { branch: "main", bundle_digest: preview.bundle_digest });
+      const digest = policy.enabled ? await desk.sign(skills) : preview.bundle_digest;
+      if (!digest) return false;
+      const committed = await gm.call("commit_turn", { branch: "main", bundle_digest: digest });
+      policy.interrupt("after-commit");
       const replay = await gm.call("verify_replay", { branch: "main" }, undefined, engineTimeoutMs);
       if (replay.at(-1)?.state_hash !== committed.state_hash) {
         throw new Error(`第 ${q} 回合重放哈希不一致`);
       }
 
-      const postWorld = (await gm.call("query_world_slice", { branch: "main" })).snapshot;
-      let gmNodeUpdate;
-      if (gmManagedCountries.length > 0) {
-        gmNodeUpdate = await buildGmNonSeatNodeUpdate({
-          quarter: q,
-          simDate: committed.sim_date,
-          postWorld,
-          prevWorld: headNode.snapshot,
-          countryCodes: gmManagedCountries,
-          gmMode,
-          mockLlm: Boolean(values["mock-llm"]),
-          llmBaseUrl,
-          llmApiKey,
-          gmModel,
-          gmApiFormat,
-          streamOverride,
-          timeoutMs,
-        });
-        await gm.call("render_reports", { node_hash: committed.node_hash, text_markdown: gmNodeUpdate.markdown });
-        for (const s of agentSeats) {
-          await gm.call("render_reports", { node_hash: committed.node_hash, seat_id: s.id, text_markdown: gmNodeUpdate.markdown });
-        }
-        await appendFile(
-          join(directory, "gm-non-seat-updates.jsonl"),
-          JSON.stringify({
-            quarter: q,
-            round_id: plan.round_id,
-            node_hash: committed.node_hash,
-            sim_date: committed.sim_date,
-            source: gmNodeUpdate.source,
-            countries: gmNodeUpdate.countries,
-          }) + "\n",
-          { encoding: "utf8", mode: 0o600 },
-        );
-      }
-
-      await publishSettlementDrafts(committed.node_hash);
-
-      if (values["ooc-feedback"]) {
-        await runConcurrent(agentSeats, concurrency, async s => {
-          const seatCtx = runtime.seatContext(s.token);
-          const collect = async context => {
-            try {
-              await collectOocFeedback({
-                baseUrl: s.baseUrl ?? llmBaseUrl,
-                apiKey: s.apiKey ?? (s.apiKeyEnv ? process.env[s.apiKeyEnv]?.trim() : undefined) ?? llmApiKey,
-                model: s.model ?? llmModel,
-                apiFormat: s.apiFormat ?? apiFormat,
-                ...(s.stream !== undefined ? { stream: s.stream } : streamOverride !== undefined ? { stream: streamOverride } : {}),
-                ...(s.store !== undefined ? { llmStore: s.store } : {}),
-                timeoutMs: Math.min(timeoutMs, 180_000),
-                store: oocStore,
-                context,
-              });
-            } catch {
-              oocStore.recordFailure(context);
-            }
-          };
-          try {
-            const { settlements, ...receipt } = runtime.readReceipt(s.token, committed.node_hash);
-            const context = {
-              campaign_id: seatCtx.campaign_id,
-              participant_id: seatCtx.participant_id,
-              seat_id: s.id,
-              country: s.country,
-              role: s.role,
-              round_id: plan.round_id,
-            };
-            oocStore.defer({
-              ...context, sim_date: committed.sim_date, order_sim_date: headNode.sim_date, stage: "post_turn", receipt_summary: receipt,
-            });
-          } catch {
-            oocStore.recordFailure({ seat_id: s.id, round_id: plan.round_id, stage: "post_turn" });
-          }
-          for (const job of oocStore.pending()) {
-            if (job.seat_id === s.id && job.campaign_id === seatCtx.campaign_id && job.participant_id === seatCtx.participant_id) {
-              await collect(job);
-            }
-          }
-        });
-      }
-
-      const frozenSubmittedCount = frozenInput.submissions.filter(s => s.decision.submission_status !== "offline_default").length;
-      const frozenAbsentCount = frozenInput.submissions.length - frozenSubmittedCount;
-      quarterReports.push({
-        quarter: q,
-        round_id: plan.round_id,
-        sim_date: committed.sim_date,
-        ...(preview.preview.months && { months_closed: preview.preview.months.length }),
-        state_hash: committed.state_hash,
-        ...(activitySummary ? { activity_round: activitySummary } : {}),
-        submitted_seats: frozenSubmittedCount,
-        failed_seats: frozenAbsentCount,
-        translated_commands: bundle.commands.length,
-        unmapped_orders: unmappedCount,
-        model_timing: takeModelMetrics(),
-        fiscal: summarizeFiscalMetrics(postWorld, selectedCountries),
-        ...(gmNodeUpdate ? { gm_non_seat_updates: gmNodeUpdate.countries } : {}),
-      });
+      const report = await finishSettlement(committed, activitySummary);
+      quarterReports.push(report);
       process.stderr.write(
-        `[pilot] R${q}/${rounds}: committed ${committed.sim_date} (commands=${bundle.commands.length}, unmapped=${unmappedCount}, gm_updates=${gmManagedCountries.length}, replay=ok)\n`,
+        `[pilot] R${q}/${startingTick + rounds}: committed ${committed.sim_date} (commands=${report.translated_commands}, unmapped=${report.unmapped_orders}, gm_updates=${gmManagedCountries.length}, replay=ok)\n`,
       );
+      return true;
     }
 
+    for (let q = completedTurns + 1; q <= startingTick + rounds;) {
+      metricTurn = q;
+      const before = runtime.roundStatus(host, "main");
+      if (before.tick >= q) {
+        // The host may have published through the workbench while the runner waited.
+        const chain = await gm.call("verify_replay", { branch: "main" }, undefined, engineTimeoutMs);
+        const row = chain.find(n => runtime.chronicle(host, n.node_hash).archive?.bundle?.turn === q);
+        if (!row) throw new Error("当前分支缺少经济结算归档");
+        const node = runtime.readArchivedNode(host, "main", row.node_hash);
+        const activity = await gm.call("gm_list_activity_rounds", { branch: "main" });
+        quarterReports.push(await finishSettlement(node, activityReport(activity.find(a => a.turn === q)), { recover: true }));
+        q++;
+        continue;
+      }
+      try {
+        if (await runTurn(q)) q++;
+      } catch (error) {
+        if (!policy.live || !["ERR_STALE_ROUND", "ERR_STALE_DRAFT", "ERR_WORKFLOW", "ERR_AUTHENTICATION"].includes(error.code) ||
+            runtime.roundStatus(host, "main").node_hash === before.node_hash) throw error;
+        process.stderr.write(`[pilot] R${q} 主持已发布新节点，重新核对任期、投递和收单基点。\n`);
+      }
+    }
+
+    if (values["export-node"]) process.stderr.write("[pilot] 已导出 " + await writeWorldNode(directory, runtime, host) + "\n");
+    if (policy.support) certifySupportPoll(runtime, host);
+    const usage = quarterReports.map(report => report.regional_usage).filter(Boolean);
+    if (policy.regions) await replaceFile(join(directory, "regional-usage.json"), JSON.stringify(usage, null, 2) + "\n");
     const reportMd = [
-      `# 1936 默认世界多代理实跑报告`,
+      policy.regional ? "# 1936 大区合成推演报告（离线模拟请求）" : "# 1936 默认世界多代理实跑报告",
       "",
       `- 输出目录: ${directory}`,
-      `- 初始快照哈希: ${provenance.state_sha256}`,
+      `- 初始快照哈希: ${openingHash}`,
+      ...(policy.enabled ? [`- 政治审签已启用，主持为 ${policy.actor}，${policy.personnel ? "三席人事试局" : policy.fixture ? "合成任免对照 " + policy.fixture : policy.support ? "合成支持对照 " + policy.support : policy.regional ? "合成大区对照 " + policy.regional : "由主持逐项确认"}`] : []),
       `- 参演国家 (${selectedCountries.length}): ${selectedCountries.join(", ")}`,
       `- GM 代管无席位国家 (${gmManagedCountries.length}): ${gmManagedCountries.join(", ") || "无"}`,
-      `- 常规活动轮启用席位数: ${allActivitySeats.length}（行政 ${agentSeats.length} + 政党/地方 ${politicalAgentSeats.length}）`,
+      policy.regions ? `- 常规活动名册共 ${allActivitySeats.length} 席，其中地方名额 ${regionalSeats.length} 席` : `- 常规活动轮启用席位数: ${allActivitySeats.length}（行政 ${agentSeats.length} + 政党/地方 ${politicalAgentSeats.length}）`,
       `- 模拟回合数: ${rounds}`,
       "",
+      ...(usage.length ? usageSummary(usage) : []),
       "## 回合运行摘要",
       "",
       ...quarterReports.map(q =>
-        `- **第 ${q.quarter} 回合 (${q.sim_date})**: 提交 ${q.submitted_seats}/${selectedSeats.length}，失败 ${q.failed_seats}，` +
+        `- **第 ${q.quarter} 回合 (${q.sim_date})**: 已响应 ${q.submitted_seats}/${q.submitted_seats + q.failed_seats}，失败 ${q.failed_seats}，` +
         `执行引擎命令 ${q.translated_commands} 条，未映射 ${q.unmapped_orders} 条，重放校验 \`${q.state_hash.slice(0, 18)}\``,
       ),
       "",
@@ -1355,6 +1506,7 @@ async function main() {
       oocStore.renderMarkdownReport(),
     ].join("\n");
     await writeFile(join(directory, "pilot-report.md"), reportMd, "utf8");
+    await publishTerminalState("pilot_complete");
 
     console.log(JSON.stringify({
       ok: true,
@@ -1375,6 +1527,9 @@ async function main() {
         process.once("SIGTERM", stop);
       });
     }
+  } catch (error) {
+    if (error.code === "PILOT_PAUSED") await publishTerminalState("pilot_paused");
+    throw error;
   } finally {
     await gm.close();
     await close();

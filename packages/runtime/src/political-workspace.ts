@@ -1,6 +1,6 @@
 import { applyGovernmentChange, canonicalizeJson, politicalMatterIdentity, PoliticalError,
   type PoliticalInput, type PoliticalRecord } from "@worldsim/core";
-import type { PoliticalAgenda, SeatMessage, TimelineNode } from "./contracts.js";
+import type { DecisionModelSource, PoliticalAgenda, SeatMessage, TimelineNode } from "./contracts.js";
 import { actorFromSeat } from "./government-seats.js";
 import { CampaignStore, digest } from "./store.js";
 import { RuntimeError } from "./visibility.js";
@@ -31,6 +31,7 @@ export function agendaFor(head: TimelineNode, actor: string, id: string): Politi
 }
 
 export interface PoliticalSubmission {
+  model_source?: DecisionModelSource | undefined;
   message_id: string;
   request_id: string;
   grant: string;

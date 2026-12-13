@@ -104,12 +104,12 @@ export function createFileAgentContextProvider(
     seatSummary(seatId, feedbackAudience = "host"): AgentContextSeatSummary | null {
       const manager = resolveManager();
       if (!manager) return null;
-      if (!manager.listKnownSeats().includes(seatId)) return null;
-      const ws = manager.seat(seatId);
+      const ws = manager.viewerSeat(seatId, feedbackAudience);
+      if (!ws) return null;
       const snapshot = ws.exportForViewer(80);
       const oocPath = options.oocFeedbackPath ?? join(manager.oocFeedbackDir, "ooc-feedback.jsonl");
       const oocStore = new OocFeedbackStore(oocPath);
-      const oocRecords = oocStore.readAll({ seatId }).filter(row => feedbackAudience === "host" || row.participant_id === undefined ||
+      const oocRecords = oocStore.readAll({ seatId }).filter(row => feedbackAudience === "host" || (ws.seatId === seatId && row.participant_id === undefined) ||
         (typeof feedbackAudience === "object" && row.participant_id === feedbackAudience.participant_id && row.branch === feedbackAudience.branch)).reverse();
 
       return {
@@ -130,7 +130,7 @@ export function createFileAgentContextProvider(
           actor: entry.actor,
           created_at: entry.created_at,
         })),
-        search_audit: readSearchAudit(options.searchCacheDbPath, seatId),
+        search_audit: ws.seatId === seatId || feedbackAudience === "host" ? readSearchAudit(options.searchCacheDbPath, seatId) : [],
         ooc_feedback: oocRecords.map(rec => ({
           feedback_id: rec.feedback_id,
           round_id: rec.round_id,
@@ -144,12 +144,12 @@ export function createFileAgentContextProvider(
       };
     },
 
-    readFile(seatId: string, relPath: string): AgentContextFileContent | null {
+    readFile(seatId: string, relPath: string, audience: Parameters<AgentContextProvider["seatSummary"]>[1] = "host"): AgentContextFileContent | null {
       const manager = resolveManager();
-      if (!manager) return null;
-      if (!manager.listKnownSeats().includes(seatId)) return null;
+      const workspace = manager?.viewerSeat(seatId, audience);
+      if (!workspace) return null;
       try {
-        const result = manager.seat(seatId).workspaceRead(relPath, { maxChars: 64_000 });
+        const result = workspace.workspaceRead(relPath, { maxChars: 64_000 });
         return {
           seat_id: seatId,
           path: result.path,

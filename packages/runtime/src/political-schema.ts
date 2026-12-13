@@ -25,7 +25,7 @@ const grant = z.strictObject({ id, actor: id, jurisdiction: id, target: z.union(
 from: date, until: date.optional(), matter: id.optional(), required: ids.optional(), consents: ids.optional(), source: text });
 export const voteRuleSchema = z.strictObject({ chamber: id, quorum: count, basis: z.enum(["capacity", "filled", "present", "cast"]),
   numerator: positive, denominator: positive, strict: z.boolean(), wait_days: count.max(365).optional() });
-const formation = z.strictObject({ country: id, appointments: z.array(z.strictObject({ office: id, appointment: id, person: id })).max(128),
+const formation = z.strictObject({ country: id, appointments: z.array(z.strictObject({ office: id, appointment: id, person: id, hours: positive.optional() })).max(128),
   grants: z.array(grant).max(2048), revoke: ids });
 const matter = z.strictObject({ id, jurisdiction: id, title: text, text, kind: z.enum(["bill", "formation", "budget"]),
   deadline: date, proposer: id.optional(), budget: quantity.optional(), signers: ids,
@@ -59,6 +59,9 @@ const coverage = z.enum(["complete", "partial", "results_only"]);
 const electionData = { ballots: z.array(ballot).max(2048), groups: z.array(group).max(2048), signals: z.array(signal).max(2048),
   archived_awards: z.array(award).max(2048).optional(), seed: text.optional(), coverage, national_total: count.optional(), official_lists: z.record(id, z.strictObject({ votes: count, seats: count })).optional() };
 const election = z.strictObject({ id, title: text, jurisdiction: id,
+  reach: z.strictObject({ version: z.literal("reach/v2"), issue: id, cutoff_month: positive,
+    responses: z.array(z.strictObject({ group: id, list: id, turnout_bp: z.int().min(-100000).max(100000),
+      preference: z.int().min(-100000).max(100000) })).max(2048) }).optional(),
   target: z.strictObject({ kind: z.enum(["chamber", "office"]), id }), election_day: date, nominations_close: date, takes_office: date,
   rule, office_permissions: z.array(permission).min(1).max(8).optional(), districts: z.array(district).min(1).max(2048), candidates: z.array(candidate).max(2048), ...electionData });
 

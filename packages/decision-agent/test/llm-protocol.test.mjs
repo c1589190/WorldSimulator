@@ -529,3 +529,96 @@ test("503 长退避尊重任务截止，半开 SSE 超时并释放模型槽", as
     Response.json({ choices: [{ message: { content: "ok" } }] }) });
   assert.equal(next.content, "ok");
 });
+
+test("过大的旧查询结果压缩后仍能在两种协议中保持调用配对", async () => {
+  const { compactToolHistory } = await import("../dist/model-context.js");
+  const tool = (id, name) => ({ id, type: "function", function: { name, arguments: "{}" } });
+  const old = '{"ok":true,"result":"' + "旧".repeat(800) + '"}';
+  const messages = compactToolHistory([
+    { role: "system", content: "rules" },
+    { role: "assistant", content: null, tool_calls: [tool("old", "world_get_receipt")] },
+    { role: "tool", tool_call_id: "old", content: old },
+    { role: "assistant", content: null, tool_calls: [tool("new", "world_query_scoped")] },
+    { role: "tool", tool_call_id: "new", content: '{"ok":true,"result":42}' },
+  ], 1000);
+  for (const api_format of ["chat_completions", "responses"]) {
+    let sent;
+    const stats = [];
+    await callModel({ baseUrl: "http://127.0.0.1:1", apiKey: "fixture", signal: AbortSignal.timeout(1000),
+      request: { model: "fixture", messages, apiFormat: api_format, stream: false }, observe: value => stats.push(value),
+      async fetchImpl(url, request) {
+        sent = JSON.parse(request.body);
+        return Response.json(api_format === "responses"
+          ? { status: "completed", output: [], usage: { input_tokens: 52 } }
+          : { choices: [{ message: { content: "{}" } }], usage: { prompt_tokens: 52 } });
+      } });
+    assert.equal(stats[0].input_bytes, Buffer.byteLength(JSON.stringify(sent)));
+    assert.equal(stats[0].usage.prompt_tokens, 52);
+    const chain = api_format === "responses" ? sent.input.filter(row => row.type?.startsWith("function_call")) : sent.messages.slice(1);
+    const ids = chain.map(row => row.tool_calls?.[0]?.id ?? row.tool_call_id ?? row.call_id);
+    assert.deepEqual(ids, ["old", "old", "new", "new"]);
+    assert.match(chain[1].output ?? chain[1].content, /"compacted":true/u);
+    assert.match(chain[3].output ?? chain[3].content, /42/u);
+  }
+});
+
+test("两个协议在限流重发前重新取件，最新 GM 答复进入实际请求", async () => {
+  for (const apiFormat of ["chat_completions", "responses"]) {
+    let hasNewAnswer = false;
+    const bodies = [];
+    const system = [{ role: "system", content: "rules" }];
+    await callModel({ baseUrl: "http://127.0.0.1:1", apiKey: "fixture", signal: AbortSignal.timeout(1000),
+      request: { model: "fixture", messages: system, apiFormat, stream: false },
+      async beforeSend() {
+        return hasNewAnswer ? [...system, { role: "user", content: "主持最新答复" }] : system;
+      },
+      async fetchImpl(_url, { body }) {
+        bodies.push(body);
+        if (bodies.length === 1) {
+          hasNewAnswer = true;
+          return new Response("{}", { status: 429, headers: { "Retry-After": "0" } });
+        }
+        return Response.json(apiFormat === "responses" ? { status: "completed", output: [] }
+          : { choices: [{ message: { content: "{}" } }] });
+      },
+    });
+    assert.equal(bodies.length, 2);
+    assert.doesNotMatch(bodies[0], /主持最新答复/u);
+    assert.match(bodies[1], /主持最新答复/u);
+  }
+});
+
+test("Chat Completions 和 Responses 的半截响应不能确认已处理答复", async () => {
+  for (const apiFormat of ["chat_completions", "responses"]) {
+    const frame = apiFormat === "responses" ? { type: "response.output_text.delta", delta: "半截" }
+      : { choices: [{ delta: { content: "半截" } }] };
+    await assert.rejects(callModel({
+      baseUrl: "http://127.0.0.1:1", apiKey: "fixture", signal: AbortSignal.timeout(1000),
+      request: { model: "fixture", messages: [{ role: "system", content: "rules" }], apiFormat, stream: true },
+      async fetchImpl() {
+        return new Response("data: " + JSON.stringify(frame) + "\n\n", { headers: {
+          "Content-Type": "text/event-stream",
+        } });
+      },
+    }), { category: "transport_disconnect" });
+  }
+});
+
+test("供应商以终止帧或 HTTP 200 明示截断的输出也不能确认", async () => {
+  for (const [apiFormat, frame] of [
+    ["chat_completions", { choices: [{ delta: { content: "残文" }, finish_reason: "length" }] }],
+    ["responses", { type: "response.done", response: { status: "incomplete", output: [] } }],
+  ]) {
+    for (const stream of [true, false]) {
+      const payload = stream ? frame : apiFormat === "responses" ? frame.response : frame;
+      const response = stream ? new Response("data: " + JSON.stringify(payload) + "\n\n", {
+        headers: { "Content-Type": "text/event-stream" },
+      }) : Response.json(payload);
+      await assert.rejects(callModel({
+        baseUrl: "http://127.0.0.1:1", apiKey: "fixture", signal: AbortSignal.timeout(1000),
+        request: { model: "fixture", messages: [{ role: "system", content: "rules" }], apiFormat, stream },
+        fetchImpl: async () => response,
+      }), { category: "provider_error" });
+    }
+  }
+});
