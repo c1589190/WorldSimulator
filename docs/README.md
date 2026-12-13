@@ -35,6 +35,7 @@
 - [跨月裁定、地方拨款和长期对账验收](./reviews/monthly-political-settlement-acceptance.md) 对照第 32 个月的原始失败、两种节奏的 65 个月结果及空命令下仍出现的经济警报。
 - [1936 年剧本复核 · 政治势力的经济与组织基础](./reviews/1936-political-foundations.md) 记录美苏资产收益和模拟计票对照，提出按资源、组织与争议确定参演席位的做法。
 - [政治议事通信开发计划](../openspec/changes/enable-political-consultation/design.md) 及[验收任务](../openspec/changes/enable-political-consultation/tasks.md) 覆盖分席求证、动议、信件继承和月度实账。
+- [多协议路由与三席实测](./reviews/native-model-routing.md) 记录工具调用、真实模型收件、政治议事和一月结算。
 - [三个月人事试局复盘](./reviews/political-consultation-trial.md) 追踪两份独立签署、三项任免、主持答复及三次工程工资过账。
 - [三席人事试局](./reviews/live-personnel-trial.md) 核对真实模型的动议、签署与调任条件，记录利率原单误判及修正。
 - [方案 A 政治审签验收记录](./reviews/political-adjudication-acceptance-2026-12-12.md) 对照合成任免、Codex 值守、回执恢复和真实模型追加验收。

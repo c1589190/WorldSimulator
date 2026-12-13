@@ -4,6 +4,12 @@
   "api_key_file": "pilot-relay-key.txt",
   "model": "deepseek-chat",
   "api_format": "auto",
+  "model_routes": {
+    "deepseek-flash": { "api_format": "chat_completions" },
+    "claude-sonnet-5-5": { "api_format": "anthropic" },
+    "gpt-6.1-terra": { "api_format": "responses", "stream": true },
+    "gemini-3.8-flash": { "api_format": "gemini" }
+  },
   "gm_model": "gpt-6.1-terra",
   "model_concurrency": [{ "models": ["gpt-6.1-terra"], "max_in_flight": 1 }],
   "profiles_file": "pilot-seat-models.json"

@@ -27,7 +27,7 @@ import {
   configureModelConcurrency,
   createFileAgentContextProvider,
   defaultLlmConfigPath,
-  loadLlmConfig,
+  loadLlmConfig, apiFormats, discoverModelRoutes, modelRoute, resolveSeatCredentials,
   readLlmConnection,
   runActivityRound,
   runDecisionAgents,
@@ -93,7 +93,7 @@ if (values.help) {
     "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--from-node .local/.../world-node-....json] [--export-node] [--rounds 2|--quarters 2] [--months-per-turn 1|2|3] [--countries DE,GB,FR,US] " +
     `[--llm-config <配置文件，默认 ${defaultLlmConfigPath}>] [--profiles <分席模型覆写 JSON>] ` +
     "[--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] " +
-    "[--api-format auto|responses|chat_completions] [--gm-api-format auto|responses|chat_completions] [--stream true|false] " +
+    "[--api-format auto|responses|chat_completions|anthropic|gemini] [--gm-api-format auto|responses|chat_completions|anthropic|gemini] [--stream true|false] " +
     "[--economy-version dynamic-market-v2|fixed-v1] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
     "[--political-review] [--personnel-trial [--verified-deputy]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
@@ -125,7 +125,7 @@ const inputProfile = values["decision-input"] ?? "compact";
 if (inputProfile !== "compact" && inputProfile !== "reference") throw new Error("--decision-input 须为 compact|reference");
 const gmMode = values["gm-mode"];
 const economyVersion = values["economy-version"];
-const validApiFormats = new Set(["chat_completions", "responses", "auto"]);
+const validApiFormats = new Set(apiFormats);
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 24) throw new Error("--rounds / --quarters 须为 1..24 整数");
 if (monthsPerTurn !== undefined) {
   if (![1, 2, 3].includes(monthsPerTurn)) throw new Error("--months-per-turn 须为 1、2 或 3");
@@ -751,14 +751,14 @@ async function main() {
       throw new Error(`分席配置文件 ${profilesPath} 须按席位编号组织。`);
     }
   }
-  const apiFormat = values["api-format"] ?? (mockLlm ? undefined : process.env.WORLDSIM_LLM_API_FORMAT)
-    ?? config.api_format ?? (mockLlm ? "chat_completions" : "auto");
-  const gmApiFormat = values["gm-api-format"] ?? config.gm_api_format ?? apiFormat;
+  const forcedFormat = values["api-format"] ?? (mockLlm ? undefined : process.env.WORLDSIM_LLM_API_FORMAT);
+  const apiFormat = forcedFormat ?? config.api_format ?? (mockLlm ? "chat_completions" : "auto");
+  const gmOverride = values["gm-api-format"] ?? config.gm_api_format ?? forcedFormat;
   const streamRaw = values.stream ?? (mockLlm ? undefined : process.env.WORLDSIM_LLM_STREAM);
   const streamOverride = streamRaw === "true" || streamRaw === "1" ? true
     : streamRaw === "false" || streamRaw === "0" ? false : config.stream;
-  if (!validApiFormats.has(apiFormat) || !validApiFormats.has(gmApiFormat)) {
-    throw new Error("--api-format / --gm-api-format 须为 chat_completions|responses|auto");
+  if (!validApiFormats.has(apiFormat) || !validApiFormats.has(gmOverride ?? apiFormat)) {
+    throw new Error("--api-format / --gm-api-format 须为 " + apiFormats.join("|"));
   }
 
   if (values["from-node"] && (values.resume || policy.offline || policy.roster || policy.personnel || monthsPerTurn !== undefined)) {
@@ -785,6 +785,7 @@ async function main() {
   const gmModel = values["gm-model"] ?? (mockLlm ? undefined : process.env.WORLDSIM_GM_MODEL) ?? config.gm_model ?? llmModel;
   const politicalModel = values["political-model"] ?? config.political_model;
 
+  let catalog = new Map();
   if (mockServer) {
     mockServer.listen(0, "127.0.0.1");
     await once(mockServer, "listening");
@@ -792,19 +793,13 @@ async function main() {
     llmApiKey = "mock-pilot-key";
   } else {
     ({ baseUrl: llmBaseUrl, apiKey: llmApiKey } = await readLlmConnection(config));
-    const modelsUrl = new URL(llmBaseUrl);
-    const basePath = modelsUrl.pathname.replace(/\/+$/u, "");
-    modelsUrl.pathname = `${basePath.endsWith("/v1") ? basePath : `${basePath}/v1`}/models`;
-    const probe = await fetch(modelsUrl.href, {
-      headers: { Authorization: `Bearer ${llmApiKey}` },
-      signal: AbortSignal.timeout(15_000),
-    }).catch(() => {
-      throw new Error("无法连接 LLM 供应商的模型列表端点，请核对基地址和网络。");
-    });
-    if (probe.status === 401 || probe.status === 403 || probe.status >= 500) {
-      throw new Error(`中转站连通性预检失败: HTTP ${probe.status}`);
-    }
+    catalog = await discoverModelRoutes({ baseUrl: llmBaseUrl, apiKey: llmApiKey });
   }
+  const route = (model, seat = {}) => modelRoute(model, { ...config, api_format: apiFormat }, catalog, {
+    apiFormat: seat.apiFormat ?? forcedFormat, baseUrl: seat.baseUrl,
+    stream: seat.stream ?? (streamRaw === undefined ? undefined : streamOverride),
+  });
+  const { apiFormat: gmApiFormat, stream: gmStream } = route(gmModel, { apiFormat: gmOverride });
 
   const map = process.env.WORLDSIM_MAP_SUBSTRATE;
   const mounted = map ? readMapSubstrate(map) : undefined;
@@ -954,6 +949,10 @@ async function main() {
   }));
   const regionalIds = new Set(regionalSeats.map(s => s.id));
   const capacitySeats = [...agentSeats, ...regionalSeats];
+  for (const seat of [...capacitySeats, ...politicalAgentSeats]) {
+    Object.assign(seat, route(seat.model ?? llmModel, seat));
+    resolveSeatCredentials(seat, { model: llmModel, baseUrl: llmBaseUrl, apiKey: llmApiKey });
+  }
   if (policy.regions) for (const seat of [...capacitySeats, ...politicalAgentSeats]) seat.regional = true;
   const allActivitySeats = [
     ...capacitySeats.map(s => ({ ...s, maxToolSteps: activityMaxToolSteps })),
@@ -1030,7 +1029,7 @@ async function main() {
       }),
       gmUpdate: (quarter, simDate, postWorld, prevWorld) => gmManagedCountries.length ? buildGmNonSeatNodeUpdate({
         quarter, simDate, postWorld, prevWorld, countryCodes: gmManagedCountries, observe: observeGm("summary"),
-        gmMode, mockLlm, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, streamOverride, timeoutMs,
+        gmMode, mockLlm, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, streamOverride: gmStream, timeoutMs,
       }) : undefined,
       async collectFeedback(eligible, committed, headNode, roundId) {
         if (!values["ooc-feedback"]) return [];
@@ -1038,13 +1037,11 @@ async function main() {
           const seatCtx = runtime.seatContext(s.token);
           const collect = async context => {
             try {
+              const connection = resolveSeatCredentials(s, { model: llmModel, baseUrl: llmBaseUrl, apiKey: llmApiKey });
               await collectOocFeedback({
                 observe: policy.regions ? obs => recordMetric({ kind: "model", seat: s.id, phase: "feedback", ...obs }) : undefined,
-                baseUrl: s.baseUrl ?? llmBaseUrl,
-                apiKey: s.apiKey ?? (s.apiKeyEnv ? process.env[s.apiKeyEnv]?.trim() : undefined) ?? llmApiKey,
-                model: s.model ?? llmModel,
-                apiFormat: s.apiFormat ?? apiFormat,
-                ...(s.stream !== undefined ? { stream: s.stream } : streamOverride !== undefined ? { stream: streamOverride } : {}),
+                baseUrl: connection.baseUrl, apiKey: connection.apiKey, model: connection.model,
+                apiFormat: connection.apiFormat, stream: connection.stream,
                 ...(s.store !== undefined ? { llmStore: s.store } : {}),
                 timeoutMs: Math.min(timeoutMs, 180_000),
                 store: oocStore,
@@ -1365,8 +1362,7 @@ async function main() {
             apiKey: llmApiKey,
             model: gmModel,
             apiFormat: gmApiFormat,
-            observe: observeGm("translation"),
-            ...(streamOverride !== undefined ? { stream: streamOverride } : {}),
+            observe: observeGm("translation"), stream: gmStream,
             timeoutMs,
           }
           : undefined,

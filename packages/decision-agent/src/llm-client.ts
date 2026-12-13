@@ -36,10 +36,12 @@ export function takeModelMetrics() {
   return metrics;
 }
 
-export type LlmApiFormat = "chat_completions" | "responses" | "auto";
-export type ResolvedLlmApiFormat = "chat_completions" | "responses";
+export const apiFormats = ["auto", "chat_completions", "responses", "anthropic", "gemini"] as const;
+export type LlmApiFormat = typeof apiFormats[number];
+export type ResolvedLlmApiFormat = Exclude<LlmApiFormat, "auto">;
 
 export interface ChatToolCall {
+  readonly thoughtSignature?: string;
   readonly id: string;
   readonly type: "function";
   readonly function: {
@@ -161,12 +163,24 @@ export function responsesEndpoint(input: string): string {
   return url.href;
 }
 
-export function endpointForFormat(input: string, format: ResolvedLlmApiFormat): string {
+export function endpointForFormat(input: string, format: ResolvedLlmApiFormat, model?: string, stream = false): string {
+  if (format === "anthropic" || format === "gemini") {
+    const url = endpoint(input);
+    const root = url.pathname.replace(/\/+$/u, "").replace(/\/v1(?:beta)?$/u, "");
+    if (format === "anthropic") url.pathname = root + "/v1/messages";
+    else {
+      if (!model || !/^[a-z0-9][a-z0-9._-]{0,159}$/iu.test(model)) throw new Error("Gemini 模型编号无效");
+      url.pathname = root + "/v1beta/models/" + model + (stream ? ":streamGenerateContent" : ":generateContent");
+      if (stream) url.search = "alt=sse";
+    }
+    return url.href;
+  }
   return format === "responses" ? responsesEndpoint(input) : modelEndpoint(input);
 }
 
 export function resolveApiFormat(model: string, apiFormat?: LlmApiFormat): ResolvedLlmApiFormat {
-  if (apiFormat === "responses") return "responses";
+  if (apiFormat !== undefined && !apiFormats.includes(apiFormat)) throw new Error("未知模型协议");
+  if (apiFormat === "anthropic" || apiFormat === "gemini" || apiFormat === "responses") return apiFormat;
   if (apiFormat === "chat_completions") return "chat_completions";
   if (apiFormat === "auto") {
     return /^(?:gpt-|o[134](?:-|$)|codex)/iu.test(model.trim()) ? "responses" : "chat_completions";
@@ -212,6 +226,25 @@ function configuredTimeout(name: string, fallback: number): number {
   return Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647 ? value : fallback;
 }
 
+async function timedFetch(signal: AbortSignal, options: TransportOptions, sendRequest: (signal: AbortSignal) => Promise<Response>) {
+  const started = performance.now();
+  const firstResponse = new AbortController();
+  const timer = setTimeout(() => firstResponse.abort(), options.firstResponseMs ??
+    configuredTimeout("WORLDSIM_LLM_FIRST_RESPONSE_MS", 120_000));
+  try {
+    return await sendRequest(AbortSignal.any([signal, firstResponse.signal]));
+  } catch (error) {
+    if (firstResponse.signal.aborted && !signal.aborted) {
+      options.record?.("first_response_timeout", performance.now() - started);
+      throw new AgentError("模型等待首响应超时", "timeout");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options.record?.("first_response", performance.now() - started);
+  }
+}
+
 export async function requestModel(
   url: string,
   token: string,
@@ -224,26 +257,15 @@ export async function requestModel(
     signal.throwIfAborted();
     const payload = options.prepareBody ? await options.prepareBody() : body;
     signal.throwIfAborted();
-    const started = performance.now();
-    const firstResponse = new AbortController();
-    const timer = setTimeout(() => firstResponse.abort(), options.firstResponseMs ??
-      configuredTimeout("WORLDSIM_LLM_FIRST_RESPONSE_MS", 120_000));
-    try {
-      return await send(url, token, payload, AbortSignal.any([signal, firstResponse.signal]), fetchImpl);
-    } catch (error) {
-      if (firstResponse.signal.aborted && !signal.aborted) {
-        options.record?.("first_response_timeout", performance.now() - started);
-        throw new AgentError("模型等待首响应超时", "timeout");
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      options.record?.("first_response", performance.now() - started);
-    }
+    return timedFetch(signal, options, attemptSignal => send(url, token, payload, attemptSignal, fetchImpl));
   };
+  return withRetries(attempt, signal, options);
+}
+
+async function withRetries<T extends Response | LlmCallResult>(attempt: () => Promise<T>, signal: AbortSignal, options: TransportOptions): Promise<T> {
   let reply = await attempt();
   for (const backoff of [1000, 2500, 5000]) {
-    if (!transientStatuses.has(reply.status)) return reply;
+    if (!("status" in reply) || !transientStatuses.has(reply.status)) return reply;
     const retryAfter = reply.headers.get("retry-after");
     const milliseconds = retryAfter === null
       ? NaN
@@ -754,7 +776,51 @@ async function requestAndReadModel(params: Parameters<typeof callModel>[0], reco
   measure?: (bytes: number, textBytes: number) => void): Promise<LlmCallResult> {
   const format = resolveApiFormat(params.request.model, params.request.apiFormat);
   const stream = resolveStream(format, params.request.stream);
-  const url = endpointForFormat(params.baseUrl, format);
+  const url = endpointForFormat(params.baseUrl, format, params.request.model, stream);
+  if (format === "anthropic" || format === "gemini") {
+    const { generateNative } = await import("./native-model.js");
+    const options = { deadlineMs: params.deadlineMs, firstResponseMs: params.firstResponseMs, record };
+    const idle = params.idleMs ?? configuredTimeout("WORLDSIM_LLM_STREAM_IDLE_MS", 90_000);
+    const result = await withRetries(async () => {
+      params.signal.throwIfAborted();
+      const messages = await params.beforeSend?.() ?? params.request.messages;
+      params.signal.throwIfAborted();
+      let readError: unknown;
+      return generateNative(format, { ...params.request, messages }, url, params.apiKey, stream, params.signal,
+        async init => {
+          const raw = String(init.body);
+          params.observeInput?.(JSON.parse(raw));
+          measure?.(Buffer.byteLength(raw), messages.reduce((n, m) => n + Buffer.byteLength(m.content ?? ""), 0));
+          const response = await timedFetch(params.signal, options, signal =>
+            (params.fetchImpl ?? fetch)(url, { ...init, redirect: "error", signal }));
+          if (!response.body) return response;
+          const reader = response.body.getReader();
+          const started = performance.now();
+          return new Response(new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              try {
+                const chunk = await readModelChunk(reader, params.signal, idle, () => record("idle_timeout", idle));
+                if (chunk.done) {
+                  if (stream) record("stream", performance.now() - started);
+                  controller.close();
+                } else controller.enqueue(chunk.value);
+              } catch (e) {
+                readError = e;
+                void reader.cancel().catch(() => {});
+                controller.error(e);
+              }
+            },
+            cancel: () => reader.cancel(),
+          }), { status: response.status, headers: response.headers });
+        }).catch(error => {
+          // SDK 将读取失败包装成解析错误，恢复传输层的超时分类。
+          if (readError instanceof AgentError) throw readError;
+          throw error;
+        });
+    }, params.signal, options);
+    if ("status" in result) throw await modelFailure(result, params.apiKey);
+    return result;
+  }
   const encode = (request: LlmCallRequest) => {
     const body = format === "responses" ? buildResponsesBody(request, stream) : buildChatCompletionsBody(request, stream);
     params.observeInput?.(body);
@@ -865,7 +931,8 @@ export function resolveSeatCredentials(
 ): ResolvedSeatCredentials {
   const model = seat.model ?? defaults.model;
   const baseUrl = seat.baseUrl ?? defaults.baseUrl;
-  const apiKey = seat.apiKey ?? (seat.apiKeyEnv ? process.env[seat.apiKeyEnv]?.trim() : undefined) ?? defaults.apiKey;
+  const sameEndpoint = endpoint(baseUrl).href === endpoint(defaults.baseUrl).href;
+  const apiKey = seat.apiKey ?? (seat.apiKeyEnv ? process.env[seat.apiKeyEnv]?.trim() : sameEndpoint ? defaults.apiKey : undefined);
   if (!identifier.test(model) || !apiKey?.trim()) {
     throw new Error(`席位 ${seat.id} 的模型或凭据配置无效`);
   }
@@ -876,7 +943,7 @@ export function resolveSeatCredentials(
   return {
     model,
     baseUrl,
-    endpointUrl: endpointForFormat(baseUrl, apiFormat),
+    endpointUrl: endpointForFormat(baseUrl, apiFormat, model, stream),
     apiKey: apiKey.trim(),
     apiFormat,
     stream,

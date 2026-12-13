@@ -4,7 +4,7 @@ import { z } from "zod";
 import { DeepSeekSearchProvider } from "./search/deepseek.js";
 import { WebResearchTool } from "./search/service.js";
 import { configureModelConcurrency, runDecisionAgents, type DecisionAgentSeat } from "./decision-agents.js";
-import { defaultLlmConfigPath, loadLlmConfig, readLlmConnection } from "./llm-config.js";
+import { apiFormats, discoverModelRoutes, modelRoute, defaultLlmConfigPath, loadLlmConfig, readLlmConnection } from "./llm-config.js";
 
 const { values } = parseArgs({
   options: {
@@ -37,7 +37,7 @@ const profileEntrySchema = z.strictObject({
   model: z.string().min(1).max(160).optional(),
   base_url: z.string().min(1).max(500).optional(),
   api_key_env: z.string().regex(/^[A-Z0-9_]{1,80}$/u).optional(),
-  api_format: z.enum(["chat_completions", "responses", "auto"]).optional(),
+  api_format: z.enum(apiFormats).optional(),
   stream: z.boolean().optional(),
   store: z.boolean().optional(),
   country: z.string().min(1).max(40).optional(),
@@ -49,6 +49,7 @@ if (values.help) {
     `npm run seats:decide -- --seats <席位凭证 JSON> [--llm-config <配置文件，默认 ${defaultLlmConfigPath}>] ` +
     "[--profiles <角色/分席模型 JSON>] [--runtime <MCP 地址>] " +
     "[--branch <分支>] [--memory <独立 SQLite>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] " +
+    "[--api-format " + apiFormats.join("|") + "] [--stream true|false] " +
     "[--workspace-dir <工作区目录>] [--enable-tools] [--max-tool-steps <步数>] " +
     "[--enable-search] [--search-cache <SQLite>] [--search-quota <次数>] " +
     "[--ooc-feedback] [--ooc-feedback-file <JSONL>] [--dry-run]\n" +
@@ -117,19 +118,25 @@ async function run() {
       };
     });
 
-    const apiFormatRaw = values["api-format"] ?? process.env.WORLDSIM_LLM_API_FORMAT ?? config.api_format;
-    const apiFormat = apiFormatRaw === "chat_completions" || apiFormatRaw === "responses" || apiFormatRaw === "auto"
-      ? apiFormatRaw
-      : undefined;
+    const apiFormat = z.enum(apiFormats).optional().parse(values["api-format"] ?? process.env.WORLDSIM_LLM_API_FORMAT);
     const streamRaw = values.stream ?? process.env.WORLDSIM_LLM_STREAM;
     const stream = streamRaw === "true" || streamRaw === "1" ? true : streamRaw === "false" || streamRaw === "0" ? false : config.stream;
 
+    const model = process.env.WORLDSIM_LLM_MODEL ?? config.model ?? "gpt-6.1-terra";
+    // 老式命令行可以直连只接受生成请求的服务。环境地址替换后不自动探测新站。
+    const localEndpoint = !process.env.WORLDSIM_LLM_BASE_URL || connection.baseUrl === config.base_url;
+    const discover = seatList.some(seat => !seat.baseUrl &&
+      (seat.apiFormat ?? apiFormat ?? (localEndpoint && (config.model_routes?.[seat.model ?? model]?.api_format ?? config.api_format))) === "auto");
+    const catalog = discover ? await discoverModelRoutes(connection) : new Map();
+    const routed = seatList.map(seat => ({ ...seat, ...modelRoute(seat.model ?? model, config, catalog, {
+      apiFormat: seat.apiFormat ?? apiFormat, baseUrl: seat.baseUrl, stream: seat.stream ?? (streamRaw === undefined ? undefined : stream),
+    }) }));
     const results = await runDecisionAgents({
       runtime: values.runtime,
       branch: values.branch,
       ...connection,
       memoryPath: values.memory,
-      model: process.env.WORLDSIM_LLM_MODEL ?? config.model ?? "gpt-6.1-terra",
+      model,
       ...(apiFormat ? { apiFormat } : {}),
       ...(stream !== undefined ? { stream } : {}),
       timeoutMs: Number(values["timeout-ms"]),
@@ -145,7 +152,7 @@ async function run() {
           ...(values["ooc-feedback-file"] ? { filePath: values["ooc-feedback-file"] } : {}),
         },
       } : {}),
-    }, seatList);
+    }, routed);
 
     process.stdout.write(JSON.stringify(results, null, 2) + "\n");
     if (results.some(result => result.status === "failed")) process.exitCode = 1;

@@ -47,8 +47,8 @@ try {
       assert.equal(summary.month,w.economy_month);
       assert.ok([summary.works,summary.investment,summary.payroll,summary.worksWages].every(Number.isFinite));
       assert.ok(summary.worksWages<=summary.payroll && summary.worksWages<=summary.works);
-      const notices = sent.filter(d=>d.kind==="activity" && d.payload.activity.turn===w.tick);
-      assert.equal(notices.length,3);
+      const notices = sent.filter(d=>d.kind==="activity" && d.payload.activity?.turn===w.tick);
+      assert.deepEqual(notices.map(d=>d.seat_id).sort(),[seat,...voters].sort());
       if (monthly.length) for (const d of notices) assert.ok(d.payload.note.includes(String(monthly.at(-1).works)));
     }
     monthly.push({date:sim_date,chair,works:summary.works,investment:summary.investment,payroll:summary.payroll,

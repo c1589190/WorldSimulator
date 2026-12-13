@@ -71,9 +71,27 @@ npm run scenario:default:pilot -- \
 
 分席配置由 `profiles_file` 自动加载，也可用 `--profiles` 临时替换。参照 [pilot-profiles.example.json](../scenarios/default/pilot-profiles.example.json)，可对任意 `seat_id` 单独设置以下字段，优先于全局模型默认值。
 - `model`：该席使用的模型名称（如 `gpt-6.1-terra`、`gemini-3.8-flash`、`deepseek-flash`）。
-- `api_format`：`responses`、`chat_completions` 或 `auto`。其中 `auto` 会对 `gpt-*`、`o1*`/`o3*`/`o4*`、`codex*` 自动启用 `/v1/responses` + SSE 流式。
+- `api_format` 可取 `auto`、`responses`、`chat_completions`、`anthropic` 或 `gemini`。详见[多协议路由](#多协议路由)。
 - `stream` / `store`：对于走 Codex `/v1/responses` 的模型建议显式设置 `"api_format": "responses", "stream": true`，客户端会自动维持固定系统指令与工具前缀并使用稳定 `prompt_cache_key` 以命中服务端 KV 缓存。
 - `base_url` / `api_key_env`：该席若需直连另一家供应商，可指定独立端点及读取密钥的环境变量名（密钥本身不写入 JSON）。
+
+### 多协议路由
+
+同一中转站可以同时运行四种接口。见[配置样例](../scenarios/default/llm.example.json)和[三席实测](./reviews/native-model-routing.md)。在 `.local/llm.json` 中按完整模型名填写 `model_routes`，不同模型可以独立指定是否流式。若清单已准确标注协议，可以只保留全局 `"api_format": "auto"`。
+
+| 配置值 | 清单中的端点类型 | 生成接口 | 默认流式 |
+| --- | --- | --- | --- |
+| `chat_completions` | `openai` | `/v1/chat/completions` | 否 |
+| `responses` | `openai-response` | `/v1/responses` | 是 |
+| `anthropic` | `anthropic` | `/v1/messages` | 否 |
+| `gemini` | `gemini` | `/v1beta/models/{model}:generateContent` 或 `:streamGenerateContent?alt=sse` | 否 |
+
+1. 分席文件中的协议与流式设置优先。GM 协议依次取 `--gm-api-format`、`gm_api_format`。随后看全局命令行、环境变量、精确模型路由、文件全局默认值。显式 `auto` 表示交给自动选择。选择协议和选择流式开关分别计算。
+2. 自动模式参考同一服务 `/v1/models` 的 `supported_endpoint_types`。Claude、Gemini 和 GPT/Codex 系列优先使用该站声明可用的对应接口，其他模型优先兼容聊天。缺少协议清单时沿用旧规则，GPT/Codex 走 Responses，其余走 Chat Completions。清单有值但没有支持的生成接口时需显式配置。
+
+   `seats:decide` 仅在启用自动路由时查询清单。若环境变量切到不同服务地址，需在席位、命令行或环境中明确选择 `auto` 才会探测新站。分席自行指定地址时不套用主站清单，建议显式指定协议。
+3. 地址填写服务根路径或兼容的版本前缀。换地址须同时设置自己的 `api_key_env`，不得把密钥写进分席文件。连接优先使用 HTTPS。认证失败、中途截断或模型拒绝时不会自动改换接口再扣一次费用。可重试的 HTTP 状态沿用原协议和时限，重发前再次取件。
+4. 本地 `--mock-llm` 的内置服务模拟两种 OpenAI 接口。原生协议离线验证使用 `node --test packages/decision-agent/test/native-model.test.mjs`，先执行 `npm run typecheck`。
 
 遇到供应商并发限制时，可在本地模型配置设置 `model_concurrency`，例如 `[{"models":["gpt-6.1-terra"],"max_in_flight":1}]`。共享同一上游配额的模型别名可放进同一组。配额覆盖本进程内的活动、决策、通信、GM 模型和复盘反馈，活动与正式决策及 GM 主任务优先排队。`--concurrency` 继续控制同时运行的席位任务数。
 
@@ -91,7 +109,7 @@ npm run scenario:default:pilot -- \
 | `--profiles <JSON路径>` | `llm.json` 的 `profiles_file` | 临时替换分席模型、协议及连接覆写映射 |
 | `--gm-mode` | `hybrid` | GM 裁定转译策略：`hybrid`（先规则再模型）/ `llm` / `deterministic` |
 | `--gm-model <模型>` | `WORLDSIM_GM_MODEL`、`gm_model` 或默认模型 | 覆盖 GM 转译官与代管摘要所用的模型 |
-| `--api-format` / `--gm-api-format` | `auto`（mock 下默认 `chat_completions`） | 全局协议覆写：`auto` / `responses` / `chat_completions` |
+| `--api-format` / `--gm-api-format` | `auto`（mock 下默认 `chat_completions`） | 全局或主持协议覆写，可用值见[多协议路由](#多协议路由) |
 | `--stream <true\|false>` | 自动（`responses` 默认 `true`） | 全局是否开启 SSE 流式 |
 | `--economy-version` | `dynamic-market-v2` | 经济结算版本：`dynamic-market-v2` 或 `fixed-v1` |
 | `--no-activity-round` | 开启活动轮 | 关闭季度前常规活动轮 |

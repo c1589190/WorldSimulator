@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { endpoint, identifier } from "./llm-client.js";
+import { apiFormats, endpoint, identifier, modelEndpoint, resolveApiFormat, type LlmApiFormat, type ResolvedLlmApiFormat } from "./llm-client.js";
 
 export const defaultLlmConfigPath = ".local/llm.json";
 
-const apiFormat = z.enum(["auto", "responses", "chat_completions"]);
+const apiFormat = z.enum(apiFormats);
 const model = z.string().regex(identifier);
 const llmConfigSchema = z.strictObject({
   version: z.literal(1),
@@ -18,6 +18,7 @@ const llmConfigSchema = z.strictObject({
   gm_model: model.optional(),
   gm_api_format: apiFormat.optional(),
   political_model: model.optional(),
+  model_routes: z.record(model, z.strictObject({ api_format: apiFormat, stream: z.boolean().optional() })).optional(),
   model_concurrency: z.array(z.strictObject({ models: z.array(model).min(1), max_in_flight: z.number().int().positive() })).optional(),
   profiles_file: z.string().trim().min(1).optional(),
 }).refine(config => !(config.api_key_file && config.api_key_env), { path: ["api_key_file"] });
@@ -82,4 +83,51 @@ export async function readLlmConnection(config: LlmConfig): Promise<{ baseUrl: s
   }
   if (!apiKey) throw new Error("缺少 LLM 凭据。请设置 api_key_file、api_key_env 或 WORLDSIM_LLM_KEY_FILE / WORLDSIM_LLM_API_KEY。");
   return { baseUrl, apiKey };
+}
+
+export { apiFormats };
+type ModelCatalog = ReadonlyMap<string, readonly string[]>;
+
+export async function discoverModelRoutes(connection: { baseUrl: string; apiKey: string },
+  fetchImpl: typeof fetch = fetch): Promise<ModelCatalog> {
+  const url = modelEndpoint(connection.baseUrl.replace(/\/v1beta\/?$/u, "")).replace(/chat\/completions$/u, "models");
+  const response = await fetchImpl(url, {
+    headers: { Authorization: "Bearer " + connection.apiKey }, redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => { throw new Error("无法连接模型列表，请核对基地址和网络。"); });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 401 || response.status === 403 || response.status >= 500)
+      throw new Error("中转站连通性预检失败: HTTP " + response.status);
+    return new Map();
+  }
+  const catalog = new Map<string, string[]>();
+  const data = (await response.json().catch(() => null) as { data?: unknown } | null)?.data;
+  if (Array.isArray(data)) for (const row of data) {
+    if (typeof row?.id === "string" && Array.isArray(row.supported_endpoint_types))
+      catalog.set(row.id, row.supported_endpoint_types.filter((x: unknown) => typeof x === "string"));
+  }
+  return catalog;
+}
+
+const protocols: Record<ResolvedLlmApiFormat, string> = {
+  chat_completions: "openai", responses: "openai-response", anthropic: "anthropic", gemini: "gemini",
+};
+
+export function modelRoute(model: string, config: LlmConfig, catalog: ModelCatalog,
+  overrides: { apiFormat?: LlmApiFormat | undefined; stream?: boolean | undefined; baseUrl?: string | undefined } = {}) {
+  const route = config.model_routes && Object.hasOwn(config.model_routes, model) ? config.model_routes[model] : undefined;
+  const choice = overrides.apiFormat ?? route?.api_format ?? config.api_format ?? "auto";
+  const stream = overrides.stream ?? route?.stream ?? config.stream;
+  let apiFormat = resolveApiFormat(model, choice);
+  // 仅使用同一连接声明的协议。无清单时保留原有 OpenAI 兼容路由。
+  const available = !overrides.baseUrl && catalog.get(model);
+  if (choice === "auto" && available && available.length) {
+    const preferred = /^claude-/iu.test(model) ? "anthropic" : /^gemini-/iu.test(model) ? "gemini" : apiFormat;
+    const formats: ResolvedLlmApiFormat[] = [preferred, "chat_completions", "responses", "anthropic", "gemini"];
+    const selected = formats.find(format => available.includes(protocols[format]));
+    if (!selected) throw new Error("模型未声明可用的生成协议，请配置 model_routes");
+    apiFormat = selected;
+  }
+  return { apiFormat, ...(stream !== undefined && { stream }) };
 }

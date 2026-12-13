@@ -15,6 +15,9 @@
     "./llm-client": "./dist/llm-client.js"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "4.0.120",
+    "@ai-sdk/google": "4.0.139",
+    "@ai-sdk/provider": "4.0.40",
     "@worldsim/runtime": "0.1.0",
     "zod": "4.6.7"
   }

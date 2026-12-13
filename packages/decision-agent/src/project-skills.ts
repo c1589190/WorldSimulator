@@ -71,7 +71,11 @@ export function seatProcedure(seat: DecisionAgentSeat, stage: "activity" | "deci
     prompt: (system: string) => `${system}\n\n${content}\n当前阶段为 ${stage}，仅使用本阶段允许的工具和应答格式。`,
     // 在收件提醒、工具历史折叠和协议转换完成后取最终请求摘要。仅保留成功应答的版本。
     observeInput(body: Record<string, unknown>) {
-      const instructions = body.instructions ?? (Array.isArray(body.messages) && body.messages[0]?.content);
+      promptVersion = undefined;
+      const system = body.system ?? (body.systemInstruction as { parts?: unknown } | undefined)?.parts;
+      const instructions = body.instructions ?? (Array.isArray(system)
+        ? system.filter(part => typeof part?.text === "string").map(part => part.text).join("\n")
+        : system ?? (Array.isArray(body.messages) && body.messages[0]?.role === "system" && body.messages[0].content));
       if (typeof instructions !== "string" || !instructions.includes(content)) {
         throw new AgentError("席位规程正文未进入本次模型请求");
       }

@@ -356,7 +356,7 @@ export async function runActivityRound(
           conversation.push({
             role: "assistant",
             content: typeof response.content === "string" ? response.content : null,
-            tool_calls: parsedCalls.data.map(tc => ({ id: tc.id, type: "function" as const, function: tc.function })),
+            tool_calls: rawToolCalls!,
           });
           for (const tc of parsedCalls.data) {
             const exec = await toolkit.execute(tc.function.name, tc.function.arguments, signal);

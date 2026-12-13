@@ -608,21 +608,16 @@ export async function runDecisionAgents(
             oocStore.defer(feedbackContext);
             return {};
           }
-          const oocModel = options.oocFeedback.model ?? creds.model;
-          const oocBaseUrl = options.oocFeedback.baseUrl ?? creds.baseUrl;
-          const oocApiKey = options.oocFeedback.apiKey ?? creds.apiKey;
-          const oocApiFormat = options.oocFeedback.apiFormat ?? seat.apiFormat ?? options.apiFormat;
-          const oocStream = options.oocFeedback.stream ?? seat.stream ?? options.stream;
-          const oocLlmStore = options.oocFeedback.store ?? seat.store ?? options.store;
+          const feedback = resolveSeatCredentials({ id: seat.id, ...options.oocFeedback }, creds);
           const oocRes = await collectOocFeedback({
             observe: observeSeatModel(options.recordMetric, { seat: seat.id, phase: "feedback", phase_id: activeRound }, 0),
-            baseUrl: oocBaseUrl,
-            apiKey: oocApiKey,
-            model: oocModel,
-            apiFormat: oocApiFormat,
-            stream: oocStream,
-            llmStore: oocLlmStore,
-            promptCacheKey: buildPromptCacheKey(["ws-ooc", "post_decision", oocModel]),
+            baseUrl: feedback.baseUrl,
+            apiKey: feedback.apiKey,
+            model: feedback.model,
+            apiFormat: feedback.apiFormat,
+            stream: feedback.stream,
+            llmStore: feedback.store,
+            promptCacheKey: buildPromptCacheKey(["ws-ooc", "post_decision", feedback.model]),
             timeoutMs: Math.min(options.timeoutMs, 180_000),
             signal,
             store: oocStore,
@@ -833,7 +828,7 @@ export async function runDecisionAgents(
           conversation.push({
             role: "assistant",
             content: typeof response.content === "string" ? response.content : null,
-            tool_calls: parsedCalls.data.map(tc => ({ id: tc.id, type: "function" as const, function: tc.function })),
+            tool_calls: rawToolCalls!,
           });
           for (const tc of parsedCalls.data) {
             const exec = await toolkit.execute(tc.function.name, tc.function.arguments, signal);
