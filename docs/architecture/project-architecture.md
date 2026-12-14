@@ -1,5 +1,7 @@
 # WorldSimulator 项目总纲与技术架构
 
+2026-12-15 · 最新[产品验收标准](product-acceptance.md)与[持续开发计划](../reviews/continuous-development-plan.md)补充下文的早期定位。
+
 2026-12-03 · 冻结总项目目标、双层地区粒度（复用 HOI4 社区欧洲多边形底图）与 TypeScript 全栈架构
 
 2026-12-05 补充模块职责、文档维护和工程进度入口。决策人隔离、GM 审发和撤回通知见改版设计。本文早期流程描述保留作首版基线。[模块设计总纲](./module-design-index.md) · [开发工作流与进度](../reviews/development-workflow-and-progress.md) · [决策人模块设计草案](../../openspec/changes/archive/2026-12-09-separate-decision-agents-and-gm-delivery/design.md)

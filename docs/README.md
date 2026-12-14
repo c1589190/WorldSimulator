@@ -2,6 +2,11 @@
 
 本目录按职责存放项目的现行设计、评审/验收记录与历史探索归档。
 
+## 产品目标与持续开发
+
+- [产品目标与最终验收标准](./architecture/product-acceptance.md) 定义八个模块、人物权限和综合毕业验收。
+- [持续开发计划与交接入口](./reviews/continuous-development-plan.md) 记录下一项任务、依赖、验收证据和限制。
+
 ## 当前推荐使用指南
 
 - [多 Agent 模拟使用指南（方案 A）](./multi-agent-guide.md)：面向真人开发者与 AI Agent 的 `scenario:default:pilot` 一键多代理推演指南，含分席模型/协议路由、Prompt 前缀缓存、无轮询触发器与工作台复盘。
