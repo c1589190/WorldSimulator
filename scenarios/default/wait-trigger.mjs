@@ -33,6 +33,7 @@ if (values.help) {
     "用法 (MCP 服务端触发器):\n" +
     "  node scenarios/default/wait-trigger.mjs --url http://127.0.0.1:4140/mcp --credentials <credentials.json> [--mode decision|activity] [--branch main] [--round-id <id>] [--timeout-ms 600000] [--poll-ms 1000]\n" +
     "用法 (本地战役目录/Pilot 里程碑触发器):\n" +
+    "  续跑时配合 --until pilot-complete --run-id <本次运行编号> 排除旧报告。\n" +
     "  node scenarios/default/wait-trigger.mjs --dir <campaign-dir> [--until all-decisions|all-activity|quarter-committed|pilot-complete|any-milestone] [--branch main] [--after-nodes N] [--pid <pid>] [--timeout-ms 600000] [--poll-ms 1000]\n",
   );
   process.exit(0);
@@ -216,6 +217,9 @@ async function runDirectoryTrigger() {
   const dir = values.dir;
   const branch = values.branch;
   const until = values.until;
+  const expectedRun = values["run-id"];
+  if (expectedRun !== undefined && (until !== "pilot-complete" || !hostRunIdPattern.test(expectedRun)))
+    throw new Error("指定运行编号时请使用 --until pilot-complete 或 --mode host");
   const validUntil = new Set(["all-decisions", "all-activity", "quarter-committed", "pilot-complete", "any-milestone"]);
   if (!validUntil.has(until)) {
     throw new Error("--until 须为 all-decisions|all-activity|quarter-committed|pilot-complete|any-milestone");
@@ -243,7 +247,15 @@ async function runDirectoryTrigger() {
 
     const makeResult = reason => ({ reason, waited_ms, dir, branch, until, ...snap });
 
-    if (until === "pilot-complete" && snap.reportReady) return makeResult("pilot_complete");
+    if (until === "pilot-complete") {
+      const run = readHostRun(dir);
+      // A prior pilot report remains available while the new run is preparing.
+      if (!expectedRun || run?.run_id === expectedRun) {
+        if (run?.status === "pilot_paused") return makeResult("pilot_paused");
+        if (snap.reportReady && (!run || run.status === "pilot_complete"))
+          return { ...makeResult("pilot_complete"), ...(run && { run_id:run.run_id }) };
+      }
+    }
     if (until === "quarter-committed" && snap.lastSettlement > baselineNodes) return makeResult("quarter_committed");
     if (until === "all-decisions" && snap.decisionRound) {
       if (snap.decisionRound.frozen) return makeResult("already_frozen");

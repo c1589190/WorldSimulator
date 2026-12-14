@@ -114,3 +114,12 @@ GM MCP SHALL 提供 `gm_commit_map_change` 工具，要求传入 `draft_id`、`v
 - **GIVEN** 主持已在分支上提交并通过校验的德国接缝修复节点
 - **WHEN** 主持调用 `gm_export_map_overlay` 并指定 `country_ids: ["DE"]` 或全图导出
 - **THEN** 返回含 `substrate_id`、`state_hash`、规范排序的 `province_controls` / `territory`（含重算邻接）、`stat_regions` 与 `transport_link_bindings` 的确定性导出结果
+
+### Requirement: 在主持工作区核对地图图像
+
+主持 MCP SHALL 允许在挂载底图后查询分支头或其祖先节点的 PNG 图像、范围、图例及节点摘要。操作者可以按实际控制、法定归属、经济区、统计区或底图州着色。完整叠层图像 MUST 限于主持。
+
+#### Scenario: 回看实控变化
+
+- **WHEN** 主持在同一底图上按旧节点和当前节点分别取图
+- **THEN** 图片绑定所请求的各自节点。无法挂载匹配底图、旧节点不在当前分支或查看者无权时拒绝请求

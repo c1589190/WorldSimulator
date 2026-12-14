@@ -124,7 +124,7 @@ export function mountCountryLedger(root: HTMLElement, client: RuntimeClient, nav
       const previous = series.at(-2)?.indicators;
       const metrics = [
         ["cash", "现金总量", money], ["treasury_cash", "国库现金", money], ["output_at_base_prices", "产出（不变价）", money],
-        ["fiscal_balance", "财政余额", money], ["loan_rate", "加权贷款利率", "%"], ["price_index", "市场综合价格指数", ""],
+        ["fiscal_balance", "财政余额", money], ["loan_rate", "加权贷款利率", "%"], ["price_index", "市场价格指数（本地基期为 1）", ""],
       ] as const;
       cards.append(...metrics.map(([id, title, unit]) => kpi(title, current.indicators[id], previous?.[id], unit, unit === "%")));
       content.append(cards);
@@ -155,11 +155,14 @@ export function mountCountryLedger(root: HTMLElement, client: RuntimeClient, nav
       const local = typeof fiscal?.currency === "string" ? fiscal.currency : markets[0]?.currency ?? "";
       content.append(line("财政执行与国库现金", [["tax", "税收"], ["spending", "支出"], ["treasury_cash", "国库现金"]], money));
       if (fiscal) {
+        const legacyGap = fiscal.bonds_requested === 0 && (indicator(fiscal.bonds_unsubscribed) ?? 0) > 0;
         const execution = [
           ["税收", "tax_total"], ["流转税", "tax_sales"], ["企业税", "tax_corporate"], ["财产税", "tax_wealth"], ["库存税", "tax_inventory"],
           ["关税", "tax_tariff"], ["实际支出", "spend_total"], ["赤字 / 盈余", "fiscal_balance"], ["财政缺口", "fiscal_shortfall"],
           ["当期债息", "spend_debt_interest"], ["申请发债", "bonds_requested"], ["市场认购", "bonds_sold_market"],
-          ["央行购债", "bonds_sold_cb"], ["未获认购", "bonds_unsubscribed"], ["国债存量", "sovereign_debt_outstanding"],
+          ["央行购债", "bonds_sold_cb"], [legacyGap ? "未申请的融资缺口（旧口径）" : "未获认购", "bonds_unsubscribed"],
+          ...(fiscal.bonds_ceiling_blocked === undefined ? [] : [["受债限约束", "bonds_ceiling_blocked"] as const]),
+          ["国债存量", "sovereign_debt_outstanding"],
           ["违约额", "sovereign_defaulted"], ["贴现窗投放", "lolr_issued"],
         ] as const;
         content.append(section("最近一期财政执行 · 月 " + String(fiscal.month),

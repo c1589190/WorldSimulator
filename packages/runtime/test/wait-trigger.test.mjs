@@ -13,6 +13,23 @@ import { CampaignRuntime, RuntimeMcpClient, RuntimeMcpError, createRuntimeServer
 const cutoff = "2026-12-05T12:00:00.000Z";
 const seatIds = ["war", "treasury", "rail", "export"];
 
+test("续跑等候须绑定本次运行，保留的旧报告不能使新 GM 提前放行", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "wait-report-"));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  writeFileSync(join(dir,"pilot-report.md"), "上一轮");
+  const check = async (run_id,status) => {
+    writeFileSync(join(dir,"host-run.json"),JSON.stringify({run_id,status}));
+    const res = await runWaitCli(["--dir",dir,"--until","pilot-complete","--run-id","new","--timeout-ms","0"]);
+    return JSON.parse(res.stdout);
+  };
+  assert.equal((await check("old","pilot_complete")).reason,"timeout");
+  assert.equal((await check("new","running")).reason,"timeout");
+  assert.equal((await check("new","pilot_paused")).reason,"pilot_paused");
+  const result = await check("new","pilot_complete");
+  assert.equal(result.reason,"pilot_complete");
+  assert.equal(result.run_id,"new");
+});
+
 function world() {
   const state = newWorld();
   for (const id of ["A", "B", "C"]) {

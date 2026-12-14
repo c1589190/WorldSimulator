@@ -1,4 +1,5 @@
 import { regionalPlanSchema } from "./regions.js";
+import { imageQuery } from "./scenario-atlas.js";
 import { governmentChangeSchema, governmentStepSchema } from "./government-schema.js";
 import { politicalInputSchema, voteRuleSchema } from "./political-schema.js";
 import type { GovernmentChange, PoliticalInput } from "@worldsim/core";
@@ -100,6 +101,8 @@ export const operations: Readonly<Record<string, Operation>> = {
   round_status: operation(all, "读取当前分支和收单状态", true, atBranch, (r, t, a) => r.roundStatus(t, a.branch)),
   query_map: operation(all, "读取当前凭证获准的地图叠层、市场、通道和军力", true, atBranch, (r, t, a) => r.mapView(t, a.branch)),
   gm_map_summary: operation(gm, "汇总节点上的国家、市场区和地图缺陷", true, mapSummarySchema, (r, t, a) => r.mapSummary(t, a)),
+  gm_map_image: operation(gm, "按分支或祖先节点绘制实控、归属、州或区域 PNG，须挂载同一底图", true,
+    imageQuery.omit({ map:true }).extend({branch,node_hash:hash.optional()}), (r,t,a) => r.mapImage(t,a)),
   gm_query_map_region: operation(gm, "用国家、市场区、州、边界框或边境距离分页查询陆地省份", true, mapRegionSchema,
     (r, t, a) => r.queryMapRegion(t, a)),
   gm_audit_map_topology: operation(gm, "分页审计地图拓扑与锚定缺陷，返回可复用的地图操作", true, mapAuditSchema,

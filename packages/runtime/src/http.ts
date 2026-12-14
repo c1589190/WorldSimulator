@@ -68,12 +68,30 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 async function serveMcp(runtime: CampaignRuntime, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const token = bearer(request);
   const role = runtime.credentialRole(token);
-  const server = createMcpServer(runtime, { role, token });
+  return serveTransport(createMcpServer(runtime, { role, token }), request, response);
+}
+
+async function serveTransport(server:ReturnType<typeof createMcpServer>, request:IncomingMessage, response:ServerResponse) {
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   response.once("close", () => { void server.close(); });
   await server.connect(transport);
   if (request.method === "POST") await transport.handleRequest(request, response, await readJson(request));
   else await transport.handleRequest(request, response);
+}
+
+/** Stateless pre-campaign endpoint. No seat login, observer, REST or file routes. */
+export function createSetupServer(token:string, factory:(response:ServerResponse) => ReturnType<typeof createMcpServer>) {
+  return createServer(async (request,response) => {
+    try {
+      if (!trustedHost(request) || !allowedOrigin(request,[]) || request.url !== "/mcp") throw new RuntimeError("ERR_SCOPE");
+      if (bearer(request) !== token) throw new RuntimeError("ERR_AUTHENTICATION");
+      await serveTransport(factory(response),request,response);
+    } catch (error) {
+      if (response.headersSent) { response.end(); return; }
+      const projected = ErrorProjector.project(error);
+      json(response, scopeStatus[projected.code], { code:projected.code, message:projected.message });
+    }
+  });
 }
 
 const subscription = z.strictObject({ token: z.string().min(1), branch: z.string().min(1).max(160).default("main") });

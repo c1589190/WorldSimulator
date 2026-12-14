@@ -107,6 +107,19 @@ const selectUnits = (world: World, access: Access, country: Id, market?: Id) => 
       (world.market_zones[unit.market_zone_id]?.country_id ?? unit.country_id) === country) && access.market(unit.market_zone_id) &&
       world.actors[unit.operator_id] && access.permit(world.actors[unit.operator_id]!)) : [];
 
+// 跨币种不能用本币报价除以统一参考价。节点自带各市场的首期价格，席位收到的报价不含这份历史。
+function localPriceIndex(world: World, markets: EconomyMarket[], scoped: boolean) {
+  const opening = world.tick === 0 && !world.economy_month;
+  const ratios = markets.flatMap(zone => {
+    const first = scoped ? undefined : world.market_zones[zone.id]?.price_history[0];
+    return Object.entries(zone.prices ?? {}).flatMap(([id, price]) => {
+      const base = first?.[id] ?? (opening ? price : 0);
+      return base > 1e-9 && price > 1e-9 ? [price / base] : [];
+    });
+  });
+  return ratios.length ? sum(ratios) / ratios.length : null;
+}
+
 export function economyPoint(node: TimelineNode, access: Access, country: Id, market?: Id): EconomyTimePoint {
   const world = node.snapshot;
   const actors = selectActors(access, country, market);
@@ -117,14 +130,11 @@ export function economyPoint(node: TimelineNode, access: Access, country: Id, ma
   for (const unit of units) for (const [id, qty] of Object.entries(unit.last_outputs)) {
     output.set(id, (output.get(id) ?? 0) + qty);
   }
-  const averages = markets.flatMap(zone => Object.entries(zone.prices ?? {}).flatMap(([id, price]) => {
-    const base = world.commodities[id]?.base_price;
-    return base && base > 0 ? [price / base] : [];
-  }));
   const unitIds = new Set(units.map(unit => unit.id));
   const unitRows = access.sna ? currentRows(world.sna_unit_logs, world).filter(row => unitIds.has(String(row.unit_id))) : [];
   const canReadFiscal = access.fiscal(country);
   const fiscal = canReadFiscal ? world.fiscal_reports?.filter(row => row.country_id === country).at(-1) : undefined;
+  const nationalIndex = !market && fiscal && fiscal.month === world.economy_month ? numeric(fiscal.avg_price_index) : null;
   const fiscalRate = currencyRate(typeof fiscal?.currency === "string" ? fiscal.currency : null, access.money);
   const fiscalValue = (key: string) => numeric(fiscal?.[key]) === null || fiscalRate === null ? null : Number(fiscal?.[key]) * fiscalRate;
   const treasuryId = world.state_economy?.[country]?.tax_code.treasury_id;
@@ -151,7 +161,7 @@ export function economyPoint(node: TimelineNode, access: Access, country: Id, ma
       treasury_cash: treasury ? cash(treasury) : null,
       output_at_base_prices: unitRows.length ? sum(unitRows.map(row => numeric(row.output_constant_price) ?? 0)) : null,
       tax: fiscalValue("tax_total"), spending: fiscalValue("spend_total"), fiscal_balance: fiscalValue("fiscal_balance"),
-      public_debt: fiscalValue("sovereign_debt_outstanding"), price_index: averages.length ? sum(averages) / averages.length : null,
+      public_debt: fiscalValue("sovereign_debt_outstanding"), price_index: nationalIndex ?? localPriceIndex(world, markets, access.scoped),
       loan_rate: weightedRate("loans", "base_interest_rate"), deposit_rate: weightedRate("deposits", "deposit_interest_rate"),
       unemployment_rate: numeric(fiscal?.unemployment_rate),
       avg_l1_satisfaction: numeric(fiscal?.avg_l1_satisfaction),

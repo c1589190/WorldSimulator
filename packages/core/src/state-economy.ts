@@ -192,6 +192,8 @@ export interface CountryFiscalSnapshot {
   spend_total: number;
   fiscal_balance: number;
   fiscal_shortfall: number;
+  /** 主权核算第 3 版起，仅在债限阻止全部或部分拍卖时记录可发行金额的差额。 */
+  bonds_ceiling_blocked?: number;
   bonds_requested: number;
   bonds_sold_market: number;
   bonds_sold_cb: number;
@@ -748,6 +750,7 @@ export function fundTreasuryDeficits(
   world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
   allocationVersion: 1 | 2 = 2,
   quarterStart: number | null = economicTick(world) - (economicTick(world) - 1) % 3,
+  sovereignVersion: 1 | 2 | 3 = 3,
 ): void {
   const regimes = world.state_economy;
   if (!regimes || world.economy_month === undefined) return;
@@ -771,8 +774,14 @@ export function fundTreasuryDeficits(
     const currentDebt = orderedValues(regime.sovereign_bonds).reduce((s, b) => s + b.principal, 0);
     const room = Math.max(0, debtCeiling - currentDebt);
     const toIssue = quantizeMoney(world, curr, Math.min(deficit, room), "floor").qty;
+    if (tracker && sovereignVersion === 3 && deficit > room) {
+      // 不足最小记账单位的余额原本就无法发行，不能归入债限或流拍。
+      const demand = quantizeMoney(world, curr, deficit, "floor").qty;
+      const blocked = quantizeMoney(world, curr, demand - toIssue, "round").qty;
+      if (blocked > QUANTITY_EPSILON) tracker.bonds_ceiling_blocked = blocked;
+    }
     if (toIssue <= QUANTITY_EPSILON) {
-      if (tracker) tracker.bonds_unsubscribed += deficit;
+      if (tracker && sovereignVersion !== 3) tracker.bonds_unsubscribed += deficit;
       continue;
     }
 

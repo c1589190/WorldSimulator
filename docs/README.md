@@ -7,8 +7,11 @@
 - [产品目标与最终验收标准](./architecture/product-acceptance.md) 定义八个模块、人物权限和综合毕业验收。
 - [持续开发计划与交接入口](./reviews/continuous-development-plan.md) 记录下一项任务、依赖、验收证据和限制。
 - [A01 独立主持盲测](reviews/a01-blind.md) 汇总空目录阻断和已有世界的两组验证。
+- [A02 至 A04 地图与建局验收](reviews/a02-a04-authoring.md) 记录空白建局到交单、发布、移交和两份未映射回函。
 
 ## 当前推荐使用指南
+
+- [GM 从空白底图建局](./scenario-authoring.md) 包含地图查询、世界资料、任职、预览修订和从剧本包主持第一回合。
 
 - [多 Agent 模拟使用指南（方案 A）](./multi-agent-guide.md)：面向真人开发者与 AI Agent 的 `scenario:default:pilot` 一键多代理推演指南，含分席模型/协议路由、Prompt 前缀缓存、无轮询触发器与工作台复盘。
 - [1936 默认统一剧本说明](../scenarios/default/README.md)汇总 16 国、37 个市场区、13,181 个控制地块、数据来源与验证入口。

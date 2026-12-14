@@ -59,7 +59,7 @@ test("地图 MCP 假定最小披露，草稿审签原子写入，陆海拓扑按
     await gm.connect();
     await watch.connect();
     const tools = (await gm.list()).tools.filter(row => /^gm_(?:map_|query_map_|audit_map_|find_map_|save_map_|list_map_|get_map_|cancel_map_|preview_map_|commit_map_|export_map_)/u.test(row.name));
-    assert.equal(tools.length, 12);
+    assert.equal(tools.length, 13);
     assert.ok(!(await watch.list()).tools.some(row => tools.some(tool => row.name === tool.name)));
     for (const token of [spectator, seat]) {
       const response = await fetch(base + "/api/gm_map_summary", { method: "POST",
@@ -68,6 +68,10 @@ test("地图 MCP 假定最小披露，草稿审签原子写入，陆海拓扑按
       assert.equal((await response.json()).code, "ERR_SCOPE");
     }
     const summary = await gm.call("gm_map_summary", {});
+    const image = await gm.call("gm_map_image", {layer:"controllers",width:400});
+    assert.equal(image.node_hash,summary.node_hash);
+    assert.equal(Buffer.from(image.png_base64,"base64").subarray(1,4).toString(),"PNG");
+    assert.equal(image.categories,3);
     assert.equal(summary.province_count, 4);
     assert.equal(summary.markets.find(row => row.id === "A-West").units, 1);
     assert.equal(summary.defects.link_path_integrity, 1);

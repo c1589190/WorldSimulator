@@ -58,15 +58,16 @@ export async function checkPilotConfig(directory, resuming, policy, seats, rules
   const selected = {
     version: 1, enabled: policy.enabled, fixture: policy.fixture ?? null, ...(policy.support && { support: policy.support }), gm_mode: policy.gmMode,
     actor: policy.actor, rules: rulesVersion, ...(policy.personnel && { personnel_trial: 2 }),
+    ...(policy.scenario && { scenario:policy.scenario }),
     ...(policy.pressure && { fiscal_pressure: true }),
     ...(policy.verifiedDeputy && { verified_deputy: true }),
     ...(policy.regions && { regions: policy.regions, schedule: policy.regional ?? "host" }),
     seats: seats.map(s => [s.id, s.role, s.objective]).sort(([a], [b]) => a.localeCompare(b)),
   };
   if (resuming) {
-    if (!prior && !policy.enabled) return;
+    if (!prior && !policy.enabled && !policy.scenario) return;
     if (JSON.stringify(prior) !== JSON.stringify(selected)) throw new Error("续跑须沿用原分支的政治审签配置、角色目标和席位清单");
-  } else if (policy.enabled) {
+  } else if (policy.enabled || policy.scenario) {
     await replaceFile(file, JSON.stringify(selected) + "\n");
   }
 }

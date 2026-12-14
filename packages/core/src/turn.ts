@@ -60,7 +60,7 @@ export interface TurnOptions {
   readonly trade_agreements?: readonly import("./trade-agreement.js").EffectiveTradeAgreement[];
   readonly fiscal_command_version?: 2;
   readonly allocation_version?: 1 | 2;
-  readonly sovereign_accounting_version?: 1 | 2;
+  readonly sovereign_accounting_version?: 1 | 2 | 3;
   readonly fiscal_accounting_version?: 2;
   readonly pool_accounting_version?: 1 | 2;
 }
@@ -139,7 +139,7 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
 }
 
 async function settlePeriods(base: CanonicalWorldSnapshot, options: TurnOptions): Promise<TurnPreview> {
-  if (![1, 2].includes(options.allocation_version ?? 2) || ![1, 2].includes(options.sovereign_accounting_version ?? 2)) {
+  if (![1, 2].includes(options.allocation_version ?? 2) || ![1, 2, 3].includes(options.sovereign_accounting_version ?? 3)) {
     throw new Error("未知拨款或国债核算版本");
   }
   const version = options.transport_record_version;
@@ -313,9 +313,12 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   if (dynamic) expireCommitments(world);
   execute("pre_stage1");
   const effectivePolicies = dynamic ? resolveDynamicPolicies(world, options.policies) : options.policies;
+  const sovereignVersion = options.sovereign_accounting_version ?? 3;
+  // 第 3 版仅细分拍卖前后的缺口，沿用第 2 版直接发行、回笼与存量核算。
+  const debtVersion = sovereignVersion === 1 ? 1 : 2;
   const priorReserveRatios = new Map<Id, number>();
   if (dynamic && effectivePolicies) {
-    if (first) settleTreasuryMoney(world, effectivePolicies, journal, options.sovereign_accounting_version);
+    if (first) settleTreasuryMoney(world, effectivePolicies, journal, debtVersion);
     for (const [id, ratio] of Object.entries(effectivePolicies.minimum_reserve_ratio ?? {})) {
       const pool = world.actors[id];
       if (pool?.actor_type !== "credit_pool" || !(ratio >= 0 && ratio < 1)) throw new Error("银行准备金参数无效 " + id);
@@ -339,7 +342,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     const calendarMonth = (new Date(options.next_date!).getUTCMonth() + 11) % 12;
     const quarterStart = world.economy_month! - calendarMonth % 3;
     fundTreasuryDeficits(world, fiscalTrackers, journal, options.allocation_version,
-      options.sovereign_accounting_version === 1 ? null : quarterStart);
+      sovereignVersion === 1 ? null : quarterStart, sovereignVersion);
   }
   const budgetCoverage: BudgetCoverage[] | undefined = options.fiscal_accounting_version === 2 ? [] : undefined;
   const budgetBids = dynamic ? executeStandingBudgets(world, fiscalTrackers, journal, budgetCoverage, options.allocation_version,
@@ -457,7 +460,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
       const tracker = payer && fiscalTrackers.get(payer.country_id);
       if (tracker) tracker.spend_local_grant += executed.get(command.cmd_id)?.applied_qty ?? 0;
     }
-    finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers, options.sovereign_accounting_version);
+    finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers, debtVersion);
   }
 
   auditCommitments(world);

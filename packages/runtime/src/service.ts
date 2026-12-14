@@ -1,5 +1,5 @@
 import { readHandover, retainHandover, sealNode, verifyNode, observe, type Handover, type IndependentNode } from "./independent-node.js";
-import { archiveResult, clearTrials, loadTrial, matchesArchivedResult, stageTrial, nodePeriod, savePeriod } from "./node-archive.js";
+import { activeSettlementVersions, archiveResult, clearTrials, loadTrial, matchesArchivedResult, stageTrial, nodePeriod, savePeriod } from "./node-archive.js";
 import { statSync } from "node:fs";
 import {
   activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, compactWorld, copyWorld,
@@ -1368,6 +1368,11 @@ export class CampaignRuntime {
       this.#host(host);
       return this.#government.cancel(reference);
     });
+  }
+
+  mapImage(host: string, position: Parameters<MapWorkspace["image"]>[0]) {
+    this.#host(host);
+    return this.#mapWorkspace.image(position);
   }
 
   mapSummary(host: string, position: Parameters<MapWorkspace["summary"]>[0]) {
@@ -3466,11 +3471,8 @@ export class CampaignRuntime {
           ...(dynamic && { economy_version: "dynamic-market-v2", start_date: window.start,
             calendar_day: window.calendarDay, months: window.months }),
           commands: bundle.commands, authority: Object.keys(original).length ? { ...context, original_quantities: original } : context,
-          recordRouteFlows: true, transport_record_version: 2,
+          recordRouteFlows: true, ...activeSettlementVersions,
           trade_agreements: this.#effectiveTradeAgreements(head, bundle.branch),
-          fiscal_command_version: 2,
-          fiscal_accounting_version: 2,
-          allocation_version: 2, pool_accounting_version: 2, sovereign_accounting_version: 2,
           ...(nextDate && { next_date: nextDate }) };
         return { roundId, head, bundle, contextHash: this.#contextHash(bundle.branch, context), input };
       });
@@ -3541,7 +3543,7 @@ export class CampaignRuntime {
       const submissions = this.#frozen(round);
       const adjudication = this.#docket.config(branch) ? this.#review.approved(this.#reviewContext(branch), bundleDigest) : undefined;
       const input = json<TurnOptions>(ticket, "replay_input_json");
-      if (input.allocation_version !== 2 || input.pool_accounting_version !== 2 || input.sovereign_accounting_version !== 2) {
+      if (Object.entries(activeSettlementVersions).some(([key,v]) => input[key as keyof typeof activeSettlementVersions] !== v)) {
         throw new RuntimeError("ERR_STALE_DRAFT", "结算规则已更新，请重新试算并审核");
       }
       if (adjudication && digest([roundId, bundle, ticket.context_hash, input, preview.preview_digest]) !== bundleDigest) {

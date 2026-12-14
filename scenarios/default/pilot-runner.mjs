@@ -36,6 +36,7 @@ import {
 } from "@worldsim/decision-agent";
 import { CampaignRuntime, regionalRosterSchema, RuntimeMcpClient, createRuntimeServer, readMapSubstrate, runtimeMcpUrl } from "@worldsim/runtime";
 import { readBaseline } from "./baseline.mjs";
+import { studioOpening, installedSubstrate } from "./scenario-studio.mjs";
 
 const { values } = parseArgs({
   allowNegative: true,
@@ -43,6 +44,8 @@ const { values } = parseArgs({
     dir: { type: "string", default: ".local/pilot-1936" },
     quarters: { type: "string" },
     "from-node": { type: "string" },
+    author: { type: "boolean", default:false },
+    scenario: { type: "string" },
     "export-node": { type: "boolean", default: false },
     rounds: { type: "string" },
     "months-per-turn": { type: "string" },
@@ -91,7 +94,7 @@ const { values } = parseArgs({
 
 if (values.help) {
   process.stdout.write(
-    "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--from-node .local/.../world-node-....json] [--export-node] [--rounds 2|--quarters 2] [--months-per-turn 1|2|3] [--countries DE,GB,FR,US] " +
+    "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--author] [--scenario .local/.../scenario-….json] [--from-node .local/.../world-node-....json] [--export-node] [--rounds 2|--quarters 2] [--months-per-turn 1|2|3] [--countries DE,GB,FR,US] " +
     `[--llm-config <配置文件，默认 ${defaultLlmConfigPath}>] [--profiles <分席模型覆写 JSON>] ` +
     "[--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] " +
     "[--api-format auto|responses|chat_completions|anthropic|gemini] [--gm-api-format auto|responses|chat_completions|anthropic|gemini] [--stream true|false] " +
@@ -102,6 +105,7 @@ if (values.help) {
     "[--mock-llm --support-fixture withdraw|missed|delivered] [--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
     "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] [--mail-tail-ms 30000] " +
     "[--resume] [--run-id <id>] [--decision-input compact|reference] [--allow-offline-defaults] [--mock-llm] [--serve] [--serve-only] [--port 4140]\n" +
+    "建局请用 --author --dir .local/<新目录>，以 author-credentials.json 连接 gm_scenario_status。--scenario 可复用已发布剧本。\n" +
     "环境变量：WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_API_KEY / WORLDSIM_LLM_KEY_FILE、WORLDSIM_LLM_MODEL、" +
     "WORLDSIM_GM_MODEL、WORLDSIM_LLM_API_FORMAT、WORLDSIM_LLM_STREAM、WORLDSIM_MAP_SUBSTRATE、WORLDSIM_HTTP_ORIGINS。\n",
   );
@@ -142,7 +146,7 @@ if (!["none", "major", "all"].includes(includePoliticalSeats)) {
 }
 
 const port = values.port === undefined
-  ? ((values.serve || values["serve-only"]) ? 4140 : 0)
+  ? ((values.author || values.serve || values["serve-only"]) ? 4140 : 0)
   : Number(values.port);
 if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error("--port 无效");
 
@@ -686,14 +690,14 @@ function openPilotRuntimeServer(runtime, host, agentContext, mounted) {
   });
 }
 
-async function runServeOnly() {
+async function runServeOnly(studio) {
   const dbPath = join(directory, "campaign.sqlite");
   const credsPath = join(directory, "credentials.json");
   if (!existsSync(dbPath) || !existsSync(credsPath)) {
     throw new Error(`--serve-only 需要已存在的推演目录（缺少 campaign.sqlite 或 credentials.json）: ${directory}`);
   }
   const map = process.env.WORLDSIM_MAP_SUBSTRATE;
-  const mounted = map ? readMapSubstrate(map) : undefined;
+  const mounted = studio?.mounted ?? (map ? readMapSubstrate(map) : undefined);
   const { host } = JSON.parse(await readFile(credsPath, "utf8"));
   if (typeof host !== "string" || !host.trim()) {
     throw new Error(`无效的主持凭证文件: ${credsPath}`);
@@ -732,8 +736,12 @@ async function runServeOnly() {
 }
 
 async function main() {
+  if ((values.author || values.scenario) && !process.argv.slice(2).some(arg => arg === "--dir" || arg.startsWith("--dir=")))
+    throw new Error("请用 --dir .local/<新目录> 指定建局工作区");
+  const studio = await studioOpening(values,directory,port,policy,rounds);
+  if (studio) policy.scenario = studio.checksum;
   if (values["serve-only"]) {
-    await runServeOnly();
+    await runServeOnly(studio);
     return;
   }
 
@@ -770,7 +778,8 @@ async function main() {
   if (imported?.settings?.economy_rules_version && imported.settings.economy_rules_version !== economyVersion) {
     throw new Error("请选择与节点一致的经济版本");
   }
-  const baseline = policy.regional ? regionalFixture() : policy.support ? supportFixture() : await readBaseline();
+  const baseline = studio?.opening ?? (imported ? { profiles:{} } :
+    policy.regional ? regionalFixture() : policy.support ? supportFixture() : await readBaseline());
   const { date } = baseline;
   const settings = imported ? imported.settings : policy.roster ? { ...baseline.settings, regions: regionalRosterSchema.parse(JSON.parse(await readFile(policy.roster,"utf8"))) } : baseline.settings;
   policy.regions = settings.regions;
@@ -803,8 +812,8 @@ async function main() {
   const { apiFormat: gmApiFormat, stream: gmStream } = route(gmModel, { apiFormat: gmOverride });
 
   const map = process.env.WORLDSIM_MAP_SUBSTRATE;
-  const mounted = map ? readMapSubstrate(map) : undefined;
-  if (mounted && mounted.substrate_id !== world.overlay?.substrate_id) throw new Error("底图与 default 剧本不匹配");
+  const mounted = studio?.mounted ?? (map ? readMapSubstrate(map) : imported && installedSubstrate(world.overlay?.substrate_id));
+  if (mounted && mounted.substrate_id !== world.overlay?.substrate_id) throw new Error("底图与当前剧本不匹配");
 
   await mkdir(dirname(directory), { recursive: true });
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -818,13 +827,13 @@ async function main() {
     if (metricsUnavailable) return;
     try {
       appendFileSync(metricFile, JSON.stringify({ run_id: runId, input_profile: inputProfile, ...metric,
-        ...((policy.regions || policy.personnel) && { turn: metricTurn, ...(metric.kind === "model" && { request_id: randomUUID() }) }) }) + "\n", { mode: 0o600 });
+        ...((policy.regions || policy.personnel || policy.scenario) && { turn: metricTurn, ...(metric.kind === "model" && { request_id: randomUUID() }) }) }) + "\n", { mode: 0o600 });
     } catch {
       metricsUnavailable = true;
       process.stderr.write("[pilot] 席位请求计量无法写入，本次推演继续。\n");
     }
   };
-  const observeGm = phase => policy.regions || policy.personnel ? observation =>
+  const observeGm = phase => policy.regions || policy.personnel || policy.scenario ? observation =>
     recordMetric({ role: "gm", seat: "GM", phase, kind: "model", ...observation }) : undefined;
   await publishHostRun(directory, hostRun, { status: "running" });
   process.stderr.write(`[pilot] run_id=${runId}\n`);
@@ -849,7 +858,7 @@ async function main() {
   const resuming = Boolean(values.resume);
   const host = resuming
     ? JSON.parse(await readFile(join(directory, "credentials.json"), "utf8")).host
-    : imported ? runtime.importNode(imported) : runtime.initialize({ ...settings, economy_rules_version: economyVersion, months_per_turn: monthsPerTurn ?? (policy.regional ? 1 : policy.support ? 2 : 3) }, world, date);
+    : imported ? runtime.importNode(imported) : runtime.initialize({ ...settings, economy_rules_version: economyVersion, months_per_turn: studio?.opening.settings.months_per_turn ?? monthsPerTurn ?? (policy.regional ? 1 : policy.support ? 2 : 3) }, world, date);
   const existingTokens = resuming
     ? JSON.parse(await readFile(join(directory, "seat-tokens.json"), "utf8"))
     : undefined;
@@ -1464,7 +1473,7 @@ async function main() {
     const answers = questions.flatMap(q => q.answers);
     if (policy.live) await replaceFile(join(directory, "answer-timing.json"), JSON.stringify(questions, null, 2) + "\n");
     const reportMd = [
-      policy.regional ? "# 1936 大区合成推演报告（离线模拟请求）" : "# 1936 默认世界多代理实跑报告",
+      studio ? "# " + studio.data.scenario.title + (mockLlm ? "（离线替身）" : " 多席推演") : policy.regional ? "# 1936 大区合成推演报告（离线模拟请求）" : "# 1936 默认世界多代理实跑报告",
       "",
       `- 输出目录: ${directory}`,
       ...(policy.live ? [`- 主持问答共 ${questions.length} 问，答复 ${answers.length} 份，进入模型 ${answers.filter(a=>a.first_confirmed).length} 份，活动交单前确认 ${answers.filter(a=>a.before_activity_submission).length} 份。详见 answer-timing.json。`] : []),
@@ -1506,7 +1515,7 @@ async function main() {
       "",
       oocStore.renderMarkdownReport(),
     ].join("\n");
-    await writeFile(join(directory, "pilot-report.md"), reportMd, "utf8");
+    await replaceFile(join(directory, "pilot-report.md"), reportMd);
     await publishTerminalState("pilot_complete");
 
     console.log(JSON.stringify({

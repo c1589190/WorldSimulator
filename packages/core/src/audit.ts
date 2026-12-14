@@ -2,6 +2,7 @@ import { SKILL_ORDER, type Amounts, type Id, type SkillCounts } from "./domain.j
 import { inventoryLocations } from "./inventory-accounts.js";
 import { liquidMoney, poolGap, poolLoans } from "./finance.js";
 import type { Journal } from "./ledger.js";
+import { currencyScale } from "./monetary.js";
 import type { WorldState } from "./snapshot.js";
 import { lockedVoyageFuel } from "./waterborne.js";
 import { addAmount, amount, lookup, orderedKeys, orderedValues, population, QUANTITY_EPSILON, requireEntry, sumAmounts, zeroSkills } from "./state.js";
@@ -102,16 +103,44 @@ export function takeBalances(world: WorldState): Balances {
   return { flow, zoneFlow, funds, projects, liquid, population: headcount, baseCash, cashByCurrency };
 }
 
-function compareBalances(metric: string, open: Amounts, close: Amounts, changes: Amounts): number {
+type Reconcile = (id: string, opening: number, closing: number, residual: number) => boolean;
+
+function compareBalances(metric: string, open: Amounts, close: Amounts, changes: Amounts, reconcile?: Reconcile): number {
   const keys = [...new Set([...Object.keys(open), ...Object.keys(close), ...Object.keys(changes)])].sort();
   return keys.reduce((largest, id) => Math.max(largest,
-    balanceDelta(metric, id, amount(open, id), amount(close, id), amount(changes, id))), 0);
+    balanceDelta(metric, id, amount(open, id), amount(close, id), amount(changes, id), reconcile)), 0);
 }
 
-function balanceDelta(metric: string, id: string, opening: number, closing: number, change = 0): number {
+function balanceDelta(metric: string, id: string, opening: number, closing: number, change = 0, reconcile?: Reconcile): number {
   // Opening and closing totals accumulate entries independently before reconciliation.
   const roundoff = 16 * Number.EPSILON * Math.max(Math.abs(opening), Math.abs(closing), Math.abs(change));
-  return assertDelta(metric, id, closing - opening - change, Math.max(QUANTITY_EPSILON, roundoff));
+  const tolerance = Math.max(QUANTITY_EPSILON, roundoff);
+  const delta = closing - opening - change;
+  if (Math.abs(delta) > tolerance && reconcile?.(id, opening, closing, Math.abs(delta))) return Math.abs(delta);
+  return assertDelta(metric, id, delta, tolerance);
+}
+
+// 大额融资和偿付可以在同月抵消。仅当常规检查失败，才用该账户原币的逐笔整数凭证重建中间余额。
+function verifyMinorLedger(world: WorldState, journal: Journal, id: string, opening: number, closing: number, residual: number) {
+  const [actor, currency] = JSON.parse(id) as [Id, Id];
+  const scale = currencyScale(world, currency);
+  if (!scale || residual >= Math.min(1e-5, 0.5 / scale)) return false;
+  let balance = Math.round(opening * scale);
+  if (!Number.isSafeInteger(balance)) return false;
+  let peak = Math.abs(balance);
+  for (const event of journal) {
+    if (event.type !== "money" || event.currency !== currency) continue;
+    for (const [party, delta, sign] of [[event.payer, event.payer_liquid_delta, -1], [event.payee, event.payee_liquid_delta, 1]] as const) {
+      if (party !== actor || delta === 0) continue;
+      const units = event.minor_units;
+      if (units === undefined || !Number.isSafeInteger(units) || units <= 0 ||
+        event.qty !== units / scale || delta !== sign * event.qty) return false;
+      balance += sign * units;
+      if (!Number.isSafeInteger(balance)) return false;
+      peak = Math.max(peak, Math.abs(balance));
+    }
+  }
+  return balance === Math.round(closing * scale) && residual <= 16 * Number.EPSILON * (peak / scale);
 }
 
 function financialAudit(world: WorldState): { net_fin_err: number; pool_gap: number; contract_err: number } {
@@ -244,6 +273,12 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
   }
   // 大人口的开闭账各自求和后相减，允许其数量级上的浮点舍入。
   const populationTolerance = Math.max(QUANTITY_EPSILON, 4 * Number.EPSILON * Math.max(open.population, close.population));
+  let verifiedResidual = 0;
+  const reconcile: Reconcile = (id, opening, closing, residual) => {
+    if (!world.monetary || !verifyMinorLedger(world, journal, id, opening, closing, residual)) return false;
+    verifiedResidual = Math.max(verifiedResidual, residual);
+    return true;
+  };
   const balances = {
     tick: world.tick, flow_err: compareBalances("flow_err", open.flow, close.flow, flow),
     base_cash_err: world.monetary ? compareBalances("base_cash_err", open.cashByCurrency, close.cashByCurrency, issued) :
@@ -254,7 +289,7 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
     fund_err: compareBalances("fund_err", open.funds, close.funds, funds),
     pop_err: assertDelta("pop_err", "全世界", close.population - open.population - people, populationTolerance),
     alloc_err: allocationAudit(world), proj_err: compareBalances("proj_err", open.projects, close.projects, projects),
-    actor_cf_err: compareBalances("actor_cf_err", open.liquid, close.liquid, liquid),
+    actor_cf_err: compareBalances("actor_cf_err", open.liquid, close.liquid, liquid, reconcile),
     zone_flow_err: compareBalances("zone_flow_err", open.zoneFlow, close.zoneFlow, zoneFlow),
   };
   if (world.economy_month !== undefined) {
@@ -282,7 +317,8 @@ export function verifyTurn(world: WorldState, open: Balances, journal: Journal):
     }
     const residuals = { base_cash_float_residual: balances.base_cash_err, flow_float_residual: balances.flow_err,
       net_fin_float_residual: balances.net_fin_err };
-    const report: Amounts = { ...balances, ...residuals };
+    const report: Amounts = { ...balances, ...residuals,
+      ...(verifiedResidual > 0 && { actor_cf_minor_verified_residual: verifiedResidual }) };
     for (const metric of ["base_cash_err", "flow_err", "net_fin_err"]) report[metric] = 0;
     for (const [key, value] of Object.entries(balances)) if (key !== "tick" && value <= QUANTITY_EPSILON) report[key] = 0;
     return report;

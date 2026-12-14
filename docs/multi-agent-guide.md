@@ -4,6 +4,8 @@
 
 ---
 
+从零建局、重新编辑已发布资料、查看地图图片或从自建剧本开局，请先读 [GM 建局指南](scenario-authoring.md)。同一套方案 A 负责启动、恢复与交班。
+
 ## 1. 方案 A 覆盖的剧本角色与单回合闭环
 
 `default` 剧本包含 **16 个国家、37 个市场区、13,181 条省控制记录、290 个生产单元、136 条运输通道**与 **37 个内置 AI 画像**（详见 [scenarios/default/README.md](../scenarios/default/README.md)）：
@@ -102,6 +104,8 @@ npm run scenario:default:pilot -- \
 | CLI 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--dir <路径>` | `.local/pilot-1936` | 推演独立存档、记忆、工作区与战报输出目录 |
+| `--author` | 关闭 | 在指定的 `.local/` 新目录启动主持建局 MCP，初次调用 `gm_scenario_status` |
+| `--scenario <路径>` | 未指定 | 用已发布剧本开新局，配合 `--author` 可在其上修订。恢复已启动世界只加 `--resume` |
 | `--rounds <1..24>` / `--quarters <1..24>` | `2` | 目标总回合数，包含 `--resume` 前已完成的回合 |
 | `--months-per-turn <1\|2\|3>` | `3` | 新存档的每轮月数。动态经济可用 `--rounds 1 --months-per-turn 2` 在一个回合内结算两个月 |
 | `--countries <ISO列表>` | 全部 10 行政国 | 逗号分隔过滤参演的 AI 行政国，如 `DE,GB,FR,US` |
@@ -168,6 +172,8 @@ npm run scenario:default:pilot -- --dir .local/handover-b --countries DE,GB --mo
    # 或精确等待整场推演报告落盘
    npm run gm:wait -- --dir .local/pilot-live --until pilot-complete --timeout-ms 1800000
    ```
+   续跑时为每次启动选择独立的 `--run-id`。用 `gm:wait -- --dir .local/pilot-live --until pilot-complete --run-id live-02` 等待对应终态，旧报告不会当作本次结果。编号只用字母、数字、连字符和下划线。
+
    可选 `--until` 取值：`any-milestone`、`all-activity`、`all-decisions`、`quarter-committed`、`pilot-complete`。搭配 `--after-nodes <N>` 和 `--pid <进程号>` 可精确避免错过状态或盲等已退出的任务。
 
 ---

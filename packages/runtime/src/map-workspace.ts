@@ -9,6 +9,7 @@ import type { z } from "zod";
 import type { TimelineNode } from "./contracts.js";
 import { mapChangeSchema, type mapAuditSchema, type mapInfrastructureSchema, type mapPathSchema, type mapRegionSchema, type mapSummarySchema } from "./map-schema.js";
 import type { MountedMapSubstrate } from "./map-substrate.js";
+import { scenarioImage, type imageQuery } from "./scenario-atlas.js";
 import { CampaignStore, digest, newToken, type Row } from "./store.js";
 import { RuntimeError } from "./visibility.js";
 
@@ -109,6 +110,17 @@ export class MapWorkspace {
     const overlay = this.#overlay(node);
     const topology = this.store.mapTopology(node.node_hash, this.store.settings().topology);
     return { node, overlay, topology, index: this.#index(node, topology) };
+  }
+
+  async image(position: MapPosition & z.output<typeof imageQuery>) {
+    const node = this.at(position);
+    const overlay = this.#overlay(node);
+    if (!this.mounted || this.mounted.substrate_id !== overlay.substrate_id)
+      throw new RuntimeError("ERR_MAP_SUBSTRATE_REQUIRED", "需要与当前节点一致的地理底图");
+    const { png,...detail } = await scenarioImage(this.mounted.substrate,overlay,position).catch(() => {
+      throw new RuntimeError("ERR_INVALID_INPUT","请核对底图与图像范围");
+    });
+    return { node_hash:node.node_hash, substrate_id:overlay.substrate_id, ...detail, png_base64:png.toString("base64") };
   }
 
   summary(position: z.output<typeof mapSummarySchema>) {
