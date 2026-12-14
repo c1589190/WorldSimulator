@@ -259,18 +259,28 @@ export class AdjudicationDocket {
     if (!current || current.version !== version || current.action === "link" || !this.store.hasAncestor(head.node_hash, current.base_node_hash)) {
       throw new RuntimeError("ERR_STALE_DRAFT");
     }
-    const next: MatterCase = { ...input, version: version + 1, sources: current.sources,
+    const transfer = action === "defer" || action === "refer";
+    const topic = transfer ? matter ?? current.matter : matter;
+    if (topic && (transfer || action === "open")) {
+      if (!matterAt(head, topic) || (current.matter && current.matter !== topic))
+        throw new RuntimeError("ERR_SCOPE", "请沿用本案已登记的议案");
+      const prior = cases.find(c => c.case_id !== case_id && c.matter === topic &&
+        ["defer", "refer", "open"].includes(c.action) && this.store.hasAncestor(head.node_hash, c.base_node_hash));
+      if (prior) throw new RuntimeError("ERR_WORKFLOW", "已有同议案公务，请将新来源合入旧案后续办 " + prior.case_id);
+    }
+    const next: MatterCase = { ...input, ...(topic && { matter: topic }),
+      ...(transfer && current.government_case_id && { government_case_id: current.government_case_id }), version: version + 1, sources: current.sources,
       base_node_hash: head.node_hash, at: this.now() };
     if (current.draft_id) {
       this.communication.invalidate("draft_id=?", current.draft_id);
       const sent = this.communication.messages(branch).find(item => item.draft_id === current.draft_id);
       if (sent) this.communication.correct(sent);
     }
-    if (action !== "link" && target_case_id || action !== "open" && (matter || government_case_id) ||
+    if (action !== "link" && target_case_id || action !== "open" && ((!transfer && matter) || government_case_id) ||
       !["refer", "defer"].includes(action) && (assignee || revisit)) throw new RuntimeError("ERR_INVALID_INPUT");
     if (action === "link") {
       const target = cases.find(record => record.case_id === target_case_id);
-      if (!target || target.case_id === case_id || target.action === "link" ||
+      if (!target || (current.matter && current.matter !== target.matter) || target.case_id === case_id || target.action === "link" ||
         !this.store.hasAncestor(head.node_hash, target.base_node_hash)) throw new RuntimeError("ERR_SCOPE");
       this.append({ ...target, version: target.version + 1, sources: [...target.sources, ...current.sources],
         at: this.now(), base_node_hash: head.node_hash }, hash);
@@ -321,7 +331,7 @@ export class AdjudicationDocket {
         stale: !this.store.hasAncestor(head.node_hash, record.base_node_hash) ||
           record.sources.every(source => invalidated.has(source.round_id)) };
     });
-    const agendas = [...new Set(cases.flatMap(record => !record.stale && record.matter ? [record.matter] : []))].flatMap(matter => {
+    const agendas = [...new Set(cases.flatMap(record => !record.stale && record.action === "open" && record.matter ? [record.matter] : []))].flatMap(matter => {
       const current = matterAt(head, matter);
       if (!current) return [];
       const seat_ids = (config?.participants ?? []).flatMap(({ seat_id }) => {

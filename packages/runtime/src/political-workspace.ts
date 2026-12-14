@@ -16,6 +16,7 @@ export function agendaFor(head: TimelineNode, actor: string, id: string): Politi
   const seats = current?.seats.filter(seat => grants.some(grant => grant.permissions.includes("vote") &&
     (grant.target.kind === "caucus" ? seat.caucus === grant.target.id : grant.target.kind === "seat" && seat.seat === grant.target.id))) ?? [];
   const docket = { id, actor, jurisdiction: matter.jurisdiction, title: matter.title, text: matter.text, kind: matter.kind,
+    ...(matter.implementation && { implementation: matter.implementation }),
     phase: matter.phase, revision: matter.revision, deadline: matter.deadline, grants, offers, seats,
     vote_index: matter.votes.length };
   const jurisdiction = current && state?.chambers[current.rule.chamber]?.jurisdiction;

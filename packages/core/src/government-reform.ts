@@ -1,3 +1,4 @@
+import { boundMatter, checkImplementation } from "./implementation.js";
 import { activeAppointment, isPoliticalDate, requireRule } from "./government-rules.js";
 export { GovernmentError, activeAppointment, isPoliticalDate } from "./government-rules.js";
 import { commitmentAccounts } from "./commitments.js";
@@ -248,6 +249,10 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
   const change = JSON.parse(canonicalizeJson(input)) as GovernmentChange;
   requireRule(isPoliticalDate(change.date) && change.reason.trim() && change.evidence.source.trim(),
     "change", "需要有效政治日期、依据和原因");
+  if (change.political?.some(a => a.kind === "certify_task")) {
+    requireRule(change.evidence.status === "verified" && change.mode === "procedure" && !change.operations.length,
+      "change", "材料核验须独立登记已核实的依据");
+  }
   const world = copyWorld(snapshot);
   const first = periodStart ? effectiveFiscalMonth(world, periodStart, change.date) : undefined;
   const next = (world.economy_month ?? world.tick * 3) + 1;
@@ -268,6 +273,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
     requireRule(enacted && politicalCaseStatus(enacted, change.date) === "passed" &&
       canonicalizeJson(enacted.effects) === canonicalizeJson(change.operations),
     "case", "必须引用已批准的相同变更事项");
+    checkImplementation(world, government, enacted, change.date, false);
   } else {
     const caseKinds = new Set(["open_case", "record_step"]);
     const enactOnly = new Set([
@@ -394,7 +400,9 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         const jurisdiction = item.jurisdiction?.length ? [...new Set(item.jurisdiction)] : undefined;
         requireRule(hasPower(government, item.office, "propose", procedure.subject, change.date, jurisdiction ?? [change.country]),
           `office/${item.office}`, "该职位无权提出此类事项或超出管辖范围");
-        government.cases[item.id] = { id: item.id, title: item.title, proposal_office: item.office, proposal_person: item.person,
+        const mandate = boundMatter(world, change.country, procedure.id);
+        government.cases[item.id] = { id: item.id,
+          ...(mandate && { mandate_matter: { id: mandate.id, revision: mandate.revision } }), title: item.title, proposal_office: item.office, proposal_person: item.person,
           opened: change.date, ...(jurisdiction ? { jurisdiction } : {}), procedure, evidence: change.evidence, effects: item.effects, records: [] };
         break;
       }
@@ -558,6 +566,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
       access.visible_node_ids?.every(id => isActiveNode(government, id)) !== false,
     `node/${node.id}`, "职位的账本、机关视角或执行授权引用无效");
   }
+  if (enacted) checkImplementation(world, government, enacted, change.date, true);
   if (change.political?.length) applyPoliticalActions(world, change.country, change.date, change.evidence.source, change.political);
   return world;
 }

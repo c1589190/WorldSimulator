@@ -79,3 +79,53 @@ test("席位利益复用本币预算、经营者和住户，分席材料按已�
   assert.ok(notes["actor:"+nominator].includes(String(y.investment)));
   assert.equal(world.support,undefined);
 });
+
+test("附条件任免核实当前版本和经办任期，工资不足或漏补位整案失败", async () => {
+  const { applyGovernmentChange, implementationFollowups } = await import("@worldsim/core");
+  const { world,date }=defaultOpening();
+  const base=personnelTrial(world,true,true);
+  const { matter, candidate, incumbent }=POLITICAL_FIXTURE;
+  const act=(w,political,operations=[],extra={})=>applyGovernmentChange(w,{
+    mode:"procedure",country:"SU",date,evidence:{status:"verified",source:"核验案卷"},reason:"任免测试",
+    operations,...(political?.length && {political}),...extra,
+  });
+  const proof=(task,office)=>({kind:"certify_task",matter,task,appointment:"SU/appointment/"+office,revision:1});
+  const first=act(base,[proof("inventory","audit")]);
+  const second=act(first,[{kind:"revise_matter",matter,text:"再审"}]);
+  assert.equal(second.politics.matters[matter].certificates,undefined);
+  assert.throws(()=>act(second,[proof("inventory","audit")]),/版本/);
+  assert.throws(()=>act(base,[proof("payroll","audit")]),/经办/);
+  const voters=[["nominator","finance","countersign"],["dissenter","head","approve"]];
+  const records=voters.map(([name])=>({id:"sign/"+name,actor:"SU/"+name,grant:matter+"/"+name,
+    source:"通知",at:date,revision:1,input:{kind:"sign"}}));
+  const effects=[
+    {kind:"move_person",move:{type:"dismiss",id:"dismiss",person:incumbent,from:"SU/appointment/premier"}},
+    {kind:"move_person",move:{type:"transfer",id:"transfer",person:candidate,from:"SU/appointment/audit",
+      to:{office:"SU/premier",id:"SU/appointment/new",hours:160},pool:"SU/central"}},
+    {kind:"move_person",move:{type:"appoint",id:"relieve",person:"SU/person/relief",
+      to:{office:"SU/audit",id:"SU/appointment/relief",hours:160}}},
+  ];
+  const pass=(w,change)=>act(w,[{kind:"register_actions",matter,records},{kind:"freeze_vote",matter},{kind:"enact_matter",matter}],
+    [{kind:"open_case",id:"case",title:"换任",office:"SU/finance",person:"SU/person/finance",procedure:matter,effects:change},
+      ...voters.map(([,o,step])=>({kind:"record_step",case_id:"case",step,mode:"vote",votes:[{
+        office:"SU/"+o,person:"SU/person/"+o,choice:"yes"}]}))]);
+  const enact=(w,change=effects)=>act(w,[],change,{mode:"enact",case_id:"case"});
+  const open=pass(first,effects);
+  assert.throws(()=>enact(open),/排期/);
+  const ready=act(open,[proof("payroll","finance")]);
+  const insufficient=structuredClone(ready);
+  insufficient.state_economy.SU.budget.lines[2].monthly_cap=200000;
+  assert.throws(()=>enact(insufficient),/工资预算/);
+  const missing=effects.slice(0,2);
+  assert.throws(()=>enact(pass(act(first,[proof("payroll","finance")]),missing),missing),/同步/);
+  assert.throws(()=>act(ready,[proof("review","finance")]),/阶段/);
+  const done=enact(ready);
+  assert.equal(activeAppointment(done.government.countries.SU,"SU/premier",date).person,candidate);
+  assert.equal(activeAppointment(open.government.countries.SU,"SU/premier",date).person,incumbent);
+  assert.deepEqual(implementationFollowups(ready), []);
+  assert.equal(implementationFollowups(done)[0].due, false);
+  assert.equal(implementationFollowups({...done, economy_month:4})[0].due, true);
+  const reviewed=act(done,[proof("review","finance")]);
+  assert.equal(reviewed.politics.matters[matter].certificates.length,3);
+  assert.deepEqual(implementationFollowups(reviewed), []);
+});

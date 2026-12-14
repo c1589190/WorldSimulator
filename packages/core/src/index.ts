@@ -31,6 +31,7 @@ export { staffingReport, personnelHistory } from "./personnel-report.js";
 export { activeAppointment, applyGovernmentChange, GovernmentError, isPoliticalDate, politicalCaseStatus } from "./government-reform.js";
 
 export type * from "./politics.js";
+export { implementationFollowups } from "./implementation.js";
 export { freezeReach, type OutreachRequest, type Outreach, type ReachRule } from "./outreach.js";
 export { currentPositions, positionReview, supportReview, type SupportFollowup, type SupportPosition, type PoliticalSupport } from "./political-support.js";
 export { commitmentBudget, type Commitment, type CommitmentTerms } from "./commitments.js";

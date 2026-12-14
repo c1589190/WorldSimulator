@@ -109,7 +109,21 @@ export interface LocalCommitment {
   maintenance?: { date: string; status: "verified" | "missed"; source: string }[];
 }
 
+export type ImplementationTask =
+  | { id: Id; stage: "before"; office: Id; requirement: string;
+      payroll?: { budget: Id; line: number; amount: number } }
+  | { id: Id; stage: "together"; office: Id; person: Id; hours: number }
+  | { id: Id; stage: "after"; office: Id; requirement: string; due_month: number };
+
+export interface ImplementationPlan {
+  procedure: Id;
+  tasks: ImplementationTask[];
+}
+
 export interface PoliticalMatter {
+  implementation?: ImplementationPlan;
+  certificates?: { task: Id; appointment: Id; source: string; date: string }[];
+  implemented_by?: Id;
   id: Id;
   jurisdiction: Id;
   title: string;
@@ -273,9 +287,10 @@ export type PoliticalAction =
   | { kind: "revoke"; grant: Id }
   | { kind: "end_term"; term: Id }
   | { kind: "open_matter"; matter: Pick<PoliticalMatter, "id" | "jurisdiction" | "title" | "text" | "kind" | "deadline" | "steps" |
-      "budget" | "budget_authority" | "signers" | "formation" | "proposer"> }
+      "budget" | "budget_authority" | "signers" | "formation" | "proposer" | "implementation"> }
   | { kind: "register_actions"; matter: Id; records: PoliticalRecord[] }
-  | { kind: "revise_matter"; matter: Id; text: string; deadline?: string; offers?: Id[] }
+  | { kind: "revise_matter"; matter: Id; text: string; deadline?: string; offers?: Id[]; implementation?: ImplementationPlan }
+  | { kind: "certify_task"; matter: Id; revision: number; task: Id; appointment: Id }
   | { kind: "freeze_vote"; matter: Id }
   | { kind: "count_vote"; matter: Id }
   | { kind: "enact_matter"; matter: Id }

@@ -1,4 +1,4 @@
-import { supportReview, canonicalizeJson, type CommandRejection, type TurnPreview, type WorldCommand } from "@worldsim/core";
+import { implementationFollowups, supportReview, canonicalizeJson, type CommandRejection, type TurnPreview, type WorldCommand } from "@worldsim/core";
 import type { z } from "zod";
 import type { DecisionIntent, FrozenSubmission, SkillUse, SubmissionItem, TimelineNode, TurnBundle, TurnRules } from "./contracts.js";
 import { checklistSchema, confirmationSchema, reviewSchema } from "./adjudication-schema.js";
@@ -141,6 +141,7 @@ interface Review {
   diagnostics: ValidationDiagnostic[];
   support?: ReturnType<typeof supportReview>;
   administration?: TurnPreview["snapshot"]["administration"];
+  followups?: ReturnType<typeof implementationFollowups>;
   bundle: TurnBundle;
   rules: TurnRules;
   items: ReturnType<typeof inspectItem>[];
@@ -295,14 +296,22 @@ export class AdjudicationReview {
       issues.push(...material.issues.map(issue => source.seat_id + "/" + source.item_id + " " + issue));
       return material;
     }));
+    const support = preview.snapshot.support && supportReview(preview.snapshot);
+    const followups = implementationFollowups(preview.snapshot);
+    for (const p of support?.pending ?? []) {
+      if (p.reason === "review_due" && support?.positions.some(r => r.id === p.position && r.origin === "opening"))
+        issues.push("请复核到期的支持估计并按 estimate_reviews 重算 " + p.position);
+    }
     const body = { branch, round_id, base_node_hash, bundle_digest, evidence_digest, preview_digest: preview.preview_digest,
       conservation: preview.conservation, months: preview.months ?? [],
       diagnostics: this.diagnostics(round_id, bundle),
       ...(preview.snapshot.administration && { administration: preview.snapshot.administration }),
-      ...(preview.snapshot.support && { support: supportReview(preview.snapshot) }),
+      ...(followups.length && { followups }),
+      ...(support && { support }),
       bundle, rules, items, evidence, issues, initial_checklist: checklist?.checklist_digest ?? null };
     const last = this.latest(round_id);
     if (last && last.bundle_digest === bundle_digest && last.evidence_digest === evidence_digest &&
+      last.preview_digest === preview.preview_digest &&
       last.initial_checklist === body.initial_checklist && last.decision?.decision !== "return" &&
       digest(last.diagnostics ?? []) === digest(body.diagnostics) && digest(last.issues) === digest(issues)) {
       return { review_digest: last.review_digest, issues };

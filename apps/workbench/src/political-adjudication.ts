@@ -127,7 +127,7 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
     const pick = options("处置", Object.entries(routes).map(([id, name]) => [id, name]), record.action);
     const target = options("合入事项", [["", "选择目标事项"], ...state.cases.filter(c => !c.stale &&
       c.action !== "link" && c.case_id !== record.case_id).map(c => [c.case_id, compact(c.case_id) + " · " +
-        c.sources[0]!.seat_id + " · " + c.sources[0]!.text.slice(0, 32)] as const)]);
+        (c.matter ?? c.sources[0]!.seat_id) + " · " + c.sources[0]!.text.slice(0, 32)] as const)]);
     const assignee = options("经办席", [["", "请选择"], ...(state.config?.participants ?? []).map(row => [row.seat_id, row.seat_id] as const)],
       record.assignee);
     const revisit = entry("缺项与复议时间或条件", "text", record.revisit);
@@ -147,7 +147,7 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
     const redraw = () => {
       const type = pick.select.value;
       fields.replaceChildren(...(type === "link" ? [target.box] : type === "open" ? [matter.box, lookup, procedure.box] :
-        (type === "defer" || type === "refer") ? [assignee.box, revisit.box] : []));
+        (type === "defer" || type === "refer") ? [matter.box, lookup, assignee.box, revisit.box] : []));
     };
     pick.select.addEventListener("change", redraw);
     redraw();
@@ -162,7 +162,7 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
       await client.call("gm_route_case", {
         branch, case_id: record.case_id, version: record.version, action: type, reason: reason.input.value,
         ...(type === "link" ? { target_case_id: target.select.value } : {}),
-        ...(type === "open" && matter.input.value.trim() ? { matter: matter.input.value.trim() } : {}),
+        ...((type === "open" || transfer) && matter.input.value.trim() ? { matter: matter.input.value.trim() } : {}),
         ...(type === "open" && procedure.input.value.trim() ? { government_case_id: procedure.input.value.trim() } : {}),
         ...(transfer ? { assignee: assignee.select.value, revisit: revisit.input.value } : {}),
       });
@@ -210,6 +210,12 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
           "已准未付 " + row.payable, "累计支付 " + (row.amount - row.pending - row.payable)].join(" · ")));
       }
     }
+    if (review.followups?.length) {
+      panel.append(element("h3", "任命生效后的待办"));
+      for (const task of review.followups) panel.append(element("p", [
+        task.due ? "已到期" : "待办", task.matter, task.office, task.requirement, "期限为第 " + task.due_month + " 月",
+      ].join(" · ")));
+    }
     if (review.support) {
       const { positions, commitments, outreach, pending } = review.support;
       panel.append(element("h3", "政治支持与履约"));
@@ -220,6 +226,31 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
       for (const row of outreach) panel.append(element("p", [row.delivery_record, "实做工时 " + row.applied_hours,
         "接触人次 " + row.verified_contacts, "批内去重 " + row.verified_unique, row.reason].join(" · ")));
       panel.append(json("待复查 " + pending.length + " 项与有效立场", { pending, positions }));
+      const due = pending.filter(p => p.reason === "review_due" && positions.some(r => r.id === p.position && r.origin === "opening"));
+      if (due.length && !review.stale && !review.decision) {
+        const rows = due.map(p => {
+          const choice = options("复核决定", [["maintain","维持"],["strengthen","增强"],["weaken","削弱"],
+            ["redirect","转向"],["withdraw","撤回"],["defer","延期"]]);
+          const target = entry("转向对象编号", "text", "", false);
+          const month = entry("下次复查月", "number", String(p.month + 1));
+          const basis = entry("依据", "textarea");
+          return { p, choice, target, month, basis };
+        });
+        panel.append(form(rows.flatMap(({p,choice,target,month,basis}) => [
+          element("p", p.subject + " · " + p.issue), choice.box, target.box, month.box, basis.box,
+        ]), "按复核结果重算", () => run(async () => {
+          const estimate_reviews = rows.map(({p,choice,target,month,basis}) => ({
+            review_id: p.review_id, action: choice.select.value, evidence: basis.input.value.trim(),
+            ...(choice.select.value === "redirect" && { beneficiary: target.input.value.trim() }),
+            ...(choice.select.value !== "withdraw" && { revisit_month: Number(month.input.value) }),
+          }));
+          const trial = await client.call<{ kind:string; message?:string }>("simulate_turn", {
+            bundle: review.bundle, rules: { ...review.rules,
+              estimate_reviews: [...(review.rules.estimate_reviews ?? []), ...estimate_reviews] },
+          });
+          if (trial.kind !== "valid") throw new Error(trial.message ?? "复查试算失败");
+        }, "已重算，请核对新版终审清单。")));
+      }
     }
     if (review.decision) panel.append(json("主持决定 · " + review.decision.reason, review.decision));
     for (const issue of review.diagnostics) panel.append(element("p",

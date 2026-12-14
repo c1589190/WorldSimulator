@@ -100,6 +100,7 @@ export class AgentToolkit {
     readonly dryRun: boolean;
     readonly mode?: "decision" | "activity" | "political" | "communication" | undefined;
     readonly mailEnabled?: boolean | undefined;
+    readonly answerDeadlineMs?: number | undefined;
     readonly reportFeedback?: ((requestId: string, item: OocFeedbackItem) => unknown) | undefined;
     readonly restrictToActivityPublic?: boolean | undefined;
     readonly hasDeliveredBriefing?: boolean | undefined;
@@ -151,9 +152,18 @@ export class AgentToolkit {
       if (mode !== "communication") register(defineTool("world_wait_gm", "按本人问题编号等待答复，最多60秒。超时可继续行动。",
         z.toJSONSchema(waitForGm), waitForGm, args => callMcp("seat_wait_gm", { phase_id: roundId, timeout_ms: 30000, ...args })));
       const ask = z.strictObject({ request_id: idSchema, category: z.enum(["rules", "tool", "briefing", "inquiry"]),
-        text: z.string().trim().min(1).max(8000), message_id: optionalId });
-      register(defineTool("world_ask_gm", "给主持私下提问。inquiry 用于调查档案或接触无席人物。可引用本席实收消息编号。",
-        z.toJSONSchema(ask), ask, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_ask_gm", { ...args, phase_id: roundId })));
+        text: z.string().trim().min(1).max(8000), message_id: optionalId,
+        wait_ms: z.number().int().min(0).max(60000).optional() });
+      register(defineTool("world_ask_gm", "私下求证。inquiry 可委托跨期调查。关键问题可在同一步等答，wait_ms 上限60000，0表示立即继续。",
+        z.toJSONSchema(ask), ask, async ({ wait_ms, ...args }) => {
+          if (dryRun) return { dry_run: true };
+          const q = await callMcp<{ question_id: string; answers: unknown[] }>("seat_ask_gm", { ...args, phase_id: roundId });
+          if (mode === "communication" || wait_ms === undefined || q.answers?.length) return q;
+          const timeout_ms = Math.floor(Math.min(wait_ms, (options.answerDeadlineMs ?? Infinity) - Date.now()));
+          const answer = timeout_ms > 0 ? await callMcp("seat_wait_gm", { phase_id: roundId,
+            question_id: q.question_id, timeout_ms }) : null;
+          return answer ?? { ...q, wait_finished: true };
+        }));
       if (mode === "political") return;
       const readQuestions = z.strictObject({ after: sequence.optional() });
       register(defineTool("world_list_gm_questions", "读取自己的主持问答，after 为答复序号",

@@ -116,6 +116,7 @@ export interface GovernmentStepRecord {
 }
 
 export interface GovernmentCase {
+  mandate_matter?: { id: Id; revision: number };
   id: Id;
   title: string;
   proposal_office: Id;

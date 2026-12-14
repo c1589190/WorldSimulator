@@ -15,17 +15,20 @@ const procedure = "审议 " + matter + "。提名方若主张立即换任，用 
   + "未取得明确提名与两份独立同意，原任继续履职。无论结果都不得凭意见直接调人或支付。";
 const activity = "活动轮就 " + matter + " 提交一份 policy_initiative 给主持，陈述立场、理由和需要核实的事实。"
   + "先查本期工程和人事材料。可向在席者交换条件或用 world_ask_gm 调查无席者。收到正式通知后独立决定。若已完成调任，仅复查执行情况。";
-export const personnelTrialProfiles = verified => ({
+const conditions = "财政压力试局。调任前须复核岗提供交接清单、财政岗确认工程工资排期及至少20万卢布支付能力。调任时主席和复核岗同日足额补位，调任后由财政复查工程支付。缺件则暂缓。";
+export const personnelTrialProfiles = (verified, pressure = false) => ({
   [seat]: { role: "人民委员会主席席（合成）", objective: facts(verified) + "维护现任政府的用人和预算执行能力。可与两席商谈自己的去留、干部安排和投资条件，说明对财政执行的影响。"
-    + "正式行政单仅在现有权限内决定是否调整月政策利率，给出依据。不得代替两位代表签署或自行任免。" },
+    + (pressure ? conditions + "可提请按程序调整人员配置。正式行政单可在有效委托内调整工程投资、民生支出、税率或月利率，也可维持。工程投资用 UpdateBudgetLine，kind=public_works，good_id=steel，明确 monthly_cap 和 wage_share。给出取舍与依据。不得代签或自行任免。"
+      : "正式行政单仅在现有权限内决定是否调整月政策利率，给出依据。不得代替两位代表签署或自行任免。") },
   ["actor:" + nominator]: { role: "财政部门提名代表（合成）", objective: facts(verified) + activity
     + "你通过财政职务提名，承包经营部门希望你保障投资。考虑提拔熟悉的干部能否改善协调，以及地方对你人事影响力的戒心。" },
   ["actor:" + dissenter]: { role: "地方复核代表（合成）", objective: facts(verified) + activity
     + "你由 SU/head 独立授权复核，地方干部与工资住户希望你保障工程和工资。考虑保留地方经办人或争取中央代言的利弊。" },
 });
 
-export function personnelTrial(world, verified = false) {
-  const start = createSuccessionOpening(world, facts(verified) + procedure);
+export function personnelTrial(world, verified = false, pressure = false) {
+  if (pressure && !verified) throw new Error("财政压力试局需要具名后备");
+  const start = createSuccessionOpening(world, facts(verified) + (pressure ? conditions : "") + procedure);
   const date = start.government.countries.SU.appointments["SU/appointment/premier"].from;
   const evidence = { source: "personnel-trial/v1", status: "estimated" };
   const relief = "SU/person/relief";
@@ -63,6 +66,33 @@ export function personnelTrial(world, verified = false) {
     estimate("wages",workers,dissenter,"工矿住户依赖工程工资，期待复核代表保护发薪。用工或收入下降时复查。"),
     estimate("continuity",treasury,incumbent,"国库经办系统倾向留用熟悉流程的主席。交接明确或积压出现时复查。"),
   ] };
+  if (pressure) {
+    const budget = opening.state_economy.SU.budget;
+    const works = budget.lines.find(line => line.kind === "public_works");
+    const payer = opening.actors[treasury];
+    // 合成冲击仅改变开局分配，保持全国同币现金总量。
+    const local = opening.actors["SU-CENTER/local"];
+    local.cash += payer.cash - 220000;
+    payer.cash = 220000;
+    opening.state_economy.SU.tax_code.corporate_profit_tax = 0.015;
+    works.monthly_cap = 380000;
+    works.wage_share = 0.55;
+    opening.market_zones["SU-CENTER"].prices.steel *= 1.5;
+    const application = { id: "SU/works/backlog", office: "SU/audit", subject: "SU/works/approval",
+      amount: 480000, amount_per_hour: 400 };
+    budget.lines.push({ kind: "public_works", contractor_id: contractor, priority: 3, monthly_cap: 60000, application });
+    const gov = opening.government.countries.SU;
+    gov.powers["SU/works/review"] = { id: "SU/works/review", node: "SU/audit", subject: application.subject, role: "execute", evidence };
+    for (const pos of opening.support.positions) if (pos.issue === matter) pos.cash_trigger = 0.2;
+    opening.politics.matters[matter].implementation = { procedure: matter, tasks: [
+      { id: "inventory", stage: "before", office: "SU/audit", requirement: "未结事项与双方签收清单" },
+      { id: "payroll", stage: "before", office: "SU/finance", requirement: "财政确认工资排期",
+        payroll: { budget: budget.budget_id, line: budget.lines.indexOf(works), amount: 200000 } },
+      { id: "chair", stage: "together", office: "SU/premier", person: candidate, hours: 160 },
+      { id: "relief", stage: "together", office: "SU/audit", person: relief, hours: 160 },
+      { id: "review", stage: "after", office: "SU/finance", requirement: "复核国库工程实付", due_month: 4 },
+    ] };
+  }
   return opening;
 }
 
@@ -100,7 +130,13 @@ export function personnelNotes(world,date,journal) {
   const gov = world.government.countries.SU;
   const person = office => activeAppointment(gov,office,date)?.person ?? "空缺";
   const agenda = world.politics.matters[matter];
+  const backlog = world.administration?.["SU/works/backlog"];
   const common = [
+    ...(agenda.implementation ? [conditions,
+      "合成开局中央国库现金22万，地方留存增加，企业利润税率1.5%，中心区钢材开价上调50%。另有48万元待复核旧工程，每工时可核400，每月最多付6万。工程总支出含旧工程，工资分录仅指主工程。",
+      "旧工程待复核 " + (backlog?.pending ?? 480000) + "，已准未付 " + (backlog?.payable ?? 0) +
+      "。人员配置可提请主持办理。关键疑问可用 world_ask_gm 并设 wait_ms=45000。",
+      "已核验材料 " + (agenda.certificates?.map(c => c.task).join("、") || "无")] : []),
     date+" 合成案。现任主席 "+person("SU/premier")+"，地方复核 "+person("SU/audit")+"。议案第 "+agenda.revision+" 版，已登记同意 "+agenda.approvals.length+"/2。",
     "中央国库 "+x.treasury+" 的公共工程月预算上限 "+x.cap+" 卢布，工资比例 "+Math.round(x.wage_share*100)+"%。地方催办涉及这项工程，复核处无国库付款权。",
     x.month===null ? "尚无本局已结算月份。催办不证明已经拖欠。" :
@@ -117,8 +153,8 @@ export function personnelNotes(world,date,journal) {
     if (!isNew) {
       const link = gov.personnel.links["SU/link/"+sources[id]];
       if (link.from<=date && (!link.until || date<link.until)) lines.push(link.evidence.source);
-      for (const row of currentPositions(world)) if (row.issue===matter && row.beneficiary===beneficiary && row.visibility==="public" && row.origin==="opening") {
-        lines.push("本席对支持来源的估计，需自行核实。"+row.evidence);
+      for (const row of currentPositions(world)) if (row.stance!=="withdraw" && row.issue===matter && row.beneficiary===beneficiary && row.visibility==="public" && row.origin==="opening") {
+        lines.push("本席对支持来源的估计，需自行核实。"+(row.strength ? "强度 "+row.strength+"/5。" : "")+row.evidence);
       }
     }
     return [id, lines.join("\n")];

@@ -518,6 +518,8 @@ function extractResponsesOutput(
   };
 }
 
+class RetryableStreamError extends AgentError {}
+
 function sanitizedStreamError(apiKey: string, code: unknown, status = 502): AgentError {
   const category = typeof code === "string" && /^[a-z0-9_-]{1,64}$/iu.test(code) && !code.includes(apiKey)
     ? ` (${code})`
@@ -559,7 +561,12 @@ async function parseResponsesSse(
       const errObj = (ev.error ?? (ev.response as { error?: unknown } | undefined)?.error) as
         | { code?: unknown; type?: unknown }
         | undefined;
-      throw sanitizedStreamError(apiKey, errObj?.code ?? errObj?.type);
+      const code = errObj?.code ?? errObj?.type;
+      if (evType !== "response.incomplete" && (code === "upstream_error" || code === "server_error" ||
+          code === "upstream_overloaded" || code === "service_unavailable")) {
+        throw new RetryableStreamError("模型事件流上游暂时失败 (" + code + ")", "provider_error");
+      }
+      throw sanitizedStreamError(apiKey, code);
     }
     if (evType === "response.created" && ev.response && typeof ev.response === "object") {
       const r = ev.response as Record<string, unknown>;
@@ -711,6 +718,8 @@ async function parseChatCompletionsSse(
 export interface ModelObservation {
   /** Number of HTTP sends, including transient retries. Omitted for one send. */
   readonly attempts?: number;
+  readonly outcome?: "completed" | "failed" | "cancelled";
+  readonly stream_retries?: number;
   readonly input_bytes: number | null;
   readonly text_bytes: number | null;
   readonly api_format: ResolvedLlmApiFormat;
@@ -744,6 +753,8 @@ export async function callModel(params: {
   let inputBytes: number | null = null;
   let textBytes: number | null = null;
   let usage: ModelUsage | null = null;
+  let streamRetries = 0;
+  let completed = false;
   const queued = performance.now();
   let release: (() => void) | undefined;
   let started: number | undefined;
@@ -752,10 +763,24 @@ export async function callModel(params: {
     started = performance.now();
     record("queue", started - queued);
     params.signal.throwIfAborted();
-    const result = await requestAndReadModel(params, record, params.observe ? (bytes, text) => {
+    const sendOnce = () => requestAndReadModel(params, record, params.observe ? (bytes, text) => {
       inputBytes = bytes;
       textBytes = text;
     } : undefined);
+    // 流内失败发生在 HTTP 成功之后。只重取本次尚未交给工具执行器的回复。
+    let result: LlmCallResult;
+    try {
+      result = await sendOnce();
+    } catch (error) {
+      const deadline = typeof params.deadlineMs === "function" ? params.deadlineMs() : params.deadlineMs;
+      if (!(error instanceof RetryableStreamError) || attempts !== 1 || Date.now() + 1000 >= (deadline ?? Infinity)) throw error;
+      await delay(1000, undefined, { signal: params.signal });
+      record("backoff", 1000);
+      params.signal.throwIfAborted();
+      streamRetries++;
+      result = await sendOnce();
+    }
+    completed = true;
     usage = result.usage;
     return result;
   } catch (error) {
@@ -766,7 +791,8 @@ export async function callModel(params: {
     if (started !== undefined) record("in_flight", performance.now() - started);
     release?.();
     if (params.observe) {
-      params.observe({ ...(attempts !== 1 && { attempts }), input_bytes: inputBytes, text_bytes: textBytes, api_format: resolveApiFormat(params.request.model, params.request.apiFormat),
+      params.observe({ outcome: completed ? "completed" : params.signal.aborted ? "cancelled" : "failed",
+        ...(streamRetries && { stream_retries: streamRetries }), ...(attempts !== 1 && { attempts }), input_bytes: inputBytes, text_bytes: textBytes, api_format: resolveApiFormat(params.request.model, params.request.apiFormat),
         usage, duration_ms: Math.round(performance.now() - queued), timing_ms: timing });
     }
   }

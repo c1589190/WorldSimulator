@@ -71,3 +71,35 @@ test("收入来源突变时，近期加权改变分类，默认窗口可复现",
   assert.equal(classify("weighted-v1"), "无产阶级");
   await assert.rejects(simulateTurn(funded(), { ...opts, signal_version: "auto" }), /指标版本/);
 });
+
+test("期末估计按实绩复核，重复或越权无效，转向不代替出资", async () => {
+  const { supportReview } = await import("../dist/index.js");
+  const w=funded();
+  w.support.positions[0].review_month=1;
+  const first=await simulateTurn(w,opts);
+  const {review_id}=supportReview(first.snapshot).pending[0];
+  const bypass={review_id,action:"close",evidence:"普通提醒关闭"};
+  await assert.rejects(simulateTurn(first.snapshot,{...opts,support_reviews:[bypass]}),/复查/);
+  const decision={review_id,action:"redirect",beneficiary:"other",evidence:"实际订单",revisit_month:2};
+  const next=await simulateTurn(w,{...opts,estimate_reviews:[decision]});
+  assert.equal(next.snapshot.support.positions[0].beneficiary,"other");
+  assert.equal(next.snapshot.actors.firm.cash,first.snapshot.actors.firm.cash);
+  assert.equal(supportReview(next.snapshot).pending.length,0);
+  assert.equal(next.months.at(-1).state_hash,next.state_hash);
+  assert.equal(w.support.positions[0].beneficiary,"union");
+  await assert.rejects(simulateTurn(w,{...opts,estimate_reviews:[decision,decision]}),/复核/);
+  await assert.rejects(simulateTurn(w,{...opts,estimate_reviews:[{...decision,beneficiary:"unknown"}]}),/复核/);
+});
+
+test("现金变化提前触发估计复核，不改变正式表态", async () => {
+  const w = funded();
+  w.support.positions[0].cash_trigger = 0.5;
+  const run = qty => simulateTurn(w, { ...opts, commands: [statement(), reserve(), draw(qty)] });
+  const below = await run(59);
+  const at = await run(60);
+  const due = result => supportReview(result.snapshot).pending.filter(row => row.reason === "review_due");
+  assert.deepEqual(due(below), []);
+  assert.deepEqual(due(at).map(item => item.position), ["estimate"]);
+  assert.equal(at.snapshot.support.positions[1].review_month, 2);
+  assert.equal(at.snapshot.actors.firm.cash, 60);
+});

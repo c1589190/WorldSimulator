@@ -426,6 +426,26 @@ export function mountPolitics(root: HTMLElement, client: RuntimeClient, onCommit
       [register.actors[actor]?.name ?? actor, matter.approvals.includes(actor) ? "已签署" : "待签署"])));
     if (matter.amendments.length) panel.append(disclosure("历次修正建议", grid(["版本", "主体", "修正正文"], matter.amendments.map(amendment =>
       [String(amendment.revision), register.actors[amendment.by]?.name ?? amendment.by, amendment.text]))));
+    if (matter.implementation) {
+      const list = disclosure("执行条件与后续办理 · " + matter.implementation.procedure);
+      for (const task of matter.implementation.tasks) {
+        const cert = matter.certificates?.find(c => c.task === task.id);
+        const detail = task.stage === "together" ? task.person + " · " + task.hours + " 工时" :
+          task.requirement + (task.stage === "after" ? " · 第 " + task.due_month + " 月到期" :
+            task.payroll ? " · 工资门槛 " + money.format(task.payroll.amount) : "");
+        list.append(element("p", [{ before: "前置", together: "同步", after: "后续" }[task.stage],
+          task.office, detail, cert ? "已核验 " + cert.date : ""].filter(Boolean).join(" · ")));
+        if (editable() && matter.phase !== "rejected" && task.stage !== "together" &&
+            Boolean(matter.implemented_by) === (task.stage === "after")) {
+          const term = entry("经办任期编号");
+          const source = entry("核验凭据引用");
+          list.append(form([term.box, source.box], cert ? "更新核验草稿" : "登记核验草稿", () =>
+            save([{ kind: "certify_task", matter: matter.id, revision: matter.revision, task: task.id,
+              appointment: term.input.value.trim() }], date(), source.input.value.trim())));
+        }
+      }
+      panel.append(list);
+    }
     if (editable() && matter.phase !== "enacted") {
       if (matter.phase === "negotiation") panel.append(action("生成冻结表决草稿", () => save([{ kind: "freeze_vote", matter: matter.id }])));
       if (matter.phase === "voting") panel.append(action("生成计票草稿", () => save([{ kind: "count_vote", matter: matter.id }])));

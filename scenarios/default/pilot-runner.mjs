@@ -68,6 +68,7 @@ const { values } = parseArgs({
     "political-review": { type: "boolean", default: false },
     "political-fixture": { type: "string" },
     "personnel-trial": { type: "boolean", default: false },
+    "fiscal-pressure": { type: "boolean", default: false },
     "verified-deputy": { type: "boolean", default: false },
     "support-fixture": { type: "string" },
     "regional-fixture": { type: "string" },
@@ -96,7 +97,7 @@ if (values.help) {
     "[--api-format auto|responses|chat_completions|anthropic|gemini] [--gm-api-format auto|responses|chat_completions|anthropic|gemini] [--stream true|false] " +
     "[--economy-version dynamic-market-v2|fixed-v1] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
-    "[--political-review] [--personnel-trial [--verified-deputy]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
+    "[--political-review] [--personnel-trial [--verified-deputy [--fiscal-pressure]]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
     "[--regional-config <名册文件> | --mock-llm --regional-fixture full|demand] " +
     "[--mock-llm --support-fixture withdraw|missed|delivered] [--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
     "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] [--mail-tail-ms 30000] " +
@@ -773,10 +774,10 @@ async function main() {
   const { date } = baseline;
   const settings = imported ? imported.settings : policy.roster ? { ...baseline.settings, regions: regionalRosterSchema.parse(JSON.parse(await readFile(policy.roster,"utf8"))) } : baseline.settings;
   policy.regions = settings.regions;
-  const world = imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy) :
+  const world = imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy, policy.pressure) :
     policy.fixture ? createPoliticalFixture(baseline.world) : baseline.world);
   const profiles = { ...baseline.profiles, ...(policy.fixture && POLITICAL_FIXTURE.profiles),
-    ...(policy.personnel && personnelTrialProfiles(policy.verifiedDeputy)) };
+    ...(policy.personnel && personnelTrialProfiles(policy.verifiedDeputy, policy.pressure)) };
   const openingHash = await canonicalStateHash(world);
   const mockServer = mockLlm ? startMockLlmServer() : undefined;
   let llmBaseUrl;
@@ -1459,10 +1460,14 @@ async function main() {
     if (policy.support) certifySupportPoll(runtime, host);
     const usage = quarterReports.map(report => report.regional_usage).filter(Boolean);
     if (policy.regions) await replaceFile(join(directory, "regional-usage.json"), JSON.stringify(usage, null, 2) + "\n");
+    const questions = policy.live ? runtime.gmAnswerTiming(host, "main") : [];
+    const answers = questions.flatMap(q => q.answers);
+    if (policy.live) await replaceFile(join(directory, "answer-timing.json"), JSON.stringify(questions, null, 2) + "\n");
     const reportMd = [
       policy.regional ? "# 1936 大区合成推演报告（离线模拟请求）" : "# 1936 默认世界多代理实跑报告",
       "",
       `- 输出目录: ${directory}`,
+      ...(policy.live ? [`- 主持问答共 ${questions.length} 问，答复 ${answers.length} 份，进入模型 ${answers.filter(a=>a.first_confirmed).length} 份，活动交单前确认 ${answers.filter(a=>a.before_activity_submission).length} 份。详见 answer-timing.json。`] : []),
       `- 初始快照哈希: ${openingHash}`,
       ...(policy.enabled ? [`- 政治审签已启用，主持为 ${policy.actor}，${policy.personnel ? "三席人事试局" : policy.fixture ? "合成任免对照 " + policy.fixture : policy.support ? "合成支持对照 " + policy.support : policy.regional ? "合成大区对照 " + policy.regional : "由主持逐项确认"}`] : []),
       `- 参演国家 (${selectedCountries.length}): ${selectedCountries.join(", ")}`,

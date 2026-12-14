@@ -622,3 +622,34 @@ test("供应商以终止帧或 HTTP 200 明示截断的输出也不能确认", a
     }
   }
 });
+
+test("关键询问同一步等待，普通询问不等待，临近截止跳过", async () => {
+  const calls = [];
+  const opts = { branch: "main", roundId: "a", seatId: "s", mode: "activity", mailEnabled: true, dryRun: false,
+    callMcp: async (op, input) => {
+      calls.push([op,input]);
+      return { question_id: "q", answers: op === "seat_wait_gm" ? [{text:"已核实"}] : [] };
+    } };
+  const ask = (wait_ms, extra={}) => new AgentToolkit({...opts,...extra}).execute("world_ask_gm",
+    JSON.stringify({request_id:"x",category:"inquiry",text:"请核验",wait_ms}));
+  assert.match((await ask(5000)).output,/已核实/);
+  assert.equal(calls[0][1].wait_ms,undefined);
+  assert.equal(calls[1][1].timeout_ms,5000);
+  await ask(0);
+  await ask(3000,{answerDeadlineMs:Date.now()-100});
+  assert.equal(calls.length,4);
+});
+
+test("Responses 流内网关错误只重取未交付的生成，丢弃半截内容", async () => {
+  let n=0, observation;
+  const result=await callModel({baseUrl:"http://localhost",apiKey:"test",signal:AbortSignal.timeout(5000),
+    observe:o=>observation=o, request:{model:"gpt-test",apiFormat:"responses",stream:true,messages:[{role:"user",content:"hi"}]},
+    fetchImpl:async()=>new Response((++n===1 ? [{type:"response.output_text.delta",delta:"discard"},
+      {type:"response.failed",response:{error:{code:"upstream_error"}}}] :
+      [{type:"response.output_text.delta",delta:"done"},{type:"response.completed",response:{status:"completed"}}])
+      .map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})});
+  assert.equal(result.content,"done");
+  assert.equal(observation.stream_retries,1);
+  assert.equal(observation.attempts,2);
+  assert.equal(observation.outcome,"completed");
+});

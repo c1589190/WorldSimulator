@@ -1,3 +1,4 @@
+import { certifyTask, validatePlan } from "./implementation.js";
 import { validatePersonnel } from "./personnel-reform.js";
 import { freezeReach } from "./outreach.js";
 import { countElection, simulateBallots } from "./election-count.js";
@@ -335,6 +336,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
         }
         state.matters[seed.id] = { ...seed, revision: 1, phase: "negotiation",
           approvals: [], votes: [], offers: [], amendments: [], records: [] };
+        validatePlan(world, country, state.matters[seed.id]!);
         break;
       }
       case "register_actions": {
@@ -342,6 +344,9 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
         for (const record of action.records) registerMatterAction(world, state, matter, record, date);
         break;
       }
+      case "certify_task":
+        certifyTask(world, country, date, source, matterFor(action.matter), action);
+        break;
       case "revise_matter": {
         const matter = matterFor(action.matter);
         require(matter.phase !== "enacted", "matter/" + matter.id, "已生效的事项需另建修订案");
@@ -349,6 +354,9 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
           votes: matter.votes, offers: matter.offers.map(offer => ({ ...offer })), approvals: matter.approvals });
         matter.text = action.text;
         matter.revision++;
+        delete matter.certificates;
+        if (action.implementation) matter.implementation = action.implementation;
+        validatePlan(world, country, matter);
         matter.phase = "negotiation";
         matter.votes = [];
         matter.approvals = [];

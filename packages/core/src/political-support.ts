@@ -15,7 +15,17 @@ export interface PositionRequest {
   previous?: Id;
 }
 
+export interface EstimateReview {
+  review_id: string;
+  action: "maintain" | "strengthen" | "weaken" | "redirect" | "withdraw" | "defer";
+  evidence: string;
+  revisit_month?: number;
+  beneficiary?: Id;
+}
+
 export interface SupportPosition extends PositionRequest {
+  strength?: number;
+  cash_trigger?: number;
   subject: Id;
   origin: "opening" | "custodian" | "decision";
   month: number;
@@ -131,7 +141,7 @@ export function supportReview(world: CanonicalWorldSnapshot) {
     const id = JSON.stringify([row.subject, row.issue, row.position, row.commitment, row.delivery, row.reason,
       grant ? canonicalizeJson(grant) : null, position ? position.evidence : null,
       funding ? [funding.paid, funding.released, funding.remaining] : null]);
-    const decision = handled.get(id);
+    const decision = position && position.origin === "opening" && row.reason === "review_due" ? undefined : handled.get(id);
     if (decision && (decision.revisit_month === undefined || decision.revisit_month > month)) continue;
     items.set(id, { ...row, review_id: id });
   }
@@ -140,7 +150,10 @@ export function supportReview(world: CanonicalWorldSnapshot) {
 
 /** 结清的是提醒，不能由此解冻、付款或替代主体签字。 */
 export function resolveSupportReviews(world: WorldState, decisions: readonly SupportReviewDecision[]) {
-  const pending = new Set(supportReview(world).pending.map(item => item.review_id));
+  const { positions, pending: reminders } = supportReview(world);
+  const estimates = new Set(positions.filter(p => p.origin === "opening").map(p => p.id));
+  const pending = new Set(reminders.filter(item => item.reason !== "review_due" ||
+    !item.position || !estimates.has(item.position)).map(item => item.review_id));
   const handled = new Map(world.support?.review_decisions?.map(item => [item.review_id, item]));
   for (const d of decisions) {
     if (!pending.delete(d.review_id) || !["confirm", "defer", "close"].includes(d.action) ||
@@ -163,11 +176,50 @@ export function pruneSupportReviews(world: WorldState) {
   else delete support.review_decisions;
 }
 
+/** 对开局估计作期末复核。没有代理权，不能改变主体的正式决定或支用资金。 */
+export function reviewEstimates(base: CanonicalWorldSnapshot, world: WorldState, decisions: readonly EstimateReview[]) {
+  const month = economicTick(world);
+  for (const row of world.support?.positions ?? []) {
+    if (row.origin !== "opening" || row.stance === "withdraw" || !row.cash_trigger ||
+        row.review_month <= month || row.until_month <= month) continue;
+    const before = base.actors[row.subject]?.cash;
+    const after = world.actors[row.subject]?.cash;
+    if (before !== undefined && after !== undefined &&
+        Math.abs(after - before) >= Math.max(1, Math.abs(before)) * row.cash_trigger) row.review_month = month;
+  }
+  const pending = new Map(supportReview(world).pending.map(p => [p.review_id, p]));
+  for (const d of decisions) {
+    const item = pending.get(d.review_id);
+    const row = item && world.support?.positions.find(p => p.id === item.position);
+    if (!item || !row || row.origin !== "opening" || item.reason !== "review_due" ||
+        !["maintain","strengthen","weaken","redirect","withdraw","defer"].includes(d.action) ||
+        typeof d.evidence !== "string" || !d.evidence.trim() || d.evidence.length > 2000 ||
+        (d.action === "redirect" ? !d.beneficiary || d.beneficiary === row.beneficiary || !known(world,d.beneficiary) :
+          d.beneficiary !== undefined)) throw new Error("支持估计复核对象、版本或依据无效");
+    pending.delete(d.review_id);
+    if (d.action === "withdraw") {
+      row.stance = "withdraw";
+      row.review_month = row.until_month;
+    } else {
+      if (!Number.isSafeInteger(d.revisit_month) || d.revisit_month! <= month || d.revisit_month! > row.until_month)
+        throw new Error("须指定有效期内的下次支持复查月");
+      row.review_month = d.revisit_month!;
+      if (d.action === "redirect") row.beneficiary = d.beneficiary!;
+      if (d.action === "strengthen" || d.action === "weaken") {
+        row.strength = Math.max(1, Math.min(5, (row.strength ?? 3) + (d.action === "strengthen" ? 1 : -1)));
+      }
+    }
+    if (d.action !== "defer") row.evidence = d.evidence;
+  }
+}
+
 export function validateSupport(world: WorldState) {
   if (!world.support) return;
   const ids = new Set<Id>();
   for (const row of world.support.positions) {
-    if (!row.id || ids.has(row.id) || !row.issue || !row.evidence?.trim() ||
+    if ((row.strength !== undefined && (!Number.isInteger(row.strength) || row.strength < 1 || row.strength > 5)) ||
+        (row.cash_trigger !== undefined && (!Number.isFinite(row.cash_trigger) || row.cash_trigger <= 0)) ||
+        !row.id || ids.has(row.id) || !row.issue || !row.evidence?.trim() ||
         !known(world, row.subject) || !known(world, row.beneficiary) ||
         !["opening", "custodian", "decision"].includes(row.origin) ||
         !["support", "oppose", "neutral", "decline", "withdraw"].includes(row.stance) ||

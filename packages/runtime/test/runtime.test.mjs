@@ -1152,6 +1152,14 @@ test("审批拒绝空转、错案、过期转询和规程不符，改判后须�
   assert.equal(archive.adjudication.decision.decision, "approve");
   assert.equal(archive.adjudication.decision.skill_uses.length, 2);
   assert.equal(archive.bundle.commands.length, 1);
+  runtime.startHostRun(host, branch, "narrative-wake");
+  const narrativeWait = { run_id: "narrative-wake", timeout_ms: 0 };
+  const seen = await runtime.waitForHostEvents(host, branch, narrativeWait);
+  const stop = new AbortController();
+  const wake = runtime.waitForHostEvents(host, branch, { ...narrativeWait, timeout_ms: 60000, cursor: seen.cursor, signal: stop.signal });
+  runtime.saveNarrative(host, node.node_hash, "新战报", "war");
+  stop.abort();
+  assert.ok((await wake).milestones.some(m => m.kind === "pending_handover"));
   const resolved = state().cases.find(row => row.sources[0].item_id === "pay");
   assert.equal(resolved.results[0].node_hash, node.node_hash);
   assert.equal(resolved.results[0].receipts[0].applied_qty, 5);

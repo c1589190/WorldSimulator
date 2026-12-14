@@ -118,6 +118,7 @@ npm run scenario:default:pilot -- \
 | `--political-review` | 关闭 | 开启主持确认名单、按事项分流、逐版审签与审发 |
 | `--reviewer` / `--gm-actor` | `human` / `GM` | 审签方式和主持标识。测试轮由 Codex 主持时填 `llm` 和 `Codex` |
 | `--personnel-trial` | 关闭 | 在默认开局副本上启用 SU 三席人事审签试局。可加 `--verified-deputy` 核实一名原有后备人员，独立于离线替身 |
+| `--fiscal-pressure` | 关闭 | 配合 `--personnel-trial --verified-deputy` 使用。仅在试局副本增加财政压力、待审旧工程与附条件换任。 |
 | `--political-fixture` | 不启用 | 与 `--mock-llm` 合用。`retain` 或 `appoint` 对照留任和换任 |
 | `--political-model <模型>` | 同默认模型 | 为政治席指定轻量模型以控制时延和费用 |
 | `--activity-max-tool-steps` | `3` | 活动轮每席最大工具步数 |
@@ -287,6 +288,37 @@ npm run scenario:default:pilot -- --personnel-trial --reviewer llm --gm-actor Co
 - 核对两席议事原单的内容再受理。`propose` 可能提出延期，`amend` 可能附条件，两者均不能充作 `sign`。缺少明确同意的案子用 `gm_route_case` 登记暂缓及复核条件，或按事实驳回。不要将补证请求视为已经取得证明。
 - 若两席明确同意同一版调任，核查有效职权，在 `SU/succession` 政府程序按原单登记提名、会签和独立批准。以正式批准清单办理免职、调任及获准的补位。将已办结的 `government_case_id` 与原议题关联。主持须处置已受理的任免动议，之后才锁定行政收单。
 - 主席席的行政原单单独核对，审签试算并投递事实回执。关闭运行器后，用 `node scenarios/default/verify-personnel-trial.mjs .local/trial-a` 核对已完成的一回合试局。重启续跑时保留原有选项与席位，换运行标识、移除月数并加 `--resume`。
+
+### 三席财政压力试局
+
+沿用上方方案 A 命令，把目录与运行编号换成新值，回合数改为 3，保留每回合一个经济月，同时加 `--verified-deputy --fiscal-pressure`。续跑保留这两个选项。每月依次核对以下事项。
+
+1. **交单前求证。** 活动和正式议事中，需要在表态前获得主持答复时，可在 `world_ask_gm` 设置 `wait_ms`，范围为 0 到 60000 毫秒。0 代表立即继续。实际等待还受本席截止时间和交单预留时间约束。通信线程只负责传递。随原单发出的调查只能用于后续判断。结局后用 `answer-timing.json` 核对每份答复的首次模型输入确认及是否早于同席同轮活动交单。
+2. **续办同一议案。** 首次用 `gm_route_case` 把 `matter` 指向 `SU/succession`。已有同议案在办时，把新案用 `link` 合入旧案，`target_case_id` 填旧案号。重读旧案最新版本后再选 `defer` 或 `refer`，指定经办席、缺件与复议条件，审发更正和新通知。需正式议事时才用 `open`。公务版本与议案修订号分别核对。议案修订动作 `revise_matter` 省略 `implementation` 会沿用办理条件，原签署和凭据仍要重新取得。
+3. **核验凭据。** 由经办方提供材料，主持在工作台或通过 `gm_save_government_draft` 单独登记。下例只展示 `change` 的结构。把日期、版本、任期编号和凭据引用替换为当前确已核实的值，再按政府预览、审签、发布流程办理。财政排期对应 `payroll` 和财政经办任期。缺件就保持待办。
+
+```json
+{
+  "mode": "procedure",
+  "country": "SU",
+  "date": "1936-01-01",
+  "reason": "核验未结清单及双方签收",
+  "evidence": { "status": "verified", "source": "<真实核验材料引用>" },
+  "operations": [],
+  "political": [{
+    "kind": "certify_task",
+    "matter": "SU/succession",
+    "revision": 1,
+    "task": "inventory",
+    "appointment": "SU/appointment/audit"
+  }]
+}
+```
+
+4. **任免与后续。** 任免须满足同版批准、前置签收和排期，工程月上限乘工资比例以及国库可用余额均须达到 20 万。候选人与后备同日各任职 160 工时。工资条件只检查当时支付能力，实际支付另查月度分录。生效后终审材料 `followups` 提醒尚未核验的事后任务。由财政核查实付后再为 `review` 登记凭据。
+5. **结算后复核。** 试算的 `support.pending` 中，开局估计出现 `review_due` 时，在工作台填写复核结果，或沿用原提交包和既有规则，向 `simulate_turn` 传入 `rules.estimate_reviews` 数组。每项引用当次的 `review_id`，填写 `action` 和 `evidence`。可选 `maintain`、`strengthen`、`weaken`、`redirect`、`withdraw`、`defer`。除撤回外须填下一次复查月序 `revisit_month`，晚于本期且不超过有效期末。仅转向须填新的 `beneficiary`。按重算后的清单审签。通用提醒的 `support_reviews` 不能代办开局估计。
+
+参见[三个月财政压力试局复盘](./reviews/fiscal-pressure-trial.md)。
 
 ### 跨月指令与事件
 

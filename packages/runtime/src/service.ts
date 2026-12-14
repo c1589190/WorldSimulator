@@ -1922,6 +1922,20 @@ export class CampaignRuntime {
     });
   }
 
+  gmAnswerTiming(host: string, branch: Id) {
+    return this.gmQuestions(host, branch).map(q => {
+      const submitted = q.phase === "activity" && this.#store.row(
+        "SELECT submitted_at FROM activity_submissions WHERE activity_round_id=? AND seat=?", q.phase_id, q.seat_id);
+      const at = submitted ? String(submitted.submitted_at) : null;
+      return { question_id: q.question_id, seat: q.seat_id, phase: q.phase, opened_at: q.opened_at,
+        submitted_at: at, answers: q.answers.map(a => {
+          const first = a.model_inputs?.[0]?.received_at ?? null;
+          return { answered_at: a.answered_at, first_confirmed: first,
+            before_activity_submission: at && first ? first < at : null };
+        }) };
+    });
+  }
+
   gmQuestions(host: string, branch: Id): SeatQuestion[] {
     this.#host(host);
     this.#mustHead(branch);
@@ -3413,7 +3427,7 @@ export class CampaignRuntime {
       const { roundId, head, bundle, contextHash, input } = this.#store.transaction(() => {
         this.#host(host);
         if (!request || typeof request !== "object" || !rules || typeof rules !== "object" ||
-          Array.isArray(rules) || Object.keys(rules).some(key => !["substrate", "logisticsPolicy", "demographics", "policies", "unit_supply", "support_reviews", "signal_version"].includes(key))) {
+          Array.isArray(rules) || Object.keys(rules).some(key => !["substrate", "logisticsPolicy", "demographics", "policies", "unit_supply", "support_reviews", "estimate_reviews", "signal_version"].includes(key))) {
           throw new RuntimeError("ERR_INVALID_INPUT");
         }
         const bundle = clone(request);
@@ -3921,7 +3935,7 @@ export class CampaignRuntime {
   }
 
   saveNarrative(host: string, nodeHash: string, text: string, seat?: Id): NarrativeReport {
-    return this.#store.transaction(() => {
+    return this.#mutate(() => {
       this.#host(host);
       if (typeof text !== "string" || !text.trim()) throw new RuntimeError("ERR_INVALID_INPUT");
       const audience = seat === undefined ? "host" : seatAudience(seat);

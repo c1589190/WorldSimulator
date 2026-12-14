@@ -27,7 +27,13 @@ export const voteRuleSchema = z.strictObject({ chamber: id, quorum: count, basis
   numerator: positive, denominator: positive, strict: z.boolean(), wait_days: count.max(365).optional() });
 const formation = z.strictObject({ country: id, appointments: z.array(z.strictObject({ office: id, appointment: id, person: id, hours: positive.optional() })).max(128),
   grants: z.array(grant).max(2048), revoke: ids });
-const matter = z.strictObject({ id, jurisdiction: id, title: text, text, kind: z.enum(["bill", "formation", "budget"]),
+const implementation = z.strictObject({ procedure: id, tasks: z.array(z.discriminatedUnion("stage", [
+  z.strictObject({ id, stage: z.literal("before"), office: id, requirement: text,
+    payroll: z.strictObject({ budget: id, line: count, amount: quantity.positive() }).optional() }),
+  z.strictObject({ id, stage: z.literal("together"), office: id, person: id, hours: positive }),
+  z.strictObject({ id, stage: z.literal("after"), office: id, requirement: text, due_month: positive }),
+])).min(1).max(64) });
+const matter = z.strictObject({ implementation: implementation.optional(), id, jurisdiction: id, title: text, text, kind: z.enum(["bill", "formation", "budget"]),
   deadline: date, proposer: id.optional(), budget: quantity.optional(), signers: ids,
   budget_authority: z.enum(["standing_budget", "local_allocations"]).optional(),
   steps: z.array(voteRuleSchema).max(32), formation: formation.optional() });
@@ -74,7 +80,8 @@ export const politicalActionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("end_term"), term: id }),
   z.strictObject({ kind: z.literal("open_matter"), matter }),
   z.strictObject({ kind: z.literal("register_actions"), matter: id, records: z.array(record).min(1).max(2048) }),
-  z.strictObject({ kind: z.literal("revise_matter"), matter: id, text, deadline: date.optional(), offers: ids.optional() }),
+  z.strictObject({ kind: z.literal("revise_matter"), matter: id, text, deadline: date.optional(), offers: ids.optional(), implementation: implementation.optional() }),
+  z.strictObject({ kind: z.literal("certify_task"), matter: id, revision: positive, task: id, appointment: id }),
   z.strictObject({ kind: z.literal("freeze_vote"), matter: id }),
   z.strictObject({ kind: z.literal("count_vote"), matter: id }),
   z.strictObject({ kind: z.literal("enact_matter"), matter: id }),

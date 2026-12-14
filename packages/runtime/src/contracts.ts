@@ -488,7 +488,7 @@ export interface SeatFact {
 }
 
 export type ScenarioEvent = NonNullable<CommandContext["scenario_events"]>[Id];
-export type TurnRules = Pick<TurnOptions, "substrate" | "logisticsPolicy" | "demographics" | "policies" | "unit_supply" | "support_reviews" | "signal_version">;
+export type TurnRules = Pick<TurnOptions, "substrate" | "logisticsPolicy" | "demographics" | "policies" | "unit_supply" | "support_reviews" | "estimate_reviews" | "signal_version">;
 export type TurnPreviewResult =
   | { readonly kind: "valid"; readonly bundle_digest: string; readonly preview: TurnPreview;
       readonly review_digest?: string; readonly issues?: readonly string[] }

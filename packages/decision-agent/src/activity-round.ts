@@ -280,6 +280,7 @@ export async function runActivityRound(
 
       const toolkit = useTools
         ? new AgentToolkit({
+          answerDeadlineMs: Math.min(modelDeadlineMs, Date.parse(status.round.deadline)) - Math.min(30000, options.timeoutMs / 2),
           branch: options.branch,
           seatId: seat.id,
           roundId: briefing.activity_round_id,

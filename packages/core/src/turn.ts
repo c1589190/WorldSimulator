@@ -1,5 +1,5 @@
 import { recordAccounts } from "./accounts.js";
-import { pruneSupportReviews, resolveSupportReviews, type SupportReviewDecision } from "./political-support.js";
+import { reviewEstimates, type EstimateReview, pruneSupportReviews, resolveSupportReviews, type SupportReviewDecision } from "./political-support.js";
 import { activateFiscalChanges, compactWorld } from "./period-state.js";
 import { expireCommitments, auditCommitments } from "./commitments.js";
 import { investInCapacity, payPlantMaintenance } from "./capital-accumulation.js";
@@ -40,6 +40,7 @@ import { useUnitSupply } from "./military-supply.js";
 
 export interface TurnOptions {
   readonly signal_version?: "window-v1" | "weighted-v1";
+  readonly estimate_reviews?: readonly EstimateReview[];
   readonly support_reviews?: readonly SupportReviewDecision[];
   readonly commands?: readonly WorldCommand[];
   readonly authority?: CommandContext;
@@ -106,7 +107,17 @@ export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOp
     resolveSupportReviews(reviewed, options.support_reviews);
     base = reviewed;
   }
-  const result = await settlePeriods(base, options);
+  let result = await settlePeriods(base, options);
+  if (options.estimate_reviews?.length || result.snapshot.support?.positions.some(p => p.cash_trigger)) {
+    const revised = copyWorld(result.snapshot);
+    reviewEstimates(base, revised, options.estimate_reviews ?? []);
+    const state_hash = await canonicalStateHash(revised);
+    if (state_hash !== result.state_hash) {
+      result = { ...result, snapshot: revised, state_hash,
+        ...(result.months && { months: result.months.map((m,i,all) => i === all.length - 1 ? { ...m, state_hash } : m) }),
+        preview_digest: await hashCanonicalJson([result.preview_digest, state_hash]) };
+    }
+  }
   if (!base.period_state) return result;
   const snapshot = compactWorld(result.snapshot);
   const state_hash = await canonicalStateHash(snapshot);

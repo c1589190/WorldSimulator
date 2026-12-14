@@ -29,6 +29,8 @@ export function pilotOptions(values) {
   }
   const personnel = Boolean(values["personnel-trial"]);
   const verifiedDeputy = Boolean(values["verified-deputy"]);
+  const pressure = Boolean(values["fiscal-pressure"]);
+  if (pressure && !verifiedDeputy) throw new Error("--fiscal-pressure 须同时使用 --personnel-trial --verified-deputy");
   if (verifiedDeputy && !personnel) throw new Error("--verified-deputy 只适用于 --personnel-trial");
   if (personnel && (fixture || support || roster || regional || values["mock-llm"] ||
       (values.countries && values.countries.toUpperCase() !== "SU"))) {
@@ -43,7 +45,7 @@ export function pilotOptions(values) {
   const interruptAt = values["mock-interrupt"];
   if (interruptAt && (!values["mock-llm"] || !["after-commit", "after-summary", "after-receipt",
     "after-government", "before-review"].includes(interruptAt))) throw new Error("中断测试仅适用于离线替身及已知检查点");
-  return { interruptReceipt: interruptAt === "after-receipt", enabled, fixture, support, regional, personnel, verifiedDeputy, roster, offline, gmMode, live: enabled && !offline, actor: offline ? "offline-fixture" : values["gm-actor"] ?? "GM",
+  return { interruptReceipt: interruptAt === "after-receipt", enabled, fixture, support, regional, personnel, verifiedDeputy, pressure, roster, offline, gmMode, live: enabled && !offline, actor: offline ? "offline-fixture" : values["gm-actor"] ?? "GM",
     interrupt(at) {
       if (interruptAt === at) throw new Error("离线中断测试 " + at);
     } };
@@ -56,6 +58,7 @@ export async function checkPilotConfig(directory, resuming, policy, seats, rules
   const selected = {
     version: 1, enabled: policy.enabled, fixture: policy.fixture ?? null, ...(policy.support && { support: policy.support }), gm_mode: policy.gmMode,
     actor: policy.actor, rules: rulesVersion, ...(policy.personnel && { personnel_trial: 2 }),
+    ...(policy.pressure && { fiscal_pressure: true }),
     ...(policy.verifiedDeputy && { verified_deputy: true }),
     ...(policy.regions && { regions: policy.regions, schedule: policy.regional ?? "host" }),
     seats: seats.map(s => [s.id, s.role, s.objective]).sort(([a], [b]) => a.localeCompare(b)),
