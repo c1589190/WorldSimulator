@@ -69,7 +69,8 @@ test("苏联原单旧版对照保留两项暂缓、离线模型的两项空批�
     assert.deepEqual(bundle.rulings.map(r => r.command_ids), [[], [], [bundle.commands[0].cmd_id]]);
     assert.deepEqual(bundle.rulings.map(r => r.source_ref), suOrders.map(o => o.item_id));
     assert.deepEqual(bundle.rulings.map(r => r.evidence), suOrders.map(o => o.raw_order));
-    assert.deepEqual(bundle.loaded_skills, ["gm-turn-adjudication@0.3.0"]);
+    const [guide] = loadProjectSkills(["gm-turn-adjudication"]);
+    assert.deepEqual(bundle.loaded_skills,bundle === hybrid.bundle ? [guide.name+"@"+guide.version] : []);
     assert.equal(bundle.skill_uses, undefined);
     validateBundle(bundle, input.submissions, input.briefings, input.offers, new Set());
   }

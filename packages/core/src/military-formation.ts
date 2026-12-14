@@ -172,8 +172,15 @@ function compileTree(input: unknown, role: "actual" | "ideal", options: Formatio
 type SnapshotForce = CanonicalWorldSnapshot["military_forces"][Id];
 type SnapshotTree = NonNullable<SnapshotForce["formation"]>["actual"];
 
-/** 从直属记录求本节点及其下属的合计。缺报仍可通过覆盖状态识别。 */
-export function formationTotals(tree: SnapshotTree, nodeId = tree.root_id) {
+export interface FormationTotals {
+  personnel: number;
+  personnel_complete: boolean;
+  equipment: Amounts;
+  equipment_complete: boolean;
+}
+
+/** 先遍历再由叶到根累加。直属账只读取一次，缺报保留已知小计与完整性。 */
+export function formationSubtotals(tree: SnapshotTree, nodeId = tree.root_id): Map<Id, FormationTotals> {
   const children = new Map<Id, Id[]>();
   for (const node of orderedValues(tree.nodes)) {
     if (node.parent_id === null) continue;
@@ -181,37 +188,44 @@ export function formationTotals(tree: SnapshotTree, nodeId = tree.root_id) {
     siblings.push(node.id);
     children.set(node.parent_id, siblings);
   }
-  const visited = new Set<Id>();
+  const result = new Map<Id, FormationTotals>();
   const pending = [nodeId];
-  let personnel = 0;
-  let personnel_complete = true;
-  let equipment_complete = true;
-  const equipment: Amounts = {};
   while (pending.length) {
     const id = pending.pop()!;
     const node = lookup(tree.nodes, id);
-    if (!node || node.id !== id || visited.has(id)) throw new Error(`编制引用缺失或重复 ${tree.document_id}/${id}`);
-    visited.add(id);
-    const count = node.personnel.value ?? 0;
-    finiteQuantity(count, id + "/personnel");
-    personnel += count;
-    personnel_complete &&= node.personnel.value !== null;
-    equipment_complete &&= node.equipment_coverage === "complete";
+    if (!node || node.id !== id || result.has(id)) throw new Error(`编制引用缺失或重复 ${tree.document_id}/${id}`);
+    const value = node.personnel.value;
+    const totals: FormationTotals = { personnel: value ?? 0, personnel_complete: value !== null,
+      equipment: {}, equipment_complete: node.equipment_coverage === "complete" };
+    finiteQuantity(totals.personnel, id + "/personnel");
     for (const item of node.equipment) {
       const { commodity_id, quantity } = item;
       if (commodity_id !== null && quantity.value !== null) {
         finiteQuantity(quantity.value, id + "/" + commodity_id);
-        addAmount(equipment, commodity_id, quantity.value);
-      } else equipment_complete = false;
+        addAmount(totals.equipment, commodity_id, quantity.value);
+      } else totals.equipment_complete = false;
     }
-    for (const child of children.get(id) ?? []) pending.push(child);
+    result.set(id, totals);
+    for (const child of [...(children.get(id) ?? [])].reverse()) pending.push(child);
   }
-  if (nodeId === tree.root_id && (tree.nodes[nodeId]?.parent_id !== null || visited.size !== Object.keys(tree.nodes).length)) {
+  if (nodeId === tree.root_id && (tree.nodes[nodeId]?.parent_id !== null || result.size !== Object.keys(tree.nodes).length)) {
     throw new Error(`编制包含未连到根的节点 ${tree.document_id}`);
   }
-  finiteQuantity(personnel, tree.document_id + "/personnel");
-  for (const id of orderedKeys(equipment)) finiteQuantity(equipment[id]!, tree.document_id + "/" + id);
-  return { personnel, personnel_complete, equipment, equipment_complete };
+  for (const [id, row] of [...result].reverse()) {
+    finiteQuantity(row.personnel, tree.document_id + "/personnel");
+    for (const good of orderedKeys(row.equipment)) finiteQuantity(row.equipment[good]!, tree.document_id + "/" + good);
+    if (id === nodeId) continue;
+    const parent = result.get(tree.nodes[id]!.parent_id!)!;
+    parent.personnel += row.personnel;
+    parent.personnel_complete &&= row.personnel_complete;
+    parent.equipment_complete &&= row.equipment_complete;
+    for (const [good, count] of Object.entries(row.equipment)) addAmount(parent.equipment, good, count);
+  }
+  return result;
+}
+
+export function formationTotals(tree: SnapshotTree, nodeId = tree.root_id) {
+  return formationSubtotals(tree, nodeId).get(nodeId)!;
 }
 
 function stockDifferences(expected: Readonly<Amounts>, actual: Readonly<Amounts>): Id[] {
@@ -219,19 +233,13 @@ function stockDifferences(expected: Readonly<Amounts>, actual: Readonly<Amounts>
     .filter(id => amount(expected, id) !== amount(actual, id));
 }
 
-/** 仅在军役与装备账吻合时返回可保存的期初副本。源快照始终保持原样。 */
-export async function importMilitaryFormation(snapshot: CanonicalWorldSnapshot, options: FormationImportOptions): Promise<FormationImportResult> {
+/** 供旧版单份导入和工作台批次复用。同一单位可另行比对已挂接文档。 */
+export function inspectMilitaryFormation(snapshot: CanonicalWorldSnapshot, options: FormationImportOptions) {
   const force = lookup(snapshot.military_forces, options.force_id);
   if (!force) throw new Error(`未登记汇总编制 ${options.force_id}`);
   const issues: ImportIssue[] = [];
   const actual = compileTree(options.actual, "actual", options, snapshot, issues);
   const ideal = options.ideal == null ? null : compileTree(options.ideal, "ideal", options, snapshot, issues);
-  const import_digest = await hashCanonicalJson({ actual, ideal });
-  if (force.formation?.import_digest === import_digest) return { status: "unchanged", issues, snapshot: copyWorld(snapshot) };
-  if (force.formation) return { status: "blocked", issues: [...issues, { code: "force_already_detailed" }] };
-  if (orderedValues(snapshot.military_forces).some(row => row.formation?.actual.document_id === actual.document_id)) {
-    return { status: "blocked", issues: [...issues, { code: "duplicate_attachment", document_id: actual.document_id }] };
-  }
   const totals = formationTotals(actual);
   let blocked = !totals.personnel_complete || !totals.equipment_complete;
   if (totals.personnel !== force.headcount) {
@@ -251,6 +259,22 @@ export async function importMilitaryFormation(snapshot: CanonicalWorldSnapshot, 
       ...(pop?.actor_type === "pop" ? { actual: pop.alloc_military[force.skill_tier] } : {}) });
     blocked = true;
   }
+  if (orderedValues(snapshot.military_forces).some(row => row.id !== force.id && row.formation?.actual.document_id === actual.document_id)) {
+    issues.push({ code: "duplicate_attachment", document_id: actual.document_id });
+    blocked = true;
+  }
+  return { actual, ideal, issues, blocked, totals };
+}
+
+/** 仅在军役与装备账吻合时返回可保存的期初副本。源快照始终保持原样。 */
+export async function importMilitaryFormation(snapshot: CanonicalWorldSnapshot, options: FormationImportOptions): Promise<FormationImportResult> {
+  const { actual, ideal, issues, blocked, totals } = inspectMilitaryFormation(snapshot, options);
+  const force = snapshot.military_forces[options.force_id]!;
+  const import_digest = await hashCanonicalJson({ actual, ideal });
+  if (force.formation?.import_digest === import_digest) {
+    return { status: "unchanged", issues: issues.filter(item => item.document_id !== undefined), snapshot: copyWorld(snapshot) };
+  }
+  if (force.formation) return { status: "blocked", issues: [...issues, { code: "force_already_detailed" }] };
   if (blocked) return { status: "blocked", issues };
 
   const world = copyWorld(snapshot);

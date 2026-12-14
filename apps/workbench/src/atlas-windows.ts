@@ -10,7 +10,7 @@ const displayNames = new Intl.DisplayNames(["zh-CN"], { type: "region", fallback
 export function countryName(id: string): string {
   return /^[A-Z]{2}$/u.test(id) ? displayNames.of(id) ?? id : id;
 }
-export const forceNames: Readonly<Record<string, string>> = { infantry: "步兵", armor: "装甲", airforce: "空军", navy: "海军" };
+export const forceNames: Readonly<Record<string, string>> = { personnel: "人力总表", land: "陆上单位", infantry: "步兵", armor: "装甲", airforce: "空军", navy: "海军" };
 export const seatStatus = {
   pending: "待交", submitted: "已提交", abstained: "弃权", offline_default: "离线兜底", inactive: "无已发记录",
 };

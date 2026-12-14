@@ -6,6 +6,7 @@ import {
 } from "./atlas-windows.js";
 import { isCountryTab, mountCountryWorkbench, type CountryTab } from "./country-workbench.js";
 import { priceIn, referenceSelection } from "./currency-display.js";
+import { mountFormationWorkspace } from "./formation-workbench.js";
 import { mountCountryPopulation } from "./country-population.js";
 import { isEconomySection, mountCountryLedger, type EconomySection } from "./country-ledger.js";
 import { isMarketTab, mountMarketInspector, type MarketTab } from "./market-inspector.js";
@@ -55,6 +56,7 @@ interface SceneSession {
   ledger?: ReturnType<typeof mountCountryLedger>;
   market?: ReturnType<typeof mountMarketInspector>;
   population?: ReturnType<typeof mountCountryPopulation>;
+  formations?: ReturnType<typeof mountFormationWorkspace>;
   decisions?: ReturnType<typeof mountDecisionPanel>;
   countryKey?: string;
   seatPoliticsKey?: string;
@@ -148,9 +150,8 @@ function attach(map: MapSubstrate) {
   };
 
   const workspace = mountCountryWorkbench(countryWindow, {
-    open: openCountry, placeName, goodName, goodUnit,
+    open: openCountry,
     frame(country) { showMap(); view.selectCountry(country.id); view.frameProvinces([...country.territory, ...country.controls]); },
-    locateForce(force) { showMap(); locate("force", force.id, true); },
     openSeat: openDecisions,
   });
 
@@ -338,7 +339,9 @@ function attach(map: MapSubstrate) {
     if (!countrySelection || countryWindow.hidden) return;
     const { id, tab, force } = countrySelection;
     workspace.update(countries, { ...countrySelection, date: picture.node.sim_date, node: picture.node.node_hash, historical: Boolean(session.selected) });
-    const key = [id, tab, picture.node.node_hash, force, Boolean(session.selected), countrySection, countryEntity].join("/");
+    const key = [id, tab, picture.node.node_hash, force, Boolean(session.selected), countrySection, countryEntity,
+      ...(tab === "military" ? [session.timeline?.head_node_hash,
+        picture.map.audience === "seat" ? session.status?.transport_access : ""] : [])].join("/");
     if (session.countryKey === key) return;
     session.countryKey = key;
     if (tab === "economy") {
@@ -360,6 +363,18 @@ function attach(map: MapSubstrate) {
         },
       });
       session.ledger.open(id, picture.node.node_hash, countrySection, countryEntity);
+    } else if (tab === "military") {
+      session.formations ??= mountFormationWorkspace(byId("country-military"), session.client, {
+        placeName,
+        locate(forceId) { showMap(); locate("force", forceId, true); },
+        select(country, forceId) { openCountry(country, "military", forceId); },
+        refresh() {
+          if (live === session) void session.client.call<RoundStatus>("round_status").then(status => readLatest(session, status))
+            .catch(() => { connStatus.textContent = "编制已提交，请重新连接读取节点"; });
+        },
+      });
+      void session.formations.open(id, picture.node.node_hash, force, session.timeline,
+        () => live === session && session.countryKey === key);
     } else if (tab === "population") {
       session.population ??= mountCountryPopulation(byId("country-population"), session.client);
       void session.population.open(id, picture.node.node_hash,
@@ -852,6 +867,7 @@ function attach(map: MapSubstrate) {
     session?.seatPolitics?.close();
     session?.decisions?.close();
     session?.ledger?.close();
+    session?.formations?.close();
     session?.market?.close();
     freightWorkbench.close();
     navigation.length = 0;
@@ -870,6 +886,8 @@ function attach(map: MapSubstrate) {
   async function refresh(session: SceneSession): Promise<void> {
     const serial = ++session.reads;
     if (session.status?.audience === "seat" && (!session.status.node_hash || session.status.map_available === false)) {
+      session.formations?.close();
+      session.countryKey = "";
       session.panels ??= mountDashboard(session.client, "seat", () => {});
       session.panels.update(session.status);
       drawScene(null);

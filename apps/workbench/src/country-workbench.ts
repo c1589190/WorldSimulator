@@ -1,5 +1,4 @@
-import type { MapForce } from "@worldsim/runtime";
-import { action, amount, countryName, forceNames, showFields, text, type CountryEntity } from "./atlas-windows.js";
+import { action, countryName, text, type CountryEntity } from "./atlas-windows.js";
 
 export const countryTabs = ["overview", "government", "legislature", "elections", "military", "economy", "population"] as const;
 export type CountryTab = typeof countryTabs[number];
@@ -20,11 +19,7 @@ interface CountryPosition {
 interface CountryNavigation {
   open: (id: string, tab: CountryTab, force?: string) => void;
   frame: (country: CountryEntity) => void;
-  locateForce: (force: MapForce) => void;
   openSeat: (id: string) => void;
-  placeName: (id: number) => string;
-  goodName: (id: string) => string;
-  goodUnit: (id: string) => string | undefined;
 }
 
 export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavigation) {
@@ -40,8 +35,6 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
   const staging = ["overview", "government", "politics", "military", "economy", "population"] as const;
   let countries: ReadonlyMap<string, CountryEntity> = new Map();
   let position: CountryPosition | undefined;
-  let armyFilter = "";
-  let serviceFilter = "";
 
   function renderDirectory() {
     const needle = search.value.trim().toLocaleLowerCase();
@@ -111,60 +104,10 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
     }
   }
 
-  function showMilitary(country: CountryEntity | undefined, selected?: string) {
-    const panel = find("country-military");
-    const forces = country?.forces ?? [];
-    if (!forces.length) {
-      panel.replaceChildren(text("p", "此节点暂无可见部队。", "empty"));
-      return;
-    }
-    const filters = text("div", "", "country-actions");
-    const query = text("input");
-    query.type = "search";
-    query.placeholder = "部队名称或驻地";
-    query.setAttribute("aria-label", "搜索部队");
-    query.value = armyFilter;
-    const branch = text("select");
-    branch.setAttribute("aria-label", "兵种");
-    branch.append(new Option("全部兵种", ""), ...[...new Set(forces.map(force => force.branch))].map(value =>
-      new Option(forceNames[value] ?? value, value)));
-    if ([...branch.options].some(item => item.value === serviceFilter)) branch.value = serviceFilter;
-    else serviceFilter = "";
-    const list = text("div", "", "country-force-list");
-    const details = text("div", "", "country-force-details");
-    function fill() {
-      const needle = query.value.trim().toLocaleLowerCase();
-      const filtered = forces.filter(force => (!branch.value || force.branch === branch.value) &&
-        `${force.name} ${navigation.placeName(force.province_id)} ${force.id}`.toLocaleLowerCase().includes(needle));
-      const visible = filtered.find(force => force.id === selected) ?? filtered[0];
-      list.replaceChildren(...filtered.map(force => {
-        const button = action("", () => navigation.open(country!.id, "military", force.id), "entity-row");
-        button.append(text("strong", force.name), text("small",
-          `${forceNames[force.branch] ?? force.branch} · ${navigation.placeName(force.province_id)} · ${amount.format(force.headcount)} 人`));
-        button.setAttribute("aria-pressed", String(force.id === visible?.id));
-        return button;
-      }));
-      if (visible) showFields(details, visible.name,
-        [["驻地", navigation.placeName(visible.province_id)], ["兵力", amount.format(visible.headcount) + " 人"],
-          ...Object.entries(visible.equipment_stock).map(([id, value]) =>
-            [navigation.goodName(id), `${amount.format(value)}${navigation.goodUnit(id) ? " " + navigation.goodUnit(id) : ""}`] as const)],
-        [{ label: "在地图定位驻地", run: () => navigation.locateForce(visible) }]);
-      else details.replaceChildren(text("p", "暂无符合条件的部队。", "empty"));
-    }
-    query.addEventListener("input", () => { armyFilter = query.value; fill(); });
-    branch.addEventListener("change", () => { serviceFilter = branch.value; fill(); });
-    filters.append(query, branch);
-    const columns = text("div", "", "country-force-columns");
-    columns.append(list, details);
-    panel.replaceChildren(filters, columns);
-    fill();
-  }
-
   function update(entries: ReadonlyMap<string, CountryEntity>, next: CountryPosition) {
     const previousTab = position?.tab;
     const changedPlace = position?.id !== next.id;
     const changedNode = position?.node !== next.node;
-    if (changedPlace) { armyFilter = ""; serviceFilter = ""; }
     if (changedPlace || position?.tab !== next.tab) viewport.scrollTop = 0;
     position = next;
     countries = entries;
@@ -181,7 +124,6 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
       button.tabIndex = active ? 0 : -1;
     }
     if (destination === "overview" && (changedPlace || changedNode || previousTab !== next.tab || !find("country-overview").childElementCount)) showOverview(country);
-    if (destination === "military") showMilitary(country, next.force);
   }
 
   return { update };

@@ -223,6 +223,7 @@ const toolEnabledSystemPrompt = `${systemPrompt}
 
 const intentGuide = `在 items 中保留原文 raw_order。可另附 intent，如 {"kind":"report","basis":"要求报送干部缺额"}。
 kind 可为 execute（执行）、case（提请办理）、report（调查或补报）、stance（表态或否决）、maintain（维持现状）、unclear（待核实）。
+维持现状只写原文和 maintain，不附 structured。税率、利率和预算填 0 会真的改为零。只在明确决定归零时这样做。预检通过只说明输入可供审查。
 basis 引用原文的具体依据。办理对象明确时用 target_id 写议案、职位、候选人或补报经办席的已知编号。如有歧义，用 ambiguity 说明。
 条件未决按 conditional 的默认分支办理。按简报中的 political_identity 核实任期，并按 pending_cases 所列编号、通知与复核条件续办。`;
 

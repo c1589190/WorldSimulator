@@ -24,6 +24,8 @@ valley_editor --describe gm_scenario_preview
 valley_editor gm_scenario_geography '{"map":"grid","view":"states"}'
 valley_editor gm_scenario_geography '{"map":"grid","view":"provinces","state_ids":[1],"limit":8}'
 valley_editor gm_scenario_map '{"map":"grid","layer":"states"}'
+# 也可另存为 .local 内的新文件
+valley_editor --image-out .local/valley-states.png gm_scenario_map '{"map":"grid","layer":"states"}'
 ```
 
 `status` 返回版本、底图内容摘要、缺项、最近批次依据和下一步。`guide` 包含可直接使用的最小示例及经济假设。`--list` 列全套工具，`--describe` 查单项字段。`grid` 是随仓库提供的 6×4 架空底图，三个州各八块陆地。装有欧洲底图时还可选 `europe`。自备的已编译底图通过 `WORLDSIM_MAP_SUBSTRATE` 装载。底图只提供几何、邻接和地名，不带有预填的 1936 年世界。

@@ -123,7 +123,7 @@ export function assembleScenario(data:ScenarioData, atlas:ScenarioAtlas) {
   for (const c of data.countries) snapshot = compactWorld(establishGovernment(snapshot,data,c,profiles));
   validateOpening(snapshot);
   const specified = new Map(zones.flatMap(z => z.industries.flatMap(i => i.unit ? [[i.good,i.unit] as const] : [])));
-  const settings:CampaignSettings = { seats:[], scopes:[],spectators_enabled:true,topology,months_per_turn,
+  const settings:CampaignSettings = { identity_policy:"person",seats:[], scopes:[],spectators_enabled:true,topology,months_per_turn,
     economy_rules_version:"dynamic-market-v2", measurements:{ good_units:Object.fromEntries(Object.keys(snapshot.commodities)
       .map(id => [id,specified.get(id) ?? "标准单位"])) } };
   const hash = digest(snapshot);

@@ -42,7 +42,7 @@ async function run() {
     const png = values["image-out"];
     if (png) {
       const dir = relative(await realpath(".local"),await realpath(dirname(png)));
-      if (tool !== "gm_map_image" || !png.endsWith(".png") || isAbsolute(dir) || dir === ".." || dir.startsWith(".."+sep))
+      if ((tool !== "gm_map_image" && tool !== "gm_scenario_map") || !png.endsWith(".png") || isAbsolute(dir) || dir === ".." || dir.startsWith(".."+sep))
         throw new Error("请用 .local/ 内的 PNG 文件名");
     }
     if (Boolean(secret) !== Boolean(values["credential-out"])) throw new Error("凭证输出路径无效");
@@ -79,10 +79,10 @@ async function run() {
         const result = await client.call<Record<string, unknown>>(
           tool!, args, AbortSignal.timeout(callTimeoutMs), callTimeoutMs,
         );
-        if (tool === "gm_map_image" && typeof result.png_base64 === "string") {
+        if ((tool === "gm_map_image" || tool === "gm_scenario_map") && typeof result.png_base64 === "string") {
           if (png) await writeFile(png,Buffer.from(result.png_base64,"base64"),{mode:0o600,flag:"wx"});
           delete result.png_base64;
-          result.image = png ?? "需要本地文件时请加 --image-out .local/<新文件>.png";
+          result.image = png ?? result.file ?? "需要本地文件时请加 --image-out .local/<新文件>.png";
         }
         if (secret && output) {
           const credential = result[secret];

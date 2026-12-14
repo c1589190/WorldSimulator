@@ -1,7 +1,8 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent } from "@worldsim/runtime/decision-intent";
+import { classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent, policyHold } from "@worldsim/runtime/decision-intent";
+import { loadProjectSkills } from "./project-skills.js";
 import { dependencyOrder, type CanonicalWorldSnapshot, type Id, type Mandate, type WorldCommand } from "@worldsim/core";
 
 type CommandKind = WorldCommand["op_type"];
@@ -788,7 +789,11 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         }
       }
 
-      const intent = params.politicalAdjudication ? reviewIntent(item) : undefined;
+      if (item.structured && policyHold(item)) {
+        resolvedItems.push({ item,condRes,status:"deferred_condition",hold:"原文要求维持政策，结构化条款却要求赋值，请移除调整命令或明确新值" });
+        continue;
+      }
+      const intent = params.politicalAdjudication || item.intent?.kind === "maintain" ? reviewIntent(item) : undefined;
       if (intent && !intent.ambiguity && (intent.kind === "stance" || intent.kind === "maintain") && mode !== "llm") {
         resolvedItems.push({ item, condRes, status: "no_action" });
         continue;
@@ -796,6 +801,10 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       if ((!intent || intent.kind === "execute" && !intent.ambiguity) && (mode !== "llm" || item.structured)) {
         const matched = tryDeterministicTranslation(item, seatMandates, mode);
         if (matched) {
+          if (policyHold(item,matched.commandSpec.op_type)) {
+            resolvedItems.push({ item,condRes,status:"no_action" });
+            continue;
+          }
           resolvedItems.push({ item, condRes, status: "deterministic", deterministic: matched, substep });
           continue;
         }
@@ -819,6 +828,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
 
   // Run GM LLM translations concurrently across seats with pending items, preserving submission order downstream.
   const llmSeats = preparedSeats.filter(s => s.pendingForLlm.length > 0 && params.llm);
+  const guide = llmSeats.length && !params.politicalAdjudication ? loadProjectSkills(["gm-turn-adjudication"])[0] : undefined;
   const llmOutcomes = new Map<string, Awaited<ReturnType<typeof translateWithGmLlm>>>();
   if (llmSeats.length > 0 && params.llm) {
     let nextIdx = 0;
@@ -829,6 +839,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         const outcome = await translateWithGmLlm({
           llm: params.llm!,
           politicalAdjudication: params.politicalAdjudication,
+          ...(guide && { guide:guide.content }),
           seatId: seatPlan.seatId,
           mandates: seatPlan.seatMandates,
           items: seatPlan.pendingForLlm,
@@ -967,6 +978,10 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       }
 
       const specList = t?.commands ?? (t?.command ? [t.command] : []);
+      if (specList.some(spec => policyHold(item,spec.op_type))) {
+        holdForReview("转译建议与原单不调整政策的要求冲突");
+        continue;
+      }
       if (intent && specList.length && (intent.kind !== "execute" || t?.outcome === "deferred" ||
         t?.outcome === "rejected_unauthorized" || t?.commands && t.command)) {
         holdForReview("转译命令与原单意图或裁定不符，需主持核实");
@@ -1121,7 +1136,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     rules_version: rulesVersion,
     gm_mode: mode === "deterministic" ? "hybrid" : mode,
     frozen_submission_hashes: input.submissions.map(s => s.content_hash),
-    loaded_skills: params.politicalAdjudication ? [] : ["gm-turn-adjudication@0.3.0"],
+    loaded_skills: guide ? [guide.name+"@"+guide.version] : [],
     rulings,
     commands,
   };
@@ -1200,6 +1215,7 @@ function buildWorldCommand(args: {
 async function translateWithGmLlm(params: {
   readonly politicalAdjudication?: boolean | undefined;
   readonly llm: NonNullable<AdjudicateFrozenRoundParams["llm"]>;
+  readonly guide?: string;
   readonly seatId: string;
   readonly mandates: readonly Mandate[];
   readonly items: readonly DecisionSubmission["items"][number][];
@@ -1220,7 +1236,7 @@ async function translateWithGmLlm(params: {
     request: {
       model: params.llm.model,
       messages: [
-        { role: "system", content: GM_TRANSLATOR_SYSTEM_PROMPT + (params.politicalAdjudication ? `
+        { role: "system", content: (params.guide ? params.guide+"\n\n" : "") + GM_TRANSLATOR_SYSTEM_PROMPT + (params.politicalAdjudication ? `
 你只提出候选转译。可用 intent 给出分类建议，kind 选 execute、case、report、stance、maintain 或 unclear，basis 引用原文，ambiguity 标注待核实内容。
 任免、调查和补报交主持核实受理去向。不得虚构案号或用无关命令代替。限批须返回 approved_capped、requested_qty、quantity_cap、quantity_unit 和 evidence，命令合计量不得超过上限。` : "") },
         {

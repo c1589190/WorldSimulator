@@ -1,6 +1,6 @@
-import { applyGovernmentChange, canonicalizeJson, GovernmentError, PoliticalError, effectiveGrants, politicalCaseStatus, type GovernmentChange, type Id } from "@worldsim/core";
+import { applyGovernmentChange, canonicalizeJson, GovernmentError, PoliticalError, politicalCaseStatus, type GovernmentChange, type Id } from "@worldsim/core";
 import type { TimelineNode } from "./contracts.js";
-import { actorSeatId, politicalSeats } from "./government-seats.js";
+import { actorSeatId, politicalSeats, representedGrants } from "./government-seats.js";
 import { governmentChangeSchema } from "./government-schema.js";
 import { CampaignStore, digest, newToken, type Row } from "./store.js";
 import { RuntimeError } from "./visibility.js";
@@ -59,6 +59,7 @@ function differences(before: TimelineNode, after: TimelineNode, country: Id): Go
   };
   const politicalTables = ["jurisdictions", "actors", "chambers", "caucuses", "seats", "terms", "grants", "matters", "elections"] as const;
   return [
+    ...difference("identity", { policy: before.snapshot.government?.identity_policy }, { policy: after.snapshot.government?.identity_policy }),
     ...politicalTables.flatMap(table => difference("politics/" + table, before.snapshot.politics?.[table] ?? {}, after.snapshot.politics?.[table] ?? {})),
     ...difference("fiscal", before.snapshot.state_economy?.[country] ?? {}, after.snapshot.state_economy?.[country] ?? {}),
     ...difference("template", before.snapshot.government?.templates ?? {}, after.snapshot.government?.templates ?? {}),
@@ -165,10 +166,13 @@ export class GovernmentWorkspace {
       const relevant = new Set(governmentChanged
         ? [...politicalSeats(head), ...politicalSeats({ ...head, snapshot, sim_date: draft.change.date })]
           .filter(item => item.country === country).map(item => item.seat.seat_id) : []);
+      if (head.snapshot.government?.identity_policy !== snapshot.government?.identity_policy) {
+        for (const seat of this.store.settings(head).seats) relevant.add(seat.seat_id);
+      }
       for (const actor of Object.values(snapshot.politics?.actors ?? {})) {
         if (snapshot.politics!.jurisdictions[actor.jurisdiction]?.country !== country) continue;
-        const from = effectiveGrants(head.snapshot, actor.id, head.sim_date);
-        const to = effectiveGrants(snapshot, actor.id, draft.change.date);
+        const from = representedGrants(head, actor.id);
+        const to = representedGrants({ ...head, snapshot, sim_date: draft.change.date }, actor.id);
         if (canonicalizeJson(from) !== canonicalizeJson(to)) relevant.add(actorSeatId(actor.id));
       }
       for (const seat of afterGovernment?.legacy_seats ?? []) {

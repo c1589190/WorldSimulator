@@ -7,6 +7,9 @@ export { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "./runtime-mcp-
 export { ErrorProjector, RuntimeError, type ErrorCode } from "./visibility.js";
 export type * from "./contracts.js";
 export type * from "./freight-view.js";
+export type * from "./formation-workspace.js";
+export type * from "./formation-projection.js";
+export type * from "./formation-schema.js";
 export { transportModes, transportPurposes, transportRanges, transportSections } from "./transport-view.js";
 export type * from "./transport-view.js";
 export type * from "./transport-network.js";

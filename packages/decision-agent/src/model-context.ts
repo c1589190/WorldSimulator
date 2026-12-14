@@ -37,7 +37,7 @@ export function communicationBriefing(packet: BriefingPacket | null, profile: De
 
 const repeatableReads = new Set([
   "world_get_receipt", "world_query_scoped", "world_query_country_economy", "world_query_market_detail",
-  "world_query_transport", "world_query_waterborne_freight", "world_query_capacity", "world_query_population",
+  "world_query_transport", "world_query_waterborne_freight", "world_query_capacity", "world_query_population", "world_query_formations",
   "world_query_government", "world_query_politics", "world_activity_public",
 ]);
 

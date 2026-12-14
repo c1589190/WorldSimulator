@@ -5,6 +5,8 @@ import { parseArgs } from "node:util";
 import { createFileAgentContextProvider } from "@worldsim/decision-agent";
 import { CampaignRuntime, createRuntimeServer, readMapSubstrate } from "@worldsim/runtime";
 import { readBaseline } from "./baseline.mjs";
+import { personOpening } from "./decision-people.mjs";
+import { canonicalStateHash } from "@worldsim/core";
 
 const { values } = parseArgs({
   options: {
@@ -18,7 +20,7 @@ const { values } = parseArgs({
 const directory = resolve(values.dir);
 const port = Number(values.port);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("运行时端口无效");
-const { settings, world, date, profiles, provenance } = await readBaseline();
+const { settings, world, date, profiles, provenance } = personOpening(await readBaseline());
 const map = process.env.WORLDSIM_MAP_SUBSTRATE;
 const mounted = map ? readMapSubstrate(map) : undefined;
 if (mounted && mounted.substrate_id !== world.overlay?.substrate_id) throw new Error("底图与 default 剧本不匹配");
@@ -42,7 +44,8 @@ try {
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
-  console.log(JSON.stringify({ scenario: "default", mcp: `http://127.0.0.1:${port}/mcp`, date, directory, opening_sha256: provenance.state_sha256 }));
+  console.log(JSON.stringify({ scenario:"default",mcp:`http://127.0.0.1:${port}/mcp`,date,directory,
+    source_sha256:provenance.state_sha256,opening_sha256:await canonicalStateHash(world) }));
   const shutdown = () => { void close().finally(() => { agentContext.close(); runtime.close(); }); };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

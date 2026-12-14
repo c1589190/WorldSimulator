@@ -53,7 +53,7 @@ export type {
 } from "./state-economy.js";
 
 export * from "./map-edit.js";
-export { importMilitaryFormation, formationTotals } from "./military-formation.js";
-export type { MilitaryFormation, FormationTree, FormationNode, FormationImportOptions, FormationImportResult } from "./military-formation.js";
+export { importMilitaryFormation, inspectMilitaryFormation, formationTotals, formationSubtotals } from "./military-formation.js";
+export type { MilitaryFormation, FormationTree, FormationNode, FormationImportOptions, FormationImportResult, FormationTotals } from "./military-formation.js";
 export { compactWorld, type PeriodBalances } from "./period-state.js";
 export { validateOpening } from "./validate.js";

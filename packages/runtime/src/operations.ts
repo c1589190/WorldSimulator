@@ -1,3 +1,4 @@
+import { formationQuerySchema, formationExportSchema, formationChangeSchema, formationCommitSchema } from "./formation-schema.js";
 import { regionalPlanSchema } from "./regions.js";
 import { imageQuery } from "./scenario-atlas.js";
 import { governmentChangeSchema, governmentStepSchema } from "./government-schema.js";
@@ -156,6 +157,14 @@ export const operations: Readonly<Record<string, Operation>> = {
     economyPosition.extend({ country_id: id }), (r, t, a) => r.countryEconomyView(t, a.branch, a.country_id, a.node_hash, a.limit_ticks)),
   query_market_detail: operation(all, "读取获准的市场区物价、主体、通道与历史报价", true,
     economyPosition.extend({ market_zone_id: id }), (r, t, a) => r.marketDetailView(t, a.branch, a.market_zone_id, a.node_hash, a.limit_ticks)),
+  query_formations: operation(all, "查获准单位、人员与物资目录、直属及逐级汇总。可按驻地反查，用 compare_node_hash 对照另一节点", true,
+    formationQuerySchema, (r, t, a) => r.queryFormations(t, a)),
+  gm_export_formations: operation(gm, "按国家或单位批量导出原生编制、模板与目录映射，未挂接单位单列", true,
+    formationExportSchema, (r, t, a) => r.exportFormations(t, a)),
+  gm_preview_formation_change: operation(gm, "在轮次间或锁定前批量预览原生编制导入、编辑和转隶，返回差异、阻断项和审签摘要", true,
+    formationChangeSchema, (r, t, a) => r.previewFormationChange(t, a)),
+  gm_commit_formation_change: operation(gm, "按预览的完整原输入和 digest 原子写入编制，重试返回原回执", false,
+    formationCommitSchema, (r, t, { digest, ...change }) => r.commitFormationChange(t, change, digest)),
   query_population: operation(all, "按节点查看人口分组与季度经济状态", true, atlasPosition.extend({ country_id: id }),
     (r, t, a) => r.populationView(t, a.branch, a.country_id, a.node_hash)),
   query_capacity: operation(all, "读取获准的四口径产能统计", true, atlasPosition.extend({ country_id: id, good_id: id }),
@@ -201,6 +210,8 @@ export const operations: Readonly<Record<string, Operation>> = {
   seat_submit_political: operation(seat, "按实收议事通知和委托提交结构化动作", false,
     z.strictObject({ message_id: hash, request_id: id, grant: id, input: politicalInputSchema, model_source: modelSourceSchema.optional() }),
     (r, t, a) => r.submitPolitical(t, { ...a, input: a.input as PoliticalInput } as Parameters<CampaignRuntime["submitPolitical"]>[1])),
+  gm_query_seat_identities: operation(gm, "核对在任人物、代表范围、执行权源、操作者和待登记席号", true,
+    atBranch, (r, t, a) => r.querySeatIdentities(t, a.branch)),
   gm_query_government: operation(all, "按世界节点读取获准的政府编制", true, govPosition, (r, t, a) => r.queryGovernment(t, a)),
   gm_query_personnel: operation(gm, "按历史节点核对岗位、人力、任期和指定议题的人物证据", true,
     govPosition.extend({ country: id, person: id.optional(), issue: id.optional() }), (r,t,a) => r.queryPersonnel(t,a)),

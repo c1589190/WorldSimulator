@@ -46,6 +46,8 @@ export interface TransportDispatchGrant {
 }
 
 export interface CampaignSettings {
+  /** 旧档省略此项；审签迁移后的规则同时保留在分支的政府登记里。 */
+  readonly identity_policy?: "person";
   readonly regions?: import("./regions.js").RegionalRoster;
   readonly seats: readonly DecisionSeat[];
   readonly scopes: readonly VisibilityScope[];
@@ -109,6 +111,8 @@ export interface IntelEntry {
 export type GovernmentSnapshot = NonNullable<CanonicalWorldSnapshot["government"]>["countries"][string];
 
 export interface GovernmentDisclosure {
+  readonly representation?: Pick<NonNullable<NonNullable<GovernmentSnapshot["nodes"][string]["access"]>["representation"]>,
+    "kind" | "subject" | "from" | "until" | "source">;
   readonly country: Id;
   readonly date: string;
   readonly node_hash: string;
@@ -356,6 +360,7 @@ export interface DecisionModelSource {
 export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative" | "government" | "political" | "authority" | "activity";
 
 export interface PoliticalAgenda {
+  readonly identity?: PoliticalIdentity;
   readonly id: Id;
   readonly country?: Id;
   readonly actor: Id;

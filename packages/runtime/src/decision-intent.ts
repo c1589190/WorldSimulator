@@ -16,6 +16,24 @@ export function explicitRateHold(item: SubmissionItem): boolean {
   return /^(?:维持|保持)(?:[A-Z]{2,5})?(?:现行|当前)?(?:月度?|年度?)?(?:政策)?利率(?:为|在)?(?:policy_rate=)?(?:\d+(?:\.\d+)?[%％]?)?(?:[（(]约?合?年化\d+(?:\.\d+)?[%％][）)])?不变(?:[，,。](?:本回合|本期|本月)?暂?不调整)?[。.]?$/u.test(text);
 }
 
+/** 维持的政策不能由预检样例或转译补值。冲突留给决策人澄清。 */
+export function policyHold(item: SubmissionItem, operation: string | undefined = item.structured?.op_type) {
+  if (operation !== "SetPolicyRate" && operation !== "SetTaxRates" && operation !== "SetTariff" && operation !== "UpdateBudgetLine")
+    return false;
+  if (item.intent?.kind === "maintain" || item.intent?.kind === "stance") return true;
+  const target = operation === "SetPolicyRate" ? /利率|准备金率|policy_rate|interest rate/iu :
+    operation === "SetTaxRates" ? /税负|税率|所得税|利润税|税制|税收|tax rate|corporate_profit_tax/iu :
+    operation === "SetTariff" ? /关税|tariff/iu : /预算|支出上限|budget/iu;
+  const hold = /(?:不|未|勿|无意|无需|拒绝|停止|暂停)(?:再|作出|予以|进行)?(?:调整|改变|变动|修改|下调|上调|调高|调低|提高|降低|加息|降息)|不变|照旧|unchanged|no change|do not (?:raise|lower|change)/iu;
+  return item.raw_order.split(/[。！？；;，,\n]|同时|另行|但(?:是)?/u).some(part => {
+    const index = part.search(target);
+    if (index < 0) return false;
+    if (hold.test(part)) return true;
+    return /(?:维持|保持|沿用)(?:[A-Z]{2,5}|原|当前|现行|既有|原定|原有|本国|月度?|年度?|中央银行|央行|企业|个人|的|政策|现有|公司|各项)*$/u
+      .test(part.slice(0,index).replace(/\s+/gu,""));
+  });
+}
+
 /** Independent suggestion for the host. Never overwrite the seat's original text or classification. */
 export function suggestDecisionIntent(item: SubmissionItem): DecisionIntent {
   const basis = item.raw_order.trim();

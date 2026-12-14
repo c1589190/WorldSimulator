@@ -90,7 +90,7 @@ export class RuntimeMcpClient {
         const code = typeof value?.code === "string" && /^ERR_[A-Z_]+$/u.test(value.code) ? value.code : "ERR_MCP_TOOL";
         throw new RuntimeMcpError(tool, code);
       }
-      if (tool === "gm_map_image") {
+      if (tool === "gm_map_image" || tool === "gm_scenario_map" && reply.content.length > 1) {
         const image = reply.content[1];
         if (image?.type !== "image" || image.mimeType !== "image/png") throw new RuntimeMcpError(tool,"ERR_MCP_RESPONSE");
         return { ...value,png_base64:image.data };

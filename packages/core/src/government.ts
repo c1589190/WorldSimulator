@@ -11,7 +11,22 @@ export type GovernmentNodeKind = "institution" | "body" | "office" | "unit";
 export type GovernmentView = "accounts" | "forces" | "logistics" | "mandates" | "intel" | "sna" | "map" | "capacity";
 export type PoliticalRole = "propose" | "vote" | "approve" | "countersign" | "supervise" | "execute";
 
+/** 仅适用于受任代表的组织席，任职变更不会自动转交原代表资格。 */
+export interface SeatRepresentation {
+  seat_id: Id;
+  appointment: Id;
+  kind: "manager" | "shareholder" | "delegate" | "political";
+  subject: Id;
+  from: string;
+  until?: string;
+  source: string;
+  political_grant_ids?: Id[];
+}
+
 export interface GovernmentSeatAccess {
+  /** 未指定时沿用旧档的账户视角。 */
+  read_actor_ids?: Id[];
+  representation?: SeatRepresentation;
   actor_ids: Id[];
   mandate_ids: Id[];
   query_views: GovernmentView[];
@@ -155,6 +170,7 @@ export interface Government {
 }
 
 export interface GovernmentRegister {
+  identity_policy?: "person";
   templates: Record<Id, GovernmentTemplate>;
   countries: Record<Id, Government>;
 }
@@ -181,6 +197,7 @@ export type GovernmentEffect =
   | { kind: "set_state_holding"; org_id: Id | null };
 
 export type GovernmentOperation = GovernmentEffect
+  | { kind: "require_person_seats" }
   | { kind: "put_template"; template: GovernmentTemplate }
   | { kind: "use_template"; template: Id; version: number }
   | { kind: "set_legacy_seats"; seats: Id[] }

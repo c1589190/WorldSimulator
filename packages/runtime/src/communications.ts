@@ -1,7 +1,7 @@
-import { canonicalizeJson, effectiveGrants, type Id } from "@worldsim/core";
+import { canonicalizeJson, type Id } from "@worldsim/core";
 import type { DeliveryDraft, DeliveryKind, DeliveryPayload, SeatLetter, SeatMessage, TimelineNode, VisibilityScope } from "./contracts.js";
 import { CampaignStore, digest, type Row } from "./store.js";
-import { actorFromSeat, politicalSeats } from "./government-seats.js";
+import { actorFromSeat, politicalSeats, representedGrants, type PoliticalSeat } from "./government-seats.js";
 import { agendaFor } from "./political-workspace.js";
 import { RuntimeError } from "./visibility.js";
 
@@ -16,6 +16,19 @@ export function audience(binding: Row): Audience {
   const seat = String(binding.seat);
   return { branch, seat, participant: String(binding.participant ??
     digest([branch, seat, binding.operator_type, binding.operator_id])) };
+}
+
+export function participantFor(branch: Id, seat: Id, political: PoliticalSeat, operatorType: Id, operator: Id) {
+  const rep = political.representation;
+  return digest([branch, seat, political.person, operatorType, operator,
+    ...(rep ? [political.country, political.office, political.appointment, rep.kind, rep.subject] : [])]);
+}
+
+export function matchesBinding(binding: Row, office: PoliticalSeat | undefined, strict: boolean): boolean {
+  if (!office) return !strict && !binding.political_appointment;
+  return binding.political_appointment === office.appointment && binding.political_person === office.person &&
+    binding.political_office === office.office && (strict || binding.operator_type === office.mode) &&
+    binding.participant === participantFor(String(binding.branch), String(binding.seat), office, String(binding.operator_type), String(binding.operator_id));
 }
 
 interface DraftInput extends Audience {
@@ -122,14 +135,18 @@ export class Communications {
   }
 
   scope(seat: Id, branch: Id): string {
-    const scope = this.store.settings(branch).scopes.find(item => item.seat_id === seat) ?? null;
-    return this.scopeAt(seat, this.store.head(branch), scope);
+    const head = this.store.head(branch);
+    const scope = this.store.settings(head && { ...head, branch }).scopes.find(item => item.seat_id === seat) ?? null;
+    return this.scopeAt(seat, head, scope);
   }
 
   scopeAt(seat: Id, node: TimelineNode | undefined, scope: VisibilityScope | null): string {
     const government = politicalSeats(node).find(item => item.seat.seat_id === seat);
     const actor = actorFromSeat(node, seat);
-    if (node && actor) return digest([scope, effectiveGrants(node.snapshot, actor.id, node.sim_date).map(grant => grant.id).sort()]);
+    const grants = node && actor ? representedGrants(node, actor.id).map(grant => grant.id).sort() : [];
+    if (government?.representation) return digest([scope, government.visible_nodes, government.representation.kind,
+      government.representation.subject, government.person, government.appointment, grants]);
+    if (node && actor) return digest([scope, grants]);
     return digest(government ? [scope, government.visible_nodes] : scope);
   }
 
@@ -217,13 +234,18 @@ export class Communications {
     const { branch, seat, participant } = audience(row);
     const binding = this.binding(branch, seat);
     const correction = row.kind === "correction";
-    if ((!correction && (!binding || audience(binding).participant !== participant ||
-      binding.session_epoch !== row.binding_epoch)) || row.scope_digest !== this.scope(seat, branch)) {
+    const head = this.store.head(branch);
+    const settings = this.store.settings(head && { ...head, branch });
+    const strict = settings.identity_policy === "person";
+    const office = politicalSeats(head, strict).find(item => item.seat.seat_id === seat);
+    const scope = this.scopeAt(seat, head, settings.scopes.find(item => item.seat_id === seat) ?? null);
+    if ((!correction && (!binding || ((strict || office?.representation || binding.political_appointment) &&
+      !matchesBinding(binding, office, strict)) || audience(binding).participant !== participant ||
+      binding.session_epoch !== row.binding_epoch)) || row.scope_digest !== scope) {
       throw new RuntimeError("ERR_STALE_DRAFT");
     }
     if (row.kind === "political") {
       const agenda = draft(row).payload.political;
-      const head = this.store.head(branch);
       if (!head || !agenda || !this.store.hasAncestor(head.node_hash, String(row.base_hash)) ||
         agendaFor(head, agenda.actor, agenda.id)?.fingerprint !== agenda.fingerprint) {
         throw new RuntimeError("ERR_STALE_DRAFT");

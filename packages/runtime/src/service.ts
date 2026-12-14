@@ -3,7 +3,7 @@ import { activeSettlementVersions, archiveResult, clearTrials, loadTrial, matche
 import { statSync } from "node:fs";
 import {
   activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, compactWorld, copyWorld,
-  effectiveGrants, mergeMapTopology, personnelHistory, politicalCaseStatus, staffingReport, simulateTurn, strategicCapacity,
+  mergeMapTopology, personnelHistory, politicalCaseStatus, staffingReport, simulateTurn, strategicCapacity,
   type CanonicalWorldSnapshot, type GovernmentChange, type OpeningAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type MapEditChange, type TurnOptions, type TurnPreview, type WorldCommand,
   type EffectiveTradeAgreement, type TradeAgreementTerms,
   DependencyError, dependencyOrder,
@@ -31,13 +31,16 @@ import { projectTransport, transportPage, type TransportQuery } from "./transpor
 import { estimateCorridor, projectSupplyMap, transportNetwork, type SupplyMapQuery, type TransportMapQuery } from "./transport-network.js";
 import { capacityCatalog, capacitySnapshot } from "./ledger-projection.js";
 import { currenciesAt, settlementsAt } from "./currency-view.js";
+import { formationView, type FormationQuery } from "./formation-projection.js";
+import type { FormationChange, FormationExportQuery } from "./formation-schema.js";
+import { evaluateFormations, exportFormations, previousFormationReceipt, publishFormations, reviewFormations } from "./formation-workspace.js";
 import { populationRows } from "./population.js";
 import { createBriefing, ErrorProjector, projectFacts, RuntimeError } from "./visibility.js";
 import { CampaignStore, digest, newToken, tokenHash, type Row } from "./store.js";
 import { receiptHead, receiptPage, type ReceiptQuery } from "./receipt-page.js";
 import { beginHostRun, hostPhases, hostQuestions, hostWithdrawals, inboxState, type HostCursor, type HostEventResult, type HostRun } from "./host-events.js";
-import { Communications, audience as bindingAudience, type Audience, type DraftVersion } from "./communications.js";
-import { actorFromSeat, actorSeatId, governmentProjection, politicalSeats, type PoliticalSeat } from "./government-seats.js";
+import { Communications, audience as bindingAudience, matchesBinding, participantFor, type Audience, type DraftVersion } from "./communications.js";
+import { actorFromSeat, actorSeatId, governmentProjection, politicalSeats, representedGrants, type PoliticalSeat } from "./government-seats.js";
 import { GovernmentWorkspace, type GovernmentDraftRef, type GovernmentPosition } from "./government-workspace.js";
 import { agendaFor, PoliticalWorkspace, type PoliticalSubmission } from "./political-workspace.js";
 import { transportActivity } from "./transport-activity.js";
@@ -195,6 +198,7 @@ function validateMeasurements(measurements?: WorkbenchMeasurements) {
 }
 
 function validateSettings(settings: CampaignSettings, world: CanonicalWorldSnapshot): void {
+  if (settings.identity_policy !== undefined && settings.identity_policy !== "person") throw new RuntimeError("ERR_INVALID_INPUT");
   validateMeasurements(settings.measurements);
   if (settings.economy_rules_version !== undefined) {
     requireId(settings.economy_rules_version);
@@ -529,14 +533,12 @@ export class CampaignRuntime {
     return row;
   }
 
-  #liveBinding(row: Row): boolean {
-    const branch = String(row.branch);
-    if (row.political_appointment === null || row.political_appointment === undefined) {
-      return this.#store.settings(branch).seats.some(seat => seat.seat_id === row.seat);
-    }
-    const current = politicalSeats(this.#store.head(branch)).find(item => item.seat.seat_id === row.seat);
-    return current?.appointment === row.political_appointment && current?.person === row.political_person &&
-      current?.mode === row.operator_type;
+  #liveBinding(row: Row, head = this.#store.head(String(row.branch)),
+    settings = this.#store.settings(head && { ...head, branch: String(row.branch) })): boolean {
+    if (!settings.seats.some(seat => seat.seat_id === row.seat)) return false;
+    const strict = settings.identity_policy === "person";
+    const current = politicalSeats(head, strict).find(item => item.seat.seat_id === row.seat);
+    return matchesBinding(row, current, strict);
   }
 
 
@@ -573,6 +575,17 @@ export class CampaignRuntime {
       const token = newToken();
       this.#store.run("INSERT INTO credentials VALUES(?, 'spectator')", tokenHash(token));
       return token;
+    });
+  }
+
+  /** 续跑沿用本库根节点。独立导入时根节点可以是另一个剧本的任意期末。 */
+  campaignOpening(host: string): { world: CanonicalWorldSnapshot; date: string; settings: CampaignSettings; state_hash: string } {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const root = this.#store.row("SELECT node_hash FROM timeline_nodes WHERE parent_hash IS NULL LIMIT 1");
+      if (!root) throw new RuntimeError("ERR_WORKFLOW");
+      const node = this.#store.lookupNode(String(root.node_hash))!;
+      return {world:node.snapshot,date:node.sim_date,settings:this.#store.settings(),state_hash:node.state_hash};
     });
   }
 
@@ -634,21 +647,31 @@ export class CampaignRuntime {
     if (!["human", "ai_agent", "caretaker"].includes(operatorType)) throw new RuntimeError("ERR_INVALID_INPUT");
     return this.#mutate(() => {
       this.#host(host);
-      this.#mustHead(branch);
+      const base = this.#mustHead(branch);
       const settings = this.#store.settings(branch);
       if (!regionalIds(settings).has(seat) && !settings.seats.some(config => config.seat_id === seat && config.tier === 2)) {
         throw new RuntimeError("ERR_SCOPE");
       }
-      const political = politicalSeats(this.#mustHead(branch)).find(item => item.seat.seat_id === seat);
-      const actor = actorFromSeat(this.#mustHead(branch), seat);
-      if ((political && political.mode !== operatorType) || (actor && actor.mode !== operatorType)) throw new RuntimeError("ERR_SCOPE");
+      const strict = settings.identity_policy === "person";
+      const political = politicalSeats(base, strict).find(item => item.seat.seat_id === seat);
+      const actor = actorFromSeat(base, seat);
+      if (strict ? !political : (political && political.mode !== operatorType) || (actor && actor.mode !== operatorType)) {
+        throw new RuntimeError("ERR_SCOPE");
+      }
       const old = this.#communication.binding(branch, seat);
       const result = this.#rotateSeat(branch, seat, operator, operatorType, this.#now(), political);
       const target = bindingAudience(this.#communication.binding(branch, seat)!);
+      const same = old && bindingAudience(old).participant === target.participant;
+      const prior = same && this.#store.row(`SELECT kind FROM delivery_drafts WHERE branch=? AND seat=? AND participant=?
+        AND kind IN ('invitation','handover') ORDER BY rowid DESC LIMIT 1`, branch, seat, target.participant);
+      const renew = prior && !this.#communication.known(target).some(({ message, scope }) =>
+        (message.kind === "invitation" || message.kind === "handover") && scope === this.#communication.scope(seat, branch));
       this.#communication.invalidate("branch=? AND seat=? AND kind!='correction'", branch, seat);
-      if ((!old && (branch !== "main" || political || actor)) || (old && bindingAudience(old).participant !== target.participant)) {
+      if (renew) {
+        this.#communication.add({ ...target, kind: prior.kind === "handover" ? "handover" : "invitation", base: base.node_hash,
+          payload: political ? { government: this.#governmentDisclosure(base, political) } : {} });
+      } else if ((!old && (branch !== "main" || political || actor)) || (old && !same)) {
         const kind = old ? "handover" : "invitation";
-        const base = this.#mustHead(branch);
         const transportInherited = old ? this.#communication.transportPublications(bindingAudience(old)).map(item => item.message) : [];
         const inherited = old ? this.#communication.known(bindingAudience(old)).filter(({ message, scope }) =>
           scope === this.#communication.scope(seat, branch) && (message.kind === "briefing" || message.kind === "receipt") &&
@@ -699,7 +722,7 @@ export class CampaignRuntime {
       branch, seat, operatorType, operator, tokenHash(token), epoch, when);
     const inboxToken = newToken();
     if (political) {
-      const participant = digest([branch, seat, political.person, operatorType, operator]);
+      const participant = participantFor(branch, seat, political, operatorType, operator);
       this.#store.run("INSERT INTO government_binding_subjects VALUES(?,?,?,?,?)", tokenHash(token),
         political.person, political.appointment, political.office, participant);
       this.#store.run("INSERT INTO participant_inbox_credentials VALUES(?,?,?,?)", tokenHash(token), branch, seat, participant);
@@ -948,7 +971,10 @@ export class CampaignRuntime {
 
   #governmentDisclosure(node: TimelineNode, political: PoliticalSeat): GovernmentDisclosure {
     const government = node.snapshot.government!.countries[political.country]!;
+    const rep = political.representation;
     return { country: political.country, date: node.sim_date, node_hash: node.node_hash,
+      ...(rep ? { representation: { kind: rep.kind, subject: rep.subject, from: rep.from, source: rep.source,
+        ...(rep.until && { until: rep.until }) } } : {}),
       government: governmentProjection(government, political.visible_nodes) };
   }
 
@@ -973,6 +999,49 @@ export class CampaignRuntime {
         payload.receipt?.node_hash ?? payload.government?.node_hash;
       if (hash) return this.#store.lookupNode(hash);
     }
+  }
+
+  /** 主持核对当前分支。旧档的原始席号只用于提示仍需登记的代表。 */
+  querySeatIdentities(host: string, branch: Id) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const head = this.#mustHead(branch);
+      const settings = this.#store.settings(head);
+      const strict = settings.identity_policy === "person";
+      const seats = politicalSeats(head, strict).map(item => {
+        const government = head.snapshot.government!.countries[item.country]!;
+        const term = government.appointments[item.appointment]!;
+        const seat = item.seat;
+        const binding = this.#communication.binding(branch, seat.seat_id);
+        const operator = binding && matchesBinding(binding, item, strict)
+          ? { id: String(binding.operator_id), type: String(binding.operator_type) } : null;
+        const actor = actorFromSeat(head, seat.seat_id);
+        return {
+          seat_id: seat.seat_id, mode:item.mode, country: item.country, office: item.office, title: government.nodes[item.office]!.name,
+          person: item.person, name: government.people[item.person]!.name, appointment: term.id, kind: term.kind,
+          from: term.from, until: term.until ?? null, powers: term.powers ?? [], representation: item.representation ?? null,
+          read_actor_ids: item.scope.owned_actor_ids, query_views: item.scope.allowed_query_views, actor_ids: seat.actor_ids,
+          mandate_ids: seat.mandate_ids, mandates: seat.mandate_ids.map(id => {
+            const { principal_id, agent_id, action, target_ref } = head.snapshot.mandates[id]!;
+            return { id, principal_id, agent_id, action, target_ref };
+          }),
+          political_grant_ids: actor ? representedGrants(head, actor.id).map(grant => grant.id) : [],
+          operator,
+        };
+      }).sort((a, b) => a.seat_id.localeCompare(b.seat_id));
+      const missing = new Set(this.#store.settings().seats.filter(seat => seat.tier === 2).map(seat => seat.seat_id));
+      for (const actor of Object.values(head.snapshot.politics?.actors ?? {})) {
+        if (actor.mode !== "rule") missing.add(actorSeatId(actor.id));
+      }
+      for (const government of Object.values(head.snapshot.government?.countries ?? {})) {
+        for (const office of Object.values(government.nodes)) {
+          if (!office.retired && office.access?.representation) missing.add(office.access.representation.seat_id);
+        }
+      }
+      for (const row of seats) missing.delete(row.seat_id);
+      return { branch, node_hash: head.node_hash, date: head.sim_date, policy: strict ? "person" as const : "legacy" as const,
+        seats, unrepresented: [...missing].sort() };
+    });
   }
 
   queryGovernment(token: string, position: GovernmentPosition) {
@@ -1092,16 +1161,20 @@ export class CampaignRuntime {
         }
         memberNames.set(country, entries);
       }
+      const head = this.#mustHead(position.branch);
+      const settings = this.#store.settings({ ...head, branch: position.branch });
       return { audience: role, branch: position.branch, node_hash: at.node_hash, date: at.sim_date,
         ...(role === "host" && at.snapshot.support && { support: at.snapshot.support }),
         member_names: Object.fromEntries([...memberNames].map(([id, entries]) => [id, Object.fromEntries(entries)])),
-        head: this.#mustHead(position.branch).node_hash === at.node_hash, politics: visible ?? null, payments: this.#operations(at).flatMap(entry => {
+        head: head.node_hash === at.node_hash, politics: visible ?? null, payments: this.#operations(at).flatMap(entry => {
           if (!entry.mandate_id?.startsWith("allocation/") || entry.op_type !== "TransferMoney") return [];
           return [{ id: entry.op_id, mandate: entry.mandate_id, recipient: String(entry.payload.recipient),
             amount: Number(entry.payload.applied_qty), tick: entry.tick }];
         }),
-        ...(role === "host" ? { adjudication_enabled: Boolean(this.#docket.config(position.branch)), bound_actors: Object.values(state?.actors ?? {}).filter(actor =>
-          this.#communication.binding(position.branch, actorSeatId(actor.id))).map(actor => actor.id) } : {}) };
+        ...(role === "host" ? { adjudication_enabled: Boolean(this.#docket.config(position.branch)), bound_actors: Object.values(state?.actors ?? {}).filter(actor => {
+          const binding = this.#communication.binding(position.branch, actorSeatId(actor.id));
+          return binding && this.#liveBinding(binding, head, settings);
+        }).map(actor => actor.id) } : {}) };
     });
   }
 
@@ -1118,7 +1191,7 @@ export class CampaignRuntime {
   }
 
   #regionalCycle(branch: Id, head: TimelineNode) {
-    if (!this.#store.settings().regions) return null;
+    if (!this.#store.settings({ ...head, branch }).regions) return null;
     const current = this.#store.currentRegion(branch,head.node_hash);
     if (!current && this.#store.priorRegion(head.node_hash)?.request.enabled !== false) {
       throw new RuntimeError("ERR_REVIEW_REQUIRED","请在活动前核准大区名单和代管范围");
@@ -1131,6 +1204,7 @@ export class CampaignRuntime {
       this.#host(host);
       const { branch } = request;
       const head = this.#adjudicationHead(branch);
+      if (this.#store.settings(head).identity_policy === "person") throw new RuntimeError("ERR_SCOPE","具名分支须按人物和有效任期登记委托");
       const plan = decideRegions(this.#store,head,request,this.#now());
       if (this.#store.currentRegion(branch,head.node_hash)) return plan;
       const config = this.#docket.config(branch);
@@ -1504,9 +1578,9 @@ export class CampaignRuntime {
       const newSeats = politicalSeats(after).filter(item => item.country === country);
       for (const actor of Object.values(after.snapshot.politics?.actors ?? {})) {
         const binding = this.#communication.binding(branch, actorSeatId(actor.id));
-        if (!binding) continue;
-        const before = effectiveGrants(head.snapshot, actor.id, head.sim_date);
-        const current = effectiveGrants(after.snapshot, actor.id, after.sim_date);
+        if (!binding || !this.#liveBinding(binding)) continue;
+        const before = representedGrants(head, actor.id);
+        const current = representedGrants(after, actor.id);
         const gained = current.filter(grant => !before.some(previous => previous.id === grant.id));
         const lost = before.filter(grant => !current.some(next => next.id === grant.id));
         if (gained.length || lost.length) {
@@ -1519,6 +1593,9 @@ export class CampaignRuntime {
       const incumbent = after.snapshot.government?.countries[country] ?? null;
       const governmentChanged = canonicalizeJson(former) !== canonicalizeJson(incumbent);
       const knownSeats = new Set(governmentChanged ? oldSeats.map(item => item.seat.seat_id) : []);
+      if (head.snapshot.government?.identity_policy !== after.snapshot.government?.identity_policy) {
+        for (const seat of this.#store.settings(head).seats) knownSeats.add(seat.seat_id);
+      }
       for (const seat of incumbent?.legacy_seats ?? []) {
         if (!former?.legacy_seats.includes(seat)) knownSeats.add(seat);
       }
@@ -1794,12 +1871,14 @@ export class CampaignRuntime {
 
   #budgetProposer(head: TimelineNode, seat: Id) {
     const actor = actorFromSeat(head, seat);
-    if (actor && effectiveGrants(head.snapshot, actor.id, head.sim_date)
+    if (actor && representedGrants(head, actor.id)
       .some(grant => grant.permissions.includes("propose") && !grant.matter && grant.jurisdiction === actor.jurisdiction)) {
       const country = head.snapshot.politics?.jurisdictions[actor.jurisdiction]?.country;
       if (country) return { country, proposer: actor.id };
     }
     const office = politicalSeats(head).find(item => item.seat.seat_id === seat);
+    const term = office && head.snapshot.government?.countries[office.country]?.appointments[office.appointment];
+    if (term?.kind === "acting" && !term.powers?.includes("propose")) return;
     const powers = office && head.snapshot.government?.countries[office.country]?.powers;
     if (office && powers && Object.values(powers).some(power => power.node === office.office && power.role === "propose" &&
       power.subject === "fiscal-legislation" && (!power.from || power.from <= head.sim_date) && (!power.until || power.until > head.sim_date))) {
@@ -2219,7 +2298,8 @@ export class CampaignRuntime {
       const parties = command.op_type === "TransferMoney" || command.op_type === "TransferInventory" ||
         command.op_type === "ReserveCommitment" || command.op_type === "PayCommitment" || command.op_type === "ReleaseCommitment"
         ? [command.payload.recipient] : [];
-      if (parties.length && !knownAccounts.some(row => row.id === command.target_id)) return { status: "unpermitted_action",
+      const hiddenSource = parties.length > 0 && !knownAccounts.some(row => row.id === command.target_id);
+      if (hiddenSource && !packet.political_identity) return { status: "unpermitted_action",
         issues: [{ field: "target_id", issue: "付款或发货账户未出现在本席实发账目中" }] };
       const currencies = new Set(knownAccounts.flatMap(({ value }) => {
         const account = value as { currency?: string };
@@ -2272,6 +2352,17 @@ export class CampaignRuntime {
       if (funding && !Number.isFinite(funding.qty_times_limit_price)) issues.push({ field: "payload.qty", issue: "数量与限价的乘积超出数值范围" });
       const account = knownAccounts.find(row => row.id === command.target_id)?.value as { cash?: number; currency?: Id } | undefined;
       const warnings: string[] = [];
+      if (hiddenSource) warnings.push("本席仅获发相应执行授权，未获发付款或发货账户的账目，余额和库存由正式结算核对。");
+      let current:Record<string,unknown> | undefined;
+      if (command.op_type === "SetPolicyRate" || command.op_type === "SetTaxRates") {
+        // 只披露本席已经获发国库账目的国家、所申请的具体字段。赋值始终具有业务含义。
+        const regime = this.#store.lookupNode(base)?.snapshot.state_economy?.[command.target_id];
+        if (regime?.budget && knownAccounts.some(row => row.id === regime.budget!.treasury_id)) {
+          const actual = command.op_type === "SetPolicyRate" ? regime.central_bank : regime.tax_code;
+          current = Object.fromEntries(Object.keys(command.payload).map(key => [key,Reflect.get(actual,key) ?? null]));
+        }
+        if (Object.values(command.payload).includes(0)) warnings.push("零值会将相应政策改为零。维持现状请使用 maintain 并去掉 structured。");
+      }
       if (funding && funding.qty_times_limit_price > funding.monthly_cap) {
         warnings.push("按限价买足目标数量的金额高于月度科目总上限。实际成交可能受资金或供给限制。");
       }
@@ -2286,7 +2377,7 @@ export class CampaignRuntime {
         warnings.push("请求超过本席实发时的现金余额。支付与融资由正式结算确定。");
       }
       return { base_node_hash: base, status: issues.length ? "invalid_fields" : "ready_for_review", command, issues,
-        warnings, mandate_ids: grants.map(row => row.id), currency, good_unit: knownUnit,
+        warnings, mandate_ids: grants.map(row => row.id), currency, good_unit: knownUnit, ...(current && { current }),
         ...(funding && Number.isFinite(funding.qty_times_limit_price) ? { funding } : {}) };
     });
   }
@@ -2868,6 +2959,61 @@ export class CampaignRuntime {
     });
   }
 
+  queryFormations(token: string, query: FormationQuery) {
+    return this.#store.transaction(() => {
+      const access = this.#ledgerContext(token, query.branch, query.node_hash);
+      const settings = this.#store.settings(query.branch);
+      if (access.role === "spectator" && !settings.spectators_enabled) throw new RuntimeError("ERR_SCOPE");
+      const prior = query.compare_node_hash ? this.#ledgerContext(token, query.branch, query.compare_node_hash) : undefined;
+      return formationView(access, query, settings.measurements?.good_units, prior);
+    });
+  }
+
+  exportFormations(host: string, query: FormationExportQuery) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      const node = query.node_hash ? this.#readAncestor(query.branch, query.node_hash) : this.#mustHead(query.branch);
+      return exportFormations(node, query);
+    });
+  }
+
+  #formationReview(change: FormationChange) {
+    const base = this.#mustHead(change.branch);
+    const plan = this.#plan(change.branch);
+    if ((plan && plan.state !== "preparing") || this.#politicalWindow(change.branch) ||
+      this.#store.row("SELECT 1 FROM activity_rounds WHERE branch=? AND state='open'", change.branch)) {
+      throw new RuntimeError("ERR_WORKFLOW", "仅可在轮次间或锁定前校订编制");
+    }
+    return { base, plan, review: reviewFormations(base, change, this.#mapApprovalContext(change.branch, plan)) };
+  }
+
+  previewFormationChange(host: string, change: FormationChange) {
+    return this.#store.transaction(() => {
+      this.#host(host);
+      return this.#formationReview(change).review.preview;
+    });
+  }
+
+  commitFormationChange(host: string, change: FormationChange, approval: string) {
+    return this.#mutate(() => {
+      this.#host(host);
+      const previous = previousFormationReceipt(this.#store, change, approval);
+      if (previous) return previous;
+      const { base, plan, review } = this.#formationReview(change);
+      const receipt = publishFormations(this.#store, base, change, approval, review, this.#now());
+      if (receipt.unchanged) return receipt;
+      savePeriod(this.#store, receipt.node_hash, this.#economicWindow(base));
+      this.#carry(base, change.branch, receipt.node_hash);
+      if (plan) {
+        const id = String(plan.round_id);
+        this.#store.run("UPDATE round_preparations SET base_hash=? WHERE round_id=?", receipt.node_hash, id);
+        this.#communication.invalidate("round_id=?", id);
+        this.#createRoundDrafts(this.#preparation(this.#plan(change.branch)!));
+      }
+      return receipt;
+    });
+  }
+
   populationView(token: string, branch: Id, country: Id, nodeHash?: string): PopulationView {
     return this.#store.transaction(() => {
       const { node, scope, packet } = this.#ledgerContext(token, branch, nodeHash);
@@ -3264,12 +3410,24 @@ export class CampaignRuntime {
         ]));
         if (decision.model_source.message_ids.some(id => !issued.has(id))) throw new RuntimeError("ERR_SCOPE");
       }
-      const political = politicalSeats(this.#mustHead(decision.branch)).find(item => item.seat.seat_id === decision.seat_id);
+      const head = this.#mustHead(decision.branch);
+      const political = politicalSeats(head).find(item => item.seat.seat_id === decision.seat_id);
       if (political) {
         const declared = decision.political_identity;
         const current = this.#politicalIdentity(political);
         if (!declared || declared.office !== current.office || declared.person !== current.person ||
           declared.appointment !== current.appointment) throw new RuntimeError("ERR_SCOPE");
+        if (political.representation || this.#store.settings(head).identity_policy === "person") {
+          for (const item of decision.items) {
+            const command = item.structured;
+            if (!command || (item.intent && item.intent.kind !== "execute")) continue;
+            if (!political.seat.mandate_ids.some(id => {
+              const grant = head.snapshot.mandates[id];
+              return grant && (!command.mandate_id || command.mandate_id === id) &&
+                grant.action === structuredCommandAction(command) && grant.target_ref === command.target_id;
+            })) throw new RuntimeError("ERR_SCOPE");
+          }
+        }
         if (declared.case_id !== undefined) {
           const packet = this.#readBriefing(binding);
           if (!packet.government?.government.cases?.[declared.case_id]) throw new RuntimeError("ERR_SCOPE");
@@ -3373,10 +3531,11 @@ export class CampaignRuntime {
   }
 
   #commandContext(branch: Id, roundId: string): CommandContext {
-    const configured = this.#store.settings(branch).seats;
-    const seats = Object.fromEntries(configured.flatMap(config => {
+    const head = this.#mustHead(branch);
+    const settings = this.#store.settings({ ...head, branch });
+    const seats = Object.fromEntries(settings.seats.flatMap(config => {
       const row = this.#communication.binding(branch, config.seat_id);
-      if (!row || !this.#liveBinding(row)) return [];
+      if (!row || !this.#liveBinding(row, head, settings)) return [];
       return [[config.seat_id, { operator_id: String(row.operator_id), actor_ids: config.actor_ids, mandate_ids: config.mandate_ids }]];
     }));
     const scenarioEvents = this.#store.rows("SELECT * FROM scenario_events WHERE round_id=?", roundId);
@@ -3597,6 +3756,8 @@ export class CampaignRuntime {
           message.kind === "handover" && message.base_node_hash === head.node_hash);
         if (binding && (briefed || handover)) {
           const node = this.#store.lookupNode(nodeHash)!;
+          // 本期原单及凭据已留存。新节点的简报只能按发布日仍有效的任期投递。
+          if (binding.political_appointment && !this.#liveBinding(binding, node)) continue;
           this.#communication.add({ ...bindingAudience(binding), kind: "receipt", base: nodeHash, round: roundId,
             payload: { receipt, decisions: receipt.decisions!,
               packet: this.#packet(node, { branch, base_node_hash: nodeHash, turn: node.snapshot.tick }, seat) } });
@@ -3879,9 +4040,18 @@ export class CampaignRuntime {
         continue;
       }
       if (amendment || government) {
-        snapshot = government ? applyGovernmentChange(snapshot, json(government, "change_json"),
-          government.period_start ? String(government.period_start) : null) :
-          applyOpeningAmendment(snapshot, json(amendment!, "amendment_json"));
+        if (government) snapshot = applyGovernmentChange(snapshot, json(government, "change_json"),
+          government.period_start ? String(government.period_start) : null);
+        else {
+          const record = json<OpeningAmendment | { kind: "formation"; change: FormationChange }>(amendment!, "amendment_json");
+          if (record.kind === "formation") {
+            const result = evaluateFormations(snapshot, record.change);
+            if (!result.snapshot || record.change.base_node_hash !== node.parent_node_hash || record.change.branch !== node.branch) {
+              throw new Error("编制修订重放失败 " + node.node_hash);
+            }
+            snapshot = result.snapshot;
+          } else snapshot = applyOpeningAmendment(snapshot, record);
+        }
         if (digest(snapshot) !== node.state_hash || canonicalizeJson(snapshot) !== canonicalizeJson(node.snapshot)) {
           throw new Error("期初修订重放摘要不一致 " + node.node_hash);
         }

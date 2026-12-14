@@ -8,6 +8,9 @@
 - [持续开发计划与交接入口](./reviews/continuous-development-plan.md) 记录下一项任务、依赖、验收证据和限制。
 - [A01 独立主持盲测](reviews/a01-blind.md) 汇总空目录阻断和已有世界的两组验证。
 - [A02 至 A04 地图与建局验收](reviews/a02-a04-authoring.md) 记录空白建局到交单、发布、移交和两份未映射回函。
+- [A05 两次独立建局盲测](reviews/a05-blind.md) 记录真实模型首月结果、耗时、政策冲突及实付反例。
+- [B01 人物与代表](reviews/b01-identity.md) 说明 1936 名册、组织委托、旧档迁移和操作者接续。
+- [B02 编制与工作台](reviews/b02-formation-workspace.md) 提供浏览器、MCP、地图和节点对照。
 - [B07 融资与十年经济审计](reviews/b07-economy-audit.md) 区分债务限额、实际流拍、企业周转和长期核销。
 
 ## 当前推荐使用指南

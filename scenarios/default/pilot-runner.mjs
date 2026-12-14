@@ -36,6 +36,7 @@ import {
 } from "@worldsim/decision-agent";
 import { CampaignRuntime, regionalRosterSchema, RuntimeMcpClient, createRuntimeServer, readMapSubstrate, runtimeMcpUrl } from "@worldsim/runtime";
 import { readBaseline } from "./baseline.mjs";
+import { personOpening } from "./decision-people.mjs";
 import { studioOpening, installedSubstrate } from "./scenario-studio.mjs";
 
 const { values } = parseArgs({
@@ -690,6 +691,15 @@ function openPilotRuntimeServer(runtime, host, agentContext, mounted) {
   });
 }
 
+async function existingOpening() {
+  const { host } = JSON.parse(await readFile(join(directory,"credentials.json"),"utf8"));
+  const dbPath = join(directory,"campaign.sqlite");
+  if (!existsSync(dbPath)) throw new Error("当前目录无可恢复的战役库");
+  const existing = new CampaignRuntime(dbPath);
+  try { return existing.campaignOpening(host); }
+  finally { existing.close(); }
+}
+
 async function runServeOnly(studio) {
   const dbPath = join(directory, "campaign.sqlite");
   const credsPath = join(directory, "credentials.json");
@@ -697,7 +707,7 @@ async function runServeOnly(studio) {
     throw new Error(`--serve-only 需要已存在的推演目录（缺少 campaign.sqlite 或 credentials.json）: ${directory}`);
   }
   const map = process.env.WORLDSIM_MAP_SUBSTRATE;
-  const mounted = studio?.mounted ?? (map ? readMapSubstrate(map) : undefined);
+  const mounted = studio?.mounted ?? (map ? readMapSubstrate(map) : installedSubstrate((await existingOpening()).world.overlay?.substrate_id));
   const { host } = JSON.parse(await readFile(credsPath, "utf8"));
   if (typeof host !== "string" || !host.trim()) {
     throw new Error(`无效的主持凭证文件: ${credsPath}`);
@@ -778,16 +788,23 @@ async function main() {
   if (imported?.settings?.economy_rules_version && imported.settings.economy_rules_version !== economyVersion) {
     throw new Error("请选择与节点一致的经济版本");
   }
-  const baseline = studio?.opening ?? (imported ? { profiles:{} } :
+  const stored = values.resume ? await existingOpening() : undefined;
+  const base = stored ?? studio?.opening ?? (imported ? { profiles:{} } :
     policy.regional ? regionalFixture() : policy.support ? supportFixture() : await readBaseline());
+  const baseline = !imported && !studio && !policy.offline && !policy.roster && !policy.personnel && !values.resume
+    ? personOpening(base) : base;
   const { date } = baseline;
   const settings = imported ? imported.settings : policy.roster ? { ...baseline.settings, regions: regionalRosterSchema.parse(JSON.parse(await readFile(policy.roster,"utf8"))) } : baseline.settings;
   policy.regions = settings.regions;
-  const world = imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy, policy.pressure) :
-    policy.fixture ? createPoliticalFixture(baseline.world) : baseline.world);
-  const profiles = { ...baseline.profiles, ...(policy.fixture && POLITICAL_FIXTURE.profiles),
+  const world = stored?.world ?? (imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy, policy.pressure) :
+    policy.fixture ? createPoliticalFixture(baseline.world) : baseline.world));
+  // Restoring a campaign cannot change the binding, credentials or endpoint via its role notes.
+  const savedProfiles = values.resume && existsSync(join(directory,"agent-profiles.json")) ?
+    Object.fromEntries(Object.entries(JSON.parse(await readFile(join(directory,"agent-profiles.json"),"utf8")))
+      .map(([id,{role,objective,model}]) => [id,{role,objective,...(model && {model})}])) : undefined;
+  const profiles = { ...(savedProfiles ?? baseline.profiles), ...(policy.fixture && POLITICAL_FIXTURE.profiles),
     ...(policy.personnel && personnelTrialProfiles(policy.verifiedDeputy, policy.pressure)) };
-  const openingHash = await canonicalStateHash(world);
+  const openingHash = stored?.state_hash ?? await canonicalStateHash(world);
   const mockServer = mockLlm ? startMockLlmServer() : undefined;
   let llmBaseUrl;
   let llmApiKey;
@@ -812,7 +829,7 @@ async function main() {
   const { apiFormat: gmApiFormat, stream: gmStream } = route(gmModel, { apiFormat: gmOverride });
 
   const map = process.env.WORLDSIM_MAP_SUBSTRATE;
-  const mounted = studio?.mounted ?? (map ? readMapSubstrate(map) : imported && installedSubstrate(world.overlay?.substrate_id));
+  const mounted = studio?.mounted ?? (map ? readMapSubstrate(map) : (imported || stored) && installedSubstrate(world.overlay?.substrate_id));
   if (mounted && mounted.substrate_id !== world.overlay?.substrate_id) throw new Error("底图与当前剧本不匹配");
 
   await mkdir(dirname(directory), { recursive: true });
@@ -864,10 +881,17 @@ async function main() {
     : undefined;
   const { server, close } = openPilotRuntimeServer(runtime, host, agentContext, mounted);
 
-  const atlasSeats = runtime.atlasView(host, "main").seats;
+  const identities = runtime.querySeatIdentities(host,"main");
+  const official = new Map(identities.seats.map(item => [item.seat_id,item]));
+  const strict = identities.policy === "person";
+  const atlasSeats = runtime.atlasView(host, "main").seats.filter(s => !strict || official.get(s.seat_id)?.mode === "ai_agent");
+  if (strict && identities.unrepresented.length) {
+    process.stderr.write("[pilot] 缺具名代表，未开放独立决策席 "+identities.unrepresented.join(", ")+"\n");
+  }
   const prefix = policy.regional ? "central:" : policy.support ? "support:" : "government:";
-  const allExecutiveSeats = atlasSeats.filter(s => s.seat_id.startsWith(prefix));
-  const aiCountrySet = new Set(allExecutiveSeats.map(s => s.seat_id.slice(prefix.length).split("/")[0]));
+  const allExecutiveSeats = atlasSeats.filter(s => strict ? official.get(s.seat_id)?.representation?.kind !== "political" : s.seat_id.startsWith(prefix));
+  const seatCountry = s => official.get(s.seat_id)?.country ?? s.seat_id.slice(prefix.length).split("/")[0];
+  const aiCountrySet = new Set(allExecutiveSeats.map(seatCountry));
   const gmManagedCountries = Object.keys(world.government?.countries ?? {})
     .filter(code => !aiCountrySet.has(code))
     .sort();
@@ -877,7 +901,7 @@ async function main() {
     : undefined;
 
   const selectedSeats = allExecutiveSeats.filter(s => {
-    const code = s.seat_id.slice(prefix.length).split("/")[0];
+    const code = seatCountry(s);
     return !countryFilter || (code && countryFilter.has(code));
   });
   if (selectedSeats.length === 0) throw new Error("未匹配到任何可执行国家席位");
@@ -886,8 +910,9 @@ async function main() {
   const seatOperators = {};
   const agentSeats = [];
   for (const seat of selectedSeats) {
-    const code = seat.seat_id.slice(prefix.length).split("/")[0];
-    const office = seat.seat_id.slice(prefix.length + code.length + 1);
+    const code = seatCountry(seat);
+    const person = official.get(seat.seat_id);
+    const office = person?.office ?? seat.seat_id.slice(prefix.length + code.length + 1);
     const operatorId = `pilot-agent/${seat.seat_id.replace(/\s+/gu, "_")}`;
     const token = resuming
       ? existingTokens?.[seat.seat_id]
@@ -895,7 +920,8 @@ async function main() {
     if (!token) throw new Error(`恢复模式缺少席位凭证: ${seat.seat_id}`);
     seatTokens[seat.seat_id] = token;
     seatOperators[seat.seat_id] = operatorId;
-    const baseProf = profiles[seat.seat_id] ?? { role: `${code} 行政首脑`, objective: "维护本国财政金融与供给稳定" };
+    const baseProf = profiles[seat.seat_id] ?? { role: person ? person.title+" · "+person.name : `${code} 行政首脑`,
+      objective: "在本人有效委托和职权范围内处理公务" };
     const over = normalizeSeatOverride(profileOverrides[seat.seat_id], mockLlm);
     agentSeats.push({
       id: seat.seat_id,
@@ -912,7 +938,7 @@ async function main() {
     const candidates = atlasSeats.filter(s => s.seat_id.startsWith("actor:"));
     const byCountry = new Map();
     for (const seat of candidates) {
-      const code = seat.seat_id.slice("actor:".length).split("/")[0];
+      const code = official.get(seat.seat_id)?.country ?? seat.seat_id.slice("actor:".length).split("/")[0];
       if (countryFilter && (!code || !countryFilter.has(code))) continue;
       const list = byCountry.get(code) ?? [];
       list.push(seat);
@@ -931,7 +957,9 @@ async function main() {
           : runtime.bindSeat(host, "main", seat.seat_id, `pilot-agent/${seat.seat_id.replace(/\s+/gu, "_")}`, "ai_agent").active_session_token;
         if (!token) continue;
         seatTokens[seat.seat_id] = token;
-        const baseProf = profiles[seat.seat_id] ?? { role: `${code} · ${actorKey}`, objective: "代表本政治主体参与本回合协商与动议" };
+        const person = official.get(seat.seat_id);
+        const baseProf = profiles[seat.seat_id] ?? { role: person ? person.name+" · "+person.title : `${code} · ${actorKey}`,
+          objective: "依本人判断，在当前受托范围内参与协商与动议" };
         const over = normalizeSeatOverride(profileOverrides[seat.seat_id], mockLlm);
         politicalAgentSeats.push({
           id: seat.seat_id,
@@ -1473,13 +1501,16 @@ async function main() {
     const answers = questions.flatMap(q => q.answers);
     if (policy.live) await replaceFile(join(directory, "answer-timing.json"), JSON.stringify(questions, null, 2) + "\n");
     const reportMd = [
-      studio ? "# " + studio.data.scenario.title + (mockLlm ? "（离线替身）" : " 多席推演") : policy.regional ? "# 1936 大区合成推演报告（离线模拟请求）" : "# 1936 默认世界多代理实跑报告",
+      studio ? "# " + studio.data.scenario.title + (mockLlm ? "（离线替身）" : " 多席推演") :
+        imported || startingTick > 0 || stored && stored.date !== "1936-01-01" ? "# 独立节点接续推演" + (mockLlm ? "（离线替身）" : "") :
+        policy.regional ? "# 1936 大区合成推演报告（离线模拟请求）" : "# 1936 默认世界多代理实跑报告",
       "",
       `- 输出目录: ${directory}`,
       ...(policy.live ? [`- 主持问答共 ${questions.length} 问，答复 ${answers.length} 份，进入模型 ${answers.filter(a=>a.first_confirmed).length} 份，活动交单前确认 ${answers.filter(a=>a.before_activity_submission).length} 份。详见 answer-timing.json。`] : []),
       `- 初始快照哈希: ${openingHash}`,
       ...(policy.enabled ? [`- 政治审签已启用，主持为 ${policy.actor}，${policy.personnel ? "三席人事试局" : policy.fixture ? "合成任免对照 " + policy.fixture : policy.support ? "合成支持对照 " + policy.support : policy.regional ? "合成大区对照 " + policy.regional : "由主持逐项确认"}`] : []),
       `- 参演国家 (${selectedCountries.length}): ${selectedCountries.join(", ")}`,
+      ...(strict ? ["- 需登记代表后方可开席的旧席号 "+(identities.unrepresented.join("、") || "无")] : []),
       `- GM 代管无席位国家 (${gmManagedCountries.length}): ${gmManagedCountries.join(", ") || "无"}`,
       policy.regions ? `- 常规活动名册共 ${allActivitySeats.length} 席，其中地方名额 ${regionalSeats.length} 席` : `- 常规活动轮启用席位数: ${allActivitySeats.length}（行政 ${agentSeats.length} + 政党/地方 ${politicalAgentSeats.length}）`,
       `- 模拟回合数: ${rounds}`,

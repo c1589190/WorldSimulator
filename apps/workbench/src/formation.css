@@ -1,0 +1,62 @@
+#country-military { container-type: inline-size; font-size: .84rem; line-height: 1.5; overflow-wrap: anywhere; }
+#country-military :is(input, select) { min-width: 0; max-width: 100%; padding: .34rem .45rem; }
+#country-military button { font-size: .8rem; padding: .34rem .57rem; }
+#country-military .country-force-columns { grid-template-columns: minmax(10rem, .44fr) minmax(0, 1fr); align-items: start; }
+#country-military .country-force-list { max-height: 32vh; overflow-y: auto; }
+.formation-heading { padding-bottom: .45rem; border-bottom: 1px solid var(--soft-line); }
+.formation-heading h3 { margin: 0; font-size: 1.05rem; font-weight: 630; }
+.formation-heading > span { color: var(--muted); margin-inline-end: auto; font-size: .77rem; }
+.formation-heading button:first-of-type { margin-inline-start: auto; }
+.formation-toolbar { margin-block-start: .63rem; }
+.formation-heading + .formation-message:not(:empty) { display: block; margin-block-start: .45rem; }
+.formation-message, .formation-note { color: var(--accent); }
+.formation-unit { min-width: 0; padding-inline-start: .68rem; border-left: 1px solid var(--soft-line); }
+.formation-unit-header strong { font-size: 1rem; line-height: 1.3; }
+.formation-unit-header span { font-variant-numeric: tabular-nums; color: var(--accent); }
+.formation-unit-header button { margin-inline-start: auto; }
+#country-military small { color: var(--muted); font-size: .75rem; }
+.formation-tabs { margin-block: .66rem .46rem; }
+.formation-tabs .formation-primary { margin-inline-start: auto; }
+#country-military .formation-primary { color: #182824; background: var(--accent); border-color: #d1ae69; font-weight: 640; }
+#country-military .formation-primary:hover:not(:disabled) { background: #f6d99d; }
+.formation-view { border: 1px solid var(--soft-line); border-radius: 5px; overflow: hidden; }
+.formation-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.4rem, .28fr) minmax(4.4rem, .28fr); align-items: center; padding: .31rem .62rem; gap: .25rem; text-align: right; font-variant-numeric: tabular-nums; }
+.formation-row > :first-child { text-align: left; }
+.formation-row + .formation-row { border-block-start: 1px solid #43504b88; }
+.formation-row.selected { background: #3a4338; box-shadow: inset 3px 0 var(--accent); color: #f5d697; }
+.formation-head { color: #c6d4c9; background: #32403f; font-size: .75rem; }
+.formation-tree { max-height: 32vh; overflow-y: auto; }
+.formation-indent { padding-inline-start: calc(var(--formation-depth) * .95rem); display: flex; align-items: center; min-width: 0; }
+#country-military .formation-tree button { padding: .15rem .25rem; border: 0; background: transparent; border-radius: 2px; text-align: start; }
+#country-military .formation-tree button:hover { text-decoration: underline; }
+.formation-tip, .formation-fold { display: inline-block; color: var(--muted); width: 1.22rem; text-align: center; flex-shrink: 0; }
+.formation-inspector { padding: .65rem .7rem; border-top: 1px solid var(--soft-line); background: #293735; }
+.formation-inspector small { margin-inline-start: .6rem; }
+.formation-inspector dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); margin: .5rem 0 0; gap: .3rem .67rem; }
+.formation-inspector dt { color: var(--muted); }
+.formation-inspector dd { margin: 0; }
+.formation-disclosure { margin-block-start: .56rem; }
+.formation-disclosure summary { color: var(--accent); cursor: pointer; }
+.formation-disclosure pre { white-space: pre-wrap; max-height: 13rem; overflow: auto; }
+.formation-directory { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem .2rem; margin-block-start: .6rem; font-size: .78rem; color: var(--muted); }
+.formation-directory b { text-align: right; font-weight: 530; color: #e0e9e1; font-variant-numeric: tabular-nums; }
+.formation-edit { max-width: 46rem; }
+.formation-draft { padding: .25rem .7rem .7rem; margin-top: .7rem; border: 1px solid var(--soft-line); border-radius: 5px; background: #293735; }
+.formation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: .5rem; align-items: end; margin: .65rem 0; }
+.formation-fields label { display: grid; min-width: 0; gap: .18rem; color: var(--muted); }
+.formation-fields label :is(input, select) { width: 100%; color: #eff6ee; }
+.formation-fields > label:nth-child(3) { grid-column: 1; }
+.formation-stock { padding-inline-start: .65rem; border-inline-start: 2px solid #70867a; }
+.formation-diff { list-style-type: none; margin: .3rem 0 .75rem; padding: 0; max-height: 36vh; overflow-y: auto; }
+.formation-diff li { display: grid; border-block-end: 1px solid var(--soft-line); padding-block: .4rem; }
+.formation-diff .formation-disclosure { margin: 0; font-size: .76rem; }
+.formation-review p { margin: .35rem 0; }
+@container (max-width: 35rem) {
+  #country-military .country-force-columns { grid-template-columns: minmax(0, 1fr); }
+  #country-military .country-force-list { grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); max-height: 8rem; }
+  .formation-unit { padding: .5rem 0 0; border: 0; border-block-start: 1px solid var(--soft-line); }
+  .formation-heading span { flex: 1; }
+  .formation-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .formation-row { grid-template-columns: minmax(0, 1fr) 3.85rem 3.85rem; padding-inline: .32rem; font-size: .77rem; }
+  .formation-indent { padding-inline-start: calc(var(--formation-depth) * .48rem); }
+}

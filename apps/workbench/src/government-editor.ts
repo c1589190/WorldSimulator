@@ -23,6 +23,8 @@ const roles: Record<PoliticalRole, string> = {
 };
 const kinds = { institution: "机构", body: "集体机关", office: "职务", unit: "单位" };
 const tenancy = { incumbent: "正式任职", acting: "代理", vacant: "明确空缺" };
+const representationKinds = { manager: "经理", shareholder: "股东", delegate: "受托人", political: "政治代表" };
+const operatorNames: Record<string, string> = { human: "真人", ai_agent: "模型", caretaker: "代管" };
 const movement: Record<PersonnelEvent["type"], string> = {
   appoint: "上任", transfer: "调任", dismiss: "免职", leave: "暂离", reinstate: "复职",
   retire: "退休", death: "死亡", register: "登记干部组", identify: "具名登记", graduate: "毕业补入",
@@ -39,11 +41,12 @@ const basis: Record<PersonnelLink["basis"], string> = {
 const results = { passed: "通过", rejected: "否决", waived: "已免除" };
 const categories: Record<string, string> = {
   pool: "干部组", profile: "具名人员", connection: "人物关系", personnel: "人员流动",
-  node: "编制", person: "人物", appointment: "任期", relation: "关系", power: "职权",
+  identity: "分支身份规则", node: "编制", person: "人物", appointment: "任期", relation: "关系", power: "职权",
   case: "政治事项", "effective-case": "程序状态", mandate: "执行授权", seat: "决策席",
   template: "模板", "government-template": "生效模板", procedure: "政治程序", succession: "组织承继",
 };
 const states: Record<string, string> = {
+  person: "只允许在任人物接入",
   pending: "办理中", rejected: "已否决", passed: "待发布", applied: "已发布", expired: "已过期", handover: "待交接",
 };
 const chunks = (value: string) => [...new Set(value.split(/[,，\s]+/).filter(Boolean))];
@@ -126,6 +129,7 @@ function operationLabel(operation: GovernmentOperation, names: (id: string) => s
     case "revoke_mandate": return "撤回执行授权 · " + operation.mandate;
     case "put_template": return "保存模板 · " + operation.template.label;
     case "use_template": return "套用模板 · " + operation.template;
+    case "require_person_seats": return "启用具名席位 · 未登记代表的组织席将停用";
     case "set_legacy_seats": return "调整旧席位迁移清单";
     case "put_procedure": return "登记政治程序 · " + operation.procedure.id;
     case "set_tax_code": return "修订税法 · 企业税 " + (operation.tax_code.corporate_profit_tax * 100).toFixed(1) + "%";
@@ -156,8 +160,12 @@ function changeValue(value: unknown, names: (id: string) => string): string {
     id(row.target),row.issue,basis[row.basis as PersonnelLink["basis"]],row.from,row.until ?? "持续"].join(" · ");
   if (typeof row.appointment === "string" && typeof row.person === "string") {
     const seat = row.seat as { actor_ids?: string[]; mandate_ids?: string[] } | undefined;
-    const scope = row.scope as { allowed_query_views?: string[] } | undefined;
+    const scope = row.scope as { allowed_query_views?: string[]; owned_actor_ids?: string[] } | undefined;
+    const rep = row.representation as NonNullable<GovernmentNode["access"]>["representation"];
     return [id(row.person), "任期 " + row.appointment,
+      rep && [representationKinds[rep.kind], rep.subject, rep.from, rep.until ?? "持续", rep.source,
+        rep.political_grant_ids?.join("、")].filter(Boolean).join(" · "),
+      scope?.owned_actor_ids?.length ? "查阅账户 " + scope.owned_actor_ids.join("、") : "无查阅账户",
       seat?.actor_ids?.length ? "执行主体 " + seat.actor_ids.map(names).join("、") : "无执行主体",
       seat?.mandate_ids?.length ? "执行授权 " + seat.mandate_ids.join("、") : "无执行授权",
       scope?.allowed_query_views?.join("、")].filter(Boolean).join(" · ");
@@ -186,6 +194,8 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
   showOutbox: () => void, openLegislature?: (country: string) => void) {
   type PoliticalView = Exclude<ReturnType<CampaignRuntime["queryPolitics"]>, { audience: "seat" }>;
   let politicalView: PoliticalView | undefined;
+  type SeatIdentities = ReturnType<CampaignRuntime["querySeatIdentities"]>;
+  let identities: SeatIdentities | undefined;
   let view: View | undefined;
   let country = "";
   let historical: string | undefined;
@@ -262,9 +272,10 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
   async function load() {
     const request = ++revision;
     const args = { branch: client.branch, ...(country ? { country } : {}), ...(historical ? { node_hash: historical } : {}) };
-    const [next, political] = await Promise.all([
+    const [next, political, roster] = await Promise.all([
       client.call<View>("gm_query_government", args),
       audience !== "seat" ? client.call<PoliticalView>("query_politics", args) : undefined,
+      isGM() ? client.call<SeatIdentities>("gm_query_seat_identities") : undefined,
     ]);
     if (closed || request !== revision) return;
     if (!country && audience !== "seat" && next.countries.length) {
@@ -274,6 +285,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     }
     view = next;
     politicalView = political;
+    identities = roster?.node_hash === next.node_hash ? roster : undefined;
     country ||= next.countries[0] ?? "";
     if (!date) date = next.sim_date;
     if (isGM()) {
@@ -398,6 +410,35 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       return group;
     };
     container.append(list(null));
+  }
+
+  function identityPanel(roster: SeatIdentities) {
+    const panel = document.createElement("details");
+    const here = roster.seats.filter(item => item.country === country);
+    const strict = roster.policy === "person";
+    panel.append(text("summary", "席位和代表 · " + (strict ? "仅限具名" : "兼容旧档") +
+      " · 本国 " + here.length + " 席 · 全局待登记 " + roster.unrepresented.length + " 席"));
+    if (roster.unrepresented.length) panel.append(text("p", (strict ? "当前停用" : "尚无具名代表") +
+      " · " + roster.unrepresented.join("、")));
+    for (const seat of here) {
+      const role = seat.representation;
+      const operator = seat.operator;
+      panel.append(section(seat.name + " · " + seat.title, text("p", seat.seat_id + " · " + tenancy[seat.kind] +
+        " · " + seat.appointment + " · " + seat.from + " 至 " + (seat.until ?? "持续")),
+        text("p", role ? [representationKinds[role.kind], role.subject, role.from, role.until ?? "持续", role.source].join(" · ") : "依职务履职"),
+        text("p", operator ? "当前操作者 · " + operatorNames[operator.type] + " · " + operator.id : "尚未换绑"),
+        text("p", "查阅账户 · " + (seat.read_actor_ids.join("、") || "无")),
+        text("p", "受托账户 · " + (seat.actor_ids.join("、") || "无")),
+        text("p", "有效执行授权 · " + (seat.mandates.map(m => m.id + "（" + m.action + " → " + m.target_ref + "）").join("、") || "无")),
+        text("p", "政治委托 · " + (seat.political_grant_ids.join("、") || "无")),
+        button("查看" + seat.title, () => locateNode(seat.office))));
+    }
+    if (!strict && (workflow === "initialize" || workflow === "correction") &&
+      !operations.some(item => item.kind === "require_person_seats")) {
+      panel.append(text("p", "启用后，此分支各国仅限在任人物接单。未登记代表的旧席将停用，需重新换绑并审发。"),
+        button("将具名规则加入草稿", () => queue({ kind: "require_person_seats" })));
+    }
+    return panel;
   }
 
   function details(item: GovernmentNode) {
@@ -628,6 +669,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const seats = input(item.seats?.toString() ?? "", "number");
     const access = item.access;
     const actors = input(access?.actor_ids.join(", ") ?? "");
+    const read = input((access?.read_actor_ids ?? access?.actor_ids ?? []).join(", "));
     const mandates = input(access?.mandate_ids.join(", ") ?? "");
     const visible = input(access?.visible_node_ids?.join(", ") ?? "");
     const operator = select([["human", "真人"], ["ai_agent", "模型"], ["caretaker", "代管"], ["rule", "规则托管"]], access?.mode ?? "human");
@@ -646,14 +688,41 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     if (item.kind !== "office") return nodeEdit;
     const audience = document.createElement("fieldset");
     audience.append(text("legend", "席位查阅范围"), ...views.map(([id, box]) => field(viewLabels[id], box)));
-    const accessBlock = section("席位配置", field("运行方式", operator), field("受托主体标识", actors),
+    const rep = access?.representation;
+    const role = select([["", "仅用职务身份"], ...Object.entries(representationKinds)], rep?.kind ?? "");
+    const alias = input(rep?.seat_id ?? "");
+    const subject = input(rep?.subject ?? "");
+    const term = input(rep?.appointment ?? appointmentAt(state(),item.id,date)?.id ?? "");
+    const from = input(rep?.from ?? date,"date");
+    const until = input(rep?.until ?? "","date");
+    const proof = input(rep?.source ?? "");
+    const grants = input(rep?.political_grant_ids?.join(", ") ?? "");
+    const representative = document.createElement("fieldset");
+    representative.append(text("legend","代表关系"), field("原席号",alias), field("代表主体标识",subject),
+      field("代表任期标识",term), field("代表起日",from), field("代表止日（当日失效）",until),
+      field("代表依据",proof), field("政治委托标识",grants));
+    representative.hidden = !role.value;
+    role.addEventListener("change", () => { representative.hidden = !role.value; });
+    const accessBlock = section("席位配置", field("运行方式", operator), field("代表身份", role), representative,
+      field("查阅账户标识", read), field("受托主体标识", actors),
       field("执行授权标识", mandates), field("可见编制标识", visible), audience,
-      button("加入席位配置", () => queue({ kind: "edit_node", node: item.id, access: {
-        actor_ids: chunks(actors.value), mandate_ids: chunks(mandates.value), visible_node_ids: chunks(visible.value),
-        query_views: views.filter(([, box]) => box.checked).map(([id]) => id),
-        mode: operator.value as NonNullable<GovernmentNode["access"]>["mode"],
-        ...(access?.visible_province_ids ? { visible_province_ids: access.visible_province_ids } : {}),
-      } })),
+      button("加入席位配置", () => {
+        if (role.value && [alias,subject,term,from,proof].some(control => !control.value.trim())) {
+          status.textContent = "请填写原席号、代表主体、任期、起日和代表依据。";
+          return;
+        }
+        queue({ kind: "edit_node", node: item.id, access: {
+          actor_ids: chunks(actors.value), read_actor_ids: chunks(read.value), mandate_ids: chunks(mandates.value),
+          visible_node_ids: chunks(visible.value), query_views: views.filter(([, box]) => box.checked).map(([id]) => id),
+          mode: operator.value as NonNullable<GovernmentNode["access"]>["mode"],
+          ...(role.value ? { representation: {
+            kind: role.value as keyof typeof representationKinds, seat_id: alias.value.trim(), subject: subject.value.trim(),
+            appointment: term.value.trim(), from: from.value, ...(until.value ? { until: until.value } : {}), source: proof.value.trim(),
+            ...(grants.value.trim() ? { political_grant_ids: chunks(grants.value) } : {}),
+          } } : {}),
+          ...(access?.visible_province_ids ? { visible_province_ids: access.visible_province_ids } : {}),
+        } });
+      }),
       button("移除席位配置", () => queue({ kind: "edit_node", node: item.id, access: null })));
     nodeEdit.append(accessBlock);
     return nodeEdit;
@@ -1100,6 +1169,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const selectedItem = state()?.nodes[selected];
     const content = document.createElement("div");
     content.className = "government-inspector";
+    if (isGM() && identities) content.append(identityPanel(identities));
     if (view.government && audience !== "seat") content.append(personnelPanel(view.government,view.as_of_date ?? view.sim_date));
     if (selectedItem) {
       content.append(details(selectedItem));

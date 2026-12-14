@@ -322,6 +322,18 @@ export class AgentToolkit {
     ));
 
     register(defineTool(
+      "world_query_formations",
+      "查询本席实收单位表。指定 force_id 后按层级展示直属人数、通用物资和下属汇总。用 next_offset 分页。",
+      { type: "object", additionalProperties: false, properties: {
+        force_id: { type: "string" }, node_hash: nodeHashParameter,
+        offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 20 },
+      } },
+      z.strictObject({ force_id: optionalId, node_hash: optionalNodeHash,
+        offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(20).optional() }),
+      args => callMcp("query_formations", { branch, ...args, detail: Boolean(args.force_id), limit: args.limit ?? 10 }),
+    ));
+
+    register(defineTool(
       "world_query_population",
       "查询本席获准国家的各人口群体规模、就业、现金与民生满足度",
       {
@@ -684,6 +696,7 @@ export class AgentToolkit {
       ...(!capability.trade_agreements ? ["world_list_trade_agreements", "world_sign_trade_agreement", "world_propose_trade_agreement"] : []),
       ...(!capability.views.includes("capacity") ? ["world_query_capacity"] : []),
       ...(!capability.views.includes("sna") ? ["world_query_population"] : []),
+      ...(!capability.views.includes("forces") ? ["world_query_formations"] : []),
       ...(!capability.economy ? ["world_query_country_economy", "world_query_market_detail"] : []),
       ...(!capability.transport ? ["world_query_transport"] : []),
       ...(!(capability.transport_network ?? capability.views.includes("logistics")) ? ["world_query_waterborne_freight",

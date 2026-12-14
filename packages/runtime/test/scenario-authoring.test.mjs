@@ -140,6 +140,11 @@ test("真实 HTTP MCP 拒绝外部令牌，分页、图像、预览和发布可�
   const {preview} = await call("preview",setup());
   const map = await call("map",{preview,layer:"owners"});
   assert.equal(map.categories,2);
+  assert.deepEqual(Buffer.from(map.png_base64,"base64"),saved.get(map.file));
+  const hues = Object.values(map.legend).map(hsl => Number(hsl.match(/^hsl\((\d+),/)[1]));
+  assert.equal(Math.abs(hues[0]-hues[1]),180);
+  const crop = await call("map",{preview,layer:"owners",bounds:[0,0,128,128]});
+  for (const [id,value] of Object.entries(crop.legend)) assert.equal(value,map.legend[id]);
   assert.ok(saved.get(map.file).subarray(1,4).equals(Buffer.from("PNG")));
   const rows = await call("geography",{preview,view:"provinces",province_ids:[1]});
   assert.equal(rows.rows[0].control.controller_id,"XB");

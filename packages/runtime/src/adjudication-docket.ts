@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { canonicalizeJson, effectiveGrants, politicalCaseStatus } from "@worldsim/core";
+import { canonicalizeJson, politicalCaseStatus } from "@worldsim/core";
 import type { z } from "zod";
 import type { ActivitySubmission, AdjudicationRuling, DecisionIntent, DecisionModelSource, FrozenSubmission, SkillUse, TimelineNode } from "./contracts.js";
 import type { CommandReceipt } from "@worldsim/core";
 import { configureSchema, modelSourceSchema, routeSchema } from "./adjudication-schema.js";
-import { audience, type Communications } from "./communications.js";
+import { audience, matchesBinding, type Communications } from "./communications.js";
 import { suggestDecisionIntent } from "./decision-intent.js";
-import { actorFromSeat, politicalSeats } from "./government-seats.js";
+import { actorFromSeat, politicalSeats, representedGrants } from "./government-seats.js";
 import { agendaFor, type PoliticalWorkspace } from "./political-workspace.js";
 import { CampaignStore, digest } from "./store.js";
 import { regionalIds } from "./regions.js";
@@ -97,8 +97,7 @@ export class AdjudicationDocket {
       const binding = this.communication.binding(head.branch, seat.seat_id);
       const actor = actorFromSeat(head, seat.seat_id);
       const office = offices.find(item => item.seat.seat_id === seat.seat_id);
-      const live = Boolean(binding && (office ? binding.political_appointment === office.appointment &&
-        binding.political_person === office.person : !binding.political_appointment));
+      const live = Boolean(binding && matchesBinding(binding, office, settings.identity_policy === "person"));
       const scope = settings.scopes.find(item => item.seat_id === seat.seat_id);
       return { seat_id: seat.seat_id, operator_id: binding ? String(binding.operator_id) : null,
         participant_id: binding ? audience(binding).participant : null,
@@ -108,7 +107,7 @@ export class AdjudicationDocket {
           const m = head.snapshot.mandates[id];
           return m?.active && m.starts_at_tick <= head.snapshot.tick + 1 &&
             (m.ends_before_tick === null || m.ends_before_tick > head.snapshot.tick + 1);
-        }), grants: actor ? effectiveGrants(head.snapshot, actor.id, head.sim_date).map(grant => grant.id) : [],
+        }), grants: actor ? representedGrants(head, actor.id).map(grant => grant.id) : [],
         ...(office ? { office: office.office, person: office.person, appointment: office.appointment,
           visible_nodes: office.visible_nodes } : {}) };
     });

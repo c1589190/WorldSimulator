@@ -1,7 +1,7 @@
 import { canonicalizeJson, orderWorldCommands, type Id, type WorldCommand } from "@worldsim/core";
 import type { AdjudicationRuling, BriefingPacket, ConditionalClause, FormalOffer, FrozenSubmission, TurnBundle } from "./contracts.js";
 import { RuntimeError } from "./visibility.js";
-import { suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep } from "./decision-intent.js";
+import { suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep, policyHold } from "./decision-intent.js";
 import { dispositionSchema, skillUseSchema } from "./adjudication-schema.js";
 
 const supportActions = new Set(["RecordSupport", "RecordOutreach", "ReserveCommitment", "PayCommitment", "ReleaseCommitment"]);
@@ -181,6 +181,8 @@ export function validateBundle(
         (intent && command.authority_claim.seat_id !== intent.seat)) throw new RuntimeError("ERR_INVALID_INPUT");
       // 即使没有开启额外审签，也不能将出资原单换成普通转账，或给口头表态补写授权。
       const original = intent?.intent.structured;
+      if (intent && policyHold(intent.intent,command.op_type))
+        throw new RuntimeError("ERR_WORKFLOW","原单指明维持或不调整该政策，不能附带改写数值的命令");
       if (supportActions.has(command.op_type) || (original && supportActions.has(original.op_type))) {
         const capped = ruling.outcome === "approved_capped";
         const p = command.payload;

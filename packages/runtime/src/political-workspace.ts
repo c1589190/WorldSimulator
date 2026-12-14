@@ -1,7 +1,7 @@
 import { applyGovernmentChange, canonicalizeJson, politicalMatterIdentity, PoliticalError,
   type PoliticalInput, type PoliticalRecord } from "@worldsim/core";
 import type { DecisionModelSource, PoliticalAgenda, SeatMessage, TimelineNode } from "./contracts.js";
-import { actorFromSeat } from "./government-seats.js";
+import { actorFromSeat, actorSeatId, politicalSeats, representedGrants } from "./government-seats.js";
 import { CampaignStore, digest } from "./store.js";
 import { RuntimeError } from "./visibility.js";
 
@@ -9,13 +9,16 @@ export function agendaFor(head: TimelineNode, actor: string, id: string): Politi
   const state = head.snapshot.politics;
   const matter = state && Object.hasOwn(state.matters, id) ? state.matters[id] : undefined;
   if (!matter || head.sim_date > matter.deadline) return undefined;
-  const { grants, current } = politicalMatterIdentity(head.snapshot, actor, head.sim_date, matter);
+  const { grants: available, current } = politicalMatterIdentity(head.snapshot, actor, head.sim_date, matter);
+  const grants = representedGrants(head, actor, available);
+  const official = politicalSeats(head).find(item => item.seat.seat_id === actorSeatId(actor));
   if (!grants.length) return undefined;
   const localIds = new Set(grants.flatMap(grant => grant.target.kind === "municipality" ? [grant.jurisdiction] : []));
   const offers = matter.offers.filter(offer => !localIds.size || localIds.has(offer.jurisdiction));
   const seats = current?.seats.filter(seat => grants.some(grant => grant.permissions.includes("vote") &&
     (grant.target.kind === "caucus" ? seat.caucus === grant.target.id : grant.target.kind === "seat" && seat.seat === grant.target.id))) ?? [];
-  const docket = { id, actor, jurisdiction: matter.jurisdiction, title: matter.title, text: matter.text, kind: matter.kind,
+  const docket = { id, actor, ...(official ? { identity: {
+    office: official.office, person: official.person, appointment: official.appointment } } : {}), jurisdiction: matter.jurisdiction, title: matter.title, text: matter.text, kind: matter.kind,
     ...(matter.implementation && { implementation: matter.implementation }),
     phase: matter.phase, revision: matter.revision, deadline: matter.deadline, grants, offers, seats,
     vote_index: matter.votes.length };

@@ -78,10 +78,48 @@ export function queryGeography(atlas: ScenarioAtlas, query: z.output<typeof atla
       sample:g.province_ids.slice(0,8) })),query);
 }
 
-function color(id: string) {
-  // Stable across edits, map extents and paged queries.
-  const seed = Number.parseInt(digest(id).slice(7,14),16);
-  return `hsl(${seed % 360},${43 + seed % 24}%,${60 + seed % 14}%)`;
+// Use the whole layer for the palette, even for cropped previews. Maximize angular
+// separation at shared borders, using the least crowded hues for isolated groups.
+function colorLayer(map: MapSubstrate, group: (p:ProvincePolygon) => string | null | undefined) {
+  const ids = new Map<number,string>();
+  const graph = new Map<string,Set<string>>();
+  for (const p of map.provinces) {
+    if (p.kind !== "land") continue;
+    const id = group(p);
+    if (id) {
+      ids.set(p.id,id);
+      if (!graph.has(id)) graph.set(id,new Set());
+    }
+  }
+  for (const p of map.provinces) {
+    const id = ids.get(p.id);
+    if (!id) continue;
+    for (const n of p.neighbor_ids) {
+      const other = ids.get(n);
+      if (other && other !== id) {
+        graph.get(id)!.add(other);
+        graph.get(other)!.add(id);
+      }
+    }
+  }
+  const hues = new Map<string,number>(), palette = new Map<string,string>();
+  const distance = (a:number,b:number) => Math.min(Math.abs(a-b),360-Math.abs(a-b));
+  const free = Array<number>(36).fill(180);
+  for (const id of [...graph.keys()].sort()) {
+    const seed = Number.parseInt(digest(id).slice(7,14),16);
+    const neighbors = [...graph.get(id)!].flatMap(n => hues.has(n) ? [hues.get(n)!] : []);
+    let hue = 0, best = -1;
+    for (let i = 0; i < free.length; i++) {
+      const k = (seed+i)%free.length, angle = k*10;
+      const border = neighbors.reduce((gap,b) => Math.min(gap,distance(angle,b)),180);
+      const score = Math.min(100,border)*2 + free[k]!;
+      if (score > best) { hue = angle; best = score; }
+    }
+    for (let i = 0; i < free.length; i++) free[i] = Math.min(free[i]!,distance(hue,i*10));
+    hues.set(id,hue);
+    palette.set(id,`hsl(${hue},${50 + seed%15}%,${61 + seed%13}%)`);
+  }
+  return {ids,palette};
 }
 
 /** Draw substrate arcs without exporting coordinates or loading a browser. */
@@ -104,12 +142,15 @@ export async function scenarioImage(map: MapSubstrate, overlay: Pick<ScenarioOve
   const legend = new Map<string,string>();
   const labels: [string,number,number][] = [];
   const largest = new Map<string,ProvincePolygon>();
+  const {ids,palette} = colorLayer(map,p => {
+    const c = overlay?.province_controls[p.id];
+    return query.layer === "states" ? p.state_id?.toString() : query.layer === "controllers" ? c?.controller_id :
+      query.layer === "districts" ? c?.stat_region_id : query.layer === "zones" ? c?.market_zone_id : c?.owner_id;
+  });
   for (const p of map.provinces) {
     if (p.kind !== "land" || !intersectsBounds(p.bounds,box)) continue;
-    const c = overlay?.province_controls[p.id];
-    const id = query.layer === "states" ? p.state_id?.toString() : query.layer === "controllers" ? c?.controller_id :
-      query.layer === "districts" ? c?.stat_region_id : query.layer === "zones" ? c?.market_zone_id : c?.owner_id;
-    if (id && !legend.has(id)) legend.set(id,color(id));
+    const id = ids.get(p.id);
+    if (id && !legend.has(id)) legend.set(id,palette.get(id)!);
     if (id && (!largest.has(id) || largest.get(id)!.pixel_area < p.pixel_area)) largest.set(id,p);
     ctx.fillStyle = id ? legend.get(id)! : "#e3e1dc";
     ctx.beginPath();

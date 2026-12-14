@@ -9,6 +9,11 @@ const count = z.number().int().positive();
 const role = z.enum(["propose", "vote", "approve", "countersign", "supervise", "execute"]);
 const evidence = z.strictObject({ source: words, status: z.enum(["verified", "estimated", "unknown"]) });
 const access = z.strictObject({
+  read_actor_ids: ids.optional(),
+  representation: z.strictObject({
+    seat_id: id, appointment: id, kind: z.enum(["manager", "shareholder", "delegate", "political"]),
+    subject: id, from: date, until: date.optional(), source: words, political_grant_ids: ids.optional(),
+  }).optional(),
   actor_ids: ids, mandate_ids: ids, query_views: z.array(z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"])),
   visible_node_ids: ids.optional(), visible_province_ids: z.array(z.number().int().nonnegative()).max(10000).optional(),
   mode: z.enum(["human", "ai_agent", "caretaker", "rule"]),
@@ -131,6 +136,7 @@ const governmentOperation = z.discriminatedUnion("kind", [
     id, version: count, label: words, nodes: z.array(node).min(1).max(512),
   }) }),
   z.strictObject({ kind: z.literal("use_template"), template: id, version: count }),
+  z.strictObject({ kind: z.literal("require_person_seats") }),
   z.strictObject({ kind: z.literal("set_legacy_seats"), seats: ids }),
   z.strictObject({ kind: z.literal("put_procedure"), procedure }),
   z.strictObject({ kind: z.literal("open_case"), id, office: id, person: id, title: words, procedure: id,

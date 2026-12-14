@@ -244,6 +244,46 @@ function retireNode(government: Government, operation: Extract<GovernmentEffect,
   target.operational = false;
 }
 
+function validateRepresentatives(world: WorldState, government: Government, before: ReadGovernment | undefined, date: string) {
+  const seats = new Set<string>();
+  for (const country of Object.values(world.government!.countries)) {
+    for (const node of Object.values(country.nodes)) {
+      const access = node.access;
+      const rep = access?.representation;
+      if (!access || !rep || node.retired) continue;
+      const field = "node/" + node.id + "/representation";
+      requireRule(!seats.has(rep.seat_id) && !rep.seat_id.startsWith("government:"), field,
+        "组织席位重复或占用了政府职务的保留编号");
+      seats.add(rep.seat_id);
+      if (country !== government) continue;
+      const term = lookup(government.appointments, rep.appointment);
+      const renewed = canonicalizeJson(before?.nodes[node.id]?.access?.representation ?? null) !== canonicalizeJson(rep);
+      requireRule(term?.person && term.office === node.id && !lookup(world.actors, term.person) &&
+        !lookup(world.politics?.actors ?? {}, term.person) && rep.source.trim() &&
+        isPoliticalDate(rep.from) && rep.from >= term.from &&
+        (rep.until === undefined || (isPoliticalDate(rep.until) && rep.until > rep.from)) &&
+        (!renewed || ((!term.until || term.until > rep.from && term.until > date) && (!rep.until || rep.until > date))),
+      field, "代表须关联该职位的具名在任者，并注明来源和有效日期");
+      const grants = rep.political_grant_ids ?? [];
+      if (rep.kind === "political") {
+        const state = world.politics;
+        const actor = state && lookup(state.actors, rep.subject);
+        requireRule(state && actor && actor.mode !== "rule" && rep.seat_id === "actor:" + actor.id &&
+          lookup(state.jurisdictions, actor.jurisdiction)?.country === government.country &&
+          !access.actor_ids.length && !access.mandate_ids.length &&
+          grants.every(id => lookup(state.grants, id)?.actor === actor.id), field,
+        "政治代表须关联本国政治主体、原席号和本主体委托，不得附带经济执行授权");
+      } else {
+        const account = lookup(world.actors, rep.subject);
+        requireRule(account?.country_id === government.country && !rep.seat_id.startsWith("actor:") &&
+          (rep.kind === "delegate" || account.actor_type === "organization") && !grants.length &&
+          access.mandate_ids.every(id => lookup(world.mandates, id)?.principal_id === rep.subject),
+        field, "经济代表须关联本国经济主体及其出具的授权，不能使用政治席号或他方权源");
+      }
+    }
+  }
+}
+
 /** 运行时传入当期起始日。null 仅供旧档重放，省略参数供独立建制使用。 */
 export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: GovernmentChange, periodStart?: string | null): CanonicalWorldSnapshot {
   const change = JSON.parse(canonicalizeJson(input)) as GovernmentChange;
@@ -330,6 +370,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
         government.template = { id: template.id, version: template.version };
         break;
       }
+      case "require_person_seats": register.identity_policy = "person"; break;
       case "set_legacy_seats": government.legacy_seats = [...new Set(item.seats)]; break;
       case "put_node": {
         requireRule(!lookup(government.nodes, item.node.id) && !item.node.retired, `node/${item.node.id}`, "已存在的机构请使用编辑操作");
@@ -557,7 +598,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
   for (const node of Object.values(government.nodes)) {
     const access = node.access;
     if (!access || node.retired) continue;
-    requireRule(access.actor_ids.every(id => lookup(world.actors, id)?.country_id === change.country) &&
+    requireRule([...access.actor_ids, ...(access.read_actor_ids ?? [])].every(id => lookup(world.actors, id)?.country_id === change.country) &&
       access.mandate_ids.every(id => {
         const mandate = lookup(world.mandates, id);
         const office = lookup(government.mandate_sources, id)?.office;
@@ -568,5 +609,6 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
   }
   if (enacted) checkImplementation(world, government, enacted, change.date, true);
   if (change.political?.length) applyPoliticalActions(world, change.country, change.date, change.evidence.source, change.political);
+  validateRepresentatives(world, government, snapshot.government?.countries[change.country], change.date);
   return world;
 }
