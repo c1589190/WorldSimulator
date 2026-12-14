@@ -1,3 +1,4 @@
+import { directiveLabel } from "./directive-workbench.js";
 import type { AtlasTimeline, AtlasView, AtlasSeat, MapForce, MapLink, MapMarket } from "@worldsim/runtime";
 
 export type Entity = { kind: "country" | "force" | "link"; id: string };
@@ -8,7 +9,8 @@ export const amount = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 
 export function geographicName(value: string): string { return value.replace(/\\n|[\r\n]+/gu, ""); }
 const displayNames = new Intl.DisplayNames(["zh-CN"], { type: "region", fallback: "none" });
 export function countryName(id: string): string {
-  return /^[A-Z]{2}$/u.test(id) ? displayNames.of(id) ?? id : id;
+  // Intl 将 XA、XB 定义为本地化测试区。合成剧本没有公开名称时保留其代码。
+  return /^[A-Z]{2}$/u.test(id) && id !== "XA" && id !== "XB" ? displayNames.of(id) ?? id : id;
 }
 export const forceNames: Readonly<Record<string, string>> = { personnel: "人力总表", land: "陆上单位", infantry: "步兵", armor: "装甲", airforce: "空军", navy: "海军" };
 export const seatStatus = {
@@ -126,6 +128,7 @@ export function appendDecisions(target: HTMLElement, seat: AtlasSeat, unit: (id:
   for (const { intent, ruling, facts } of seat.decisions ?? []) {
     const card = text("article", "", "decision-item");
     card.append(text("h4", "提交事项"), text("p", intent.raw_order));
+    if (intent.directive) card.append(text("p", directiveLabel(intent.directive)));
     if (intent.intent) card.append(text("p", [intentNames[intent.intent.kind], intent.intent.basis, intent.intent.ambiguity].filter(Boolean).join(" · ")));
     const condition = intent.conditional;
     if (condition) {

@@ -14,7 +14,7 @@ import { findNodeFreightRoute, freightLocation, handlingWindows, remainingHandli
   type FreightCharge, type FreightLeg, type FreightReservation, type NodeFreightRoute } from "./node-freight.js";
 import { effectiveUnitTariff, exchange, linkFees, liveParityPrice, openingPrice, priceFloor } from "./monetary.js";
 import { payableQuantity, settlementBudget, settlePayments, shippingPayments, shippingReserveDemand, type CurrencyPayment, type Payment } from "./settlement.js";
-import { activeTradeAgreements } from "./trade-agreement.js";
+import { activeSanctions, activeTradeAgreements } from "./trade-agreement.js";
 import { compareIds, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
 import { addAmount, amount, copyWorld, economicTick, finiteQuantity, lookup, orderedKeys, orderedValues, QUANTITY_EPSILON, requireEntry } from "./state.js";
 import { arriveVoyage, cancelVoyage, canArriveVoyage, canStartVoyage, commitVoyages, departVoyage, firstFreightDay, freightLinkForLeg,
@@ -96,8 +96,13 @@ function evaluatePassage(
 ): { pass: Mandate } | PassageBlocker {
   const from = world.market_zones[link.from_zone_id]?.country_id;
   const to = world.market_zones[link.to_zone_id]?.country_id;
-  const agreement = from && to && from !== to ? activeTradeAgreements(world).find(row => row.corridors.includes(link.id) &&
-    row.countries.includes(from) && row.countries.includes(to)) : undefined;
+  const bilateral = from && to && from !== to && world.trade_agreements?.length ? activeTradeAgreements(world)
+    .filter(row => row.countries.includes(from) && row.countries.includes(to)) : undefined;
+  // 对外只返回通行条件未满足。已签制裁可以暂时限制既有通行许可。
+  if (bilateral?.some(row => activeSanctions(row,economicTick(world)).some(c => c.corridors.includes(link.id)))) {
+    return { reason:"missing_permit" };
+  }
+  const agreement = bilateral?.find(row => row.corridors.includes(link.id));
   const pass = effectiveMandates(world, "transit_pass", link.id)
     .find(mandate => mandate.agent_id === link.carrier_org_id) ?? (agreement ? {
       id: agreement.agreement_id, principal_id: link.carrier_org_id, agent_id: link.carrier_org_id, target_ref: link.id,

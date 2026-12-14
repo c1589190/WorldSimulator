@@ -1,8 +1,9 @@
 import { canonicalizeJson, orderWorldCommands, type Id, type WorldCommand } from "@worldsim/core";
 import type { AdjudicationRuling, BriefingPacket, ConditionalClause, FormalOffer, FrozenSubmission, TurnBundle } from "./contracts.js";
 import { RuntimeError } from "./visibility.js";
-import { suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep, policyHold, budgetTermConflict } from "./decision-intent.js";
+import { pendingLetter, suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep, policyHold, budgetTermConflict } from "./decision-intent.js";
 import { dispositionSchema, skillUseSchema } from "./adjudication-schema.js";
+import { receivedOutreach, receivedPosition } from "./support-briefing.js";
 
 const supportActions = new Set(["RecordSupport", "RecordOutreach", "ReserveCommitment", "PayCommitment", "ReleaseCommitment"]);
 
@@ -147,6 +148,10 @@ export function validateBundle(
     }
     if (intent) {
       if (coveredItems.has(intent)) throw new RuntimeError("ERR_INVALID_INPUT");
+      if (intent.intent.sent_letter_id && ruling.command_ids.length) throw new RuntimeError("ERR_WORKFLOW", "已发照会不能附加执行命令");
+      if (pendingLetter(intent.intent) && (ruling.command_ids.length || ruling.outcome.startsWith("approved"))) {
+        throw new RuntimeError("ERR_WORKFLOW", "拟发照会尚无本人投递凭据，请保留待办");
+      }
       coveredItems.add(intent);
     }
     if (intent?.intent.conditional) {
@@ -188,6 +193,15 @@ export function validateBundle(
         if (conflict) throw new RuntimeError("ERR_WORKFLOW",conflict);
       }
       if (supportActions.has(command.op_type) || (original && supportActions.has(original.op_type))) {
+        if (command.op_type === "RecordSupport" && command.payload.responds_to &&
+            !receivedPosition(briefings.find(item => item.seat_id === intent?.seat), command.payload, command.authority_claim.target_id)) {
+          throw new RuntimeError("ERR_WORKFLOW", "答复只能引用本席实收的其他主体正式立场");
+        }
+        if (intent && command.op_type === "RecordOutreach" && command.payload.position &&
+            !receivedOutreach(briefings.find(item => item.seat_id === intent.seat), command.authority_claim.target_id,
+              command.payload, ordered.filter(c => c.authority_claim.seat_id === intent.seat))) {
+          throw new RuntimeError("ERR_WORKFLOW", "活动只能引用本席实收的名册、凭据或本轮原单");
+        }
         const capped = ruling.outcome === "approved_capped";
         const p = command.payload;
         if (ruling.command_ids.length !== 1 || (!capped && ruling.outcome !== "approved") ||

@@ -192,6 +192,7 @@ export interface DeliveredCaseNotice {
 }
 
 export interface BriefingPacket extends RoundAnchor {
+  readonly organization?: import("./directive-round.js").OrganizationalBriefing;
   readonly regional_tasks?: readonly import("./regions.js").RegionalNotice[];
   readonly support?: ReturnType<typeof import("./support-briefing.js").supportBriefing>;
   readonly pending_cases?: readonly DeliveredCaseNotice[];
@@ -301,8 +302,11 @@ export interface ConditionalClause {
 }
 
 export interface SubmissionItem {
+  readonly directive?: import("./directive-schema.js").Directive | undefined;
   readonly item_id: Id;
   readonly raw_order: string;
+  /** 已送达的本人照会。仅记录发信，无执行内容。 */
+  readonly sent_letter_id?: Id | undefined;
   readonly intent?: DecisionIntent | undefined;
   readonly mode_hint?: "strict" | "best_effort";
   readonly conditional?: ConditionalClause;
@@ -360,6 +364,10 @@ export interface DecisionModelSource {
 export type DeliveryKind = "briefing" | "receipt" | "correction" | "invitation" | "handover" | "narrative" | "government" | "political" | "authority" | "activity";
 
 export interface PoliticalAgenda {
+  readonly confirmations?: readonly {
+    readonly task: Id; readonly stage: "before" | "after"; readonly done:boolean;
+    readonly changed:boolean; readonly pending_offices:readonly Id[];
+  }[];
   readonly identity?: PoliticalIdentity;
   readonly id: Id;
   readonly country?: Id;
@@ -627,6 +635,7 @@ export interface SeatCapabilities {
   readonly transport: boolean;
   readonly transport_network?: boolean;
   readonly government: boolean;
+  readonly organization?: boolean;
   readonly politics: boolean;
   readonly offers: boolean;
   readonly preflight: boolean;
@@ -974,11 +983,13 @@ export type ActivityKind =
   | "coalition_outreach"
   | "local_petition"
   | "diplomatic_note"
+  | "office_work"
   | "internal_prep";
 
 export type ActivityVisibility = "public" | "direct" | "gm_only";
 
 export interface ActivityItem {
+  readonly office_work?: import("zod").output<typeof import("./decision-intent.js").officeWorkSchema> | undefined;
   readonly item_id: Id;
   readonly kind: ActivityKind;
   readonly title: string;
@@ -1047,6 +1058,8 @@ export interface ActivityPublicOverview {
 }
 
 export interface ActivityBriefing {
+  readonly political_identity?: PoliticalIdentity;
+  readonly office_work?: readonly import("./office-work.js").OfficeNotice[];
   readonly regional_tasks?: readonly import("./regions.js").RegionalNotice[];
   readonly pending_cases?: readonly DeliveredCaseNotice[];
   readonly activity_round_id: Id;

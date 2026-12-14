@@ -34,6 +34,11 @@ function establishGovernment(world:WorldState, data:ScenarioData, row:ScenarioDa
     world.mandates[id] = { id,action:"ratify_trade_agreement",target_ref:country,
       principal_id:treasury,agent_id:treasury,active:true,starts_at_tick:1,ends_before_tick:null,priority:10,fee_rate:0,params:{} };
   }
+  if (offices.some(o => o.authority.includes("treaty_payment"))) {
+    const id = country + "/treaty_payment";
+    world.mandates[id] = { id,action:"treaty_payment",target_ref:treasury,
+      principal_id:treasury,agent_id:treasury,active:true,starts_at_tick:1,ends_before_tick:null,priority:10,fee_rate:0,params:{} };
+  }
   const people = new Map<string,string>();
   const seatHolders = new Set<string>();
   const voters = new Set<string>();
@@ -46,7 +51,8 @@ function establishGovernment(world:WorldState, data:ScenarioData, row:ScenarioDa
       operations.push({ kind:"put_person",person:{ id:person,name:o.person,evidence:proof } });
     } else if (people.get(person) !== o.person) throw new Error(person + " 同一人物有多个姓名");
     const assigned = Object.values(world.mandates).filter(m => m.agent_id === treasury &&
-      (m.action === "ratify_trade_agreement" ? o.authority.includes("trade") : o.authority.includes("fiscal"))).map(m => m.id);
+      o.authority.includes(m.action === "ratify_trade_agreement" ? "trade" :
+        m.action === "treaty_payment" ? "treaty_payment" : "fiscal")).map(m => m.id);
     operations.push({ kind:"put_node",node:{ id:office, name:o.title,kind:"office",parent:state,lawful:true,
       operational:true,evidence:proof,access:{ mode:o.mode,actor_ids:assigned.length ? [treasury] : [],
         mandate_ids:assigned,query_views:o.authority.includes("fiscal") ? ["accounts","mandates","map"] : ["mandates","map"],

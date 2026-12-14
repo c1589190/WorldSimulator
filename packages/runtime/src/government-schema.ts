@@ -6,10 +6,11 @@ const ids = z.array(id).max(512);
 const date = z.iso.date();
 const words = z.string().trim().min(1).max(2000);
 const count = z.number().int().positive();
-const role = z.enum(["propose", "vote", "approve", "countersign", "supervise", "execute"]);
+const role = z.enum(["propose", "vote", "approve", "countersign", "supervise", "execute", "command"]);
 const evidence = z.strictObject({ source: words, status: z.enum(["verified", "estimated", "unknown"]) });
 const access = z.strictObject({
   read_actor_ids: ids.optional(),
+  combined_offices: ids.optional().describe("本席可兼办组织公务的其他职务编号，须同国、同人在任。不会取得其他职位的账户或表决权"),
   representation: z.strictObject({
     seat_id: id, appointment: id, kind: z.enum(["manager", "shareholder", "delegate", "political"]),
     subject: id, from: date, until: date.optional(), source: words, political_grant_ids: ids.optional(),
@@ -28,6 +29,9 @@ const appointment = z.strictObject({ id, office: id, person: id.nullable(), kind
 const relation = z.strictObject({ id, type: z.enum(["appoints", "member", "oversees", "co_approves", "delegates"]),
   from: id, to: id, weight: count.optional(), evidence });
 const power = z.strictObject({ id, node: id, role, subject: id, jurisdiction: ids.optional(),
+  formation: z.strictObject({ node_id: z.string().min(1).max(160), independent: z.boolean().optional(),
+    reserved_node_ids: z.array(z.string().min(1).max(160)).max(512).optional() }).optional()
+    .describe("仅 command 必填，subject 填本国单位，node_id 填实编节点。independent 隔断上级，reserved_node_ids 排除整支下属"),
   from: date.optional(), until: date.optional(), evidence });
 const procedure = z.strictObject({ id, subject: id, evidence, deadline_days: count.optional(), steps: z.array(z.strictObject({
   id, role: z.enum(["vote", "approve", "countersign"]), body: id, quorum: count, threshold: count,
@@ -57,14 +61,16 @@ const standingBudget = z.strictObject({
     z.strictObject({ ...budgetLine, kind: z.literal("procurement"), good_id: id, qty: nonnegative, max_price: nonnegative,
       delivery_months: count, to_reserve: z.boolean().optional() }),
     z.strictObject({ ...budgetLine, kind: z.literal("public_works"), contractor_id: id,
-      application: z.strictObject({ id, office: id, subject: id, amount: z.number().positive(), amount_per_hour: z.number().positive() }).optional(), target_link_id: id.optional(),
+      application: z.strictObject({ id, office: id, subject: id, amount: z.number().positive(), amount_per_hour: z.number().positive(),
+        learning:z.strictObject({training:id,hours_to_standard:z.int().positive(),start_fraction:z.number().positive().max(1)}).optional()
+      }).optional(), target_link_id: id.optional(),
       capacity_gain_per_unit: nonnegative.optional(), good_id: id.optional(), qty: nonnegative.optional(),
       max_price: nonnegative.optional(), wage_transfer_pop_id: id.optional(), wage_share: nonnegative.max(1).optional() }),
     z.strictObject({ ...budgetLine, kind: z.literal("local_grant"), commitment_id: id }),
   ])).max(512),
 });
 const posting = z.strictObject({ id, office: id, hours: count, until: date.optional(),
-  acting_powers: z.array(role).min(1).max(6).optional() });
+  acting_powers: z.array(role).min(1).max(7).optional() });
 const personMove = z.discriminatedUnion("type", [
   z.strictObject({ id, person: id, type: z.literal("appoint"), to: posting }),
   z.strictObject({ id, person: id, type: z.literal("transfer"), from: id, to: posting, pool: id.optional() }),

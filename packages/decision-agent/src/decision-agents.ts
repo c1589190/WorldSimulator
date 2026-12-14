@@ -84,6 +84,8 @@ export interface DiplomacyCounterparty {
 
 export interface DecisionAgentOptions {
   readonly politicalAdjudication?: boolean | undefined;
+  /** 主持确认的本分支席位规程，只取已签发的席位部分。 */
+  readonly seatSkill?: import("./project-skills.js").ArchivedSkill | undefined;
   /** 仅处理这个已实发的事项，不检查或提交行政单。 */
   readonly politicalAgendaId?: string | undefined;
   readonly runtime: string;
@@ -206,6 +208,7 @@ const systemPrompt = `你是 WorldSimulator 推演中独立决策席的决策人
 只返回一个 JSON 对象。提交示例为 {"submission_status":"submitted","items":[{"item_id":"order-1","raw_order":"要做的具体行动","mode_hint":"best_effort"}],"rationale":"简要说明取舍"}。
 mode_hint 可省略或用 strict。item_id 在本单内唯一。弃权用 {"submission_status":"abstained","items":[]}。
 能确定授权、客体、字段和单位时，先用 world_preflight_decision 核对结构化条款，再将预检的 command 填到该条款的 structured 字段。生效月份填 effective_month（YYYY-MM）。必须等待前置条款全部执行时，将本单的前置条款编号填入 depends_on。可用 world_carry_items 领取待确认条款，引用 carried_from: {receipt_node, item_id} 后重新确定生效月份。
+有 organization 时可用 world_query_directives 查兼任身份、命令范围及实发记录。每条公务只写 item_id、raw_order、directive。正式命令从 orders 原样选，其他请求和政治条件分别用 kind=request 或 negotiation，actor 从 actors 选，recipient 从 contacts 选，observers 可列抄告人。对实收事项填 kind=response，actor 取 respond_as，带 directive_id，choice 可选 accept、object、refuse、unable。获抄告人用 kind=reaction，actor 取 react_as，choice 可选 wait、support、oppose、report。接受不代行付款或其他制度程序。
 仅在必要时为事项填写 conditional，其字段为 trigger_basis（known_intel、formal_response 或 objective_event）、condition_target（实际目标编号）、eval_point（on_freeze、pre_stage1 或 post_stage4）、default_if_unresolved（触发未确定时的分支编号，例如 hold）。
 只写本席意图。保持一份决策单，获准数量和实际生效数量由主持和引擎决定。
 顶层 case_id 仅限 government.government.cases 内的任免程序编号。跟进待办公务时省略顶层 case_id，可用 item.intent.target_id 标记公务编号。
@@ -228,6 +231,7 @@ basis 引用原文的具体依据。办理对象明确时用 target_id 写议案
 条件未决按 conditional 的默认分支办理。按简报中的 political_identity 核实任期，并按 pending_cases 所列编号、通知与复核条件续办。`;
 
 interface SeatContext {
+  current_person?: BriefingPacket["political_identity"];
   campaign_id: string;
   participant_id: string;
   memory_owner_id?: string;
@@ -369,7 +373,7 @@ export async function runDecisionAgents(
             if (!plan) {
               const targetSeats = docket.seats.filter(s => grant.target.kind === "caucus" ? s.caucus === grant.target.id :
                 grant.target.kind === "seat" && s.seat === grant.target.id);
-              const procedure = options.politicalAdjudication ? seatProcedure(seat, "political") : undefined;
+              const procedure = options.politicalAdjudication ? seatProcedure(seat, "political", options.seatSkill) : undefined;
               failureStage = "model";
               const mail = agendaId && !options.dryRun ? options.mail : undefined;
               const tools = mail ? new AgentToolkit({ branch: options.branch, seatId: seat.id, mode: "political",
@@ -379,7 +383,7 @@ export async function runDecisionAgents(
                 "\n签署前可先联络或调查。此阶段 world_ask_gm 后会短暂等候主持，未获回音可自行决定。最终只返回政治行动 JSON。" : politicalPrompt;
               const conversation: LlmMessage[] = [
                 { role: "system", content: procedure?.prompt(prompt) ?? prompt },
-                { role: "user", content: JSON.stringify({ role: seat.role, objective: seat.objective, charter: procedure?.charter,
+                { role: "user", content: JSON.stringify({ current_person:identity.current_person,role: seat.role, objective: seat.objective, charter: procedure?.charter,
                   prior: memory.politicalStrategy(scope), docket: { ...docket, grants: [grant], seats: targetSeats }, note: message.payload.note }) },
               ];
               const limit = tools ? maxToolSteps : 0;
@@ -531,8 +535,9 @@ export async function runDecisionAgents(
       });
       const workspaceSummary = seatWorkspace ? summarizeWorkspace(seatWorkspace) : undefined;
       const memoryVersion = version({ prior, standing, information, ...(workspaceSummary ? { workspace: workspaceSummary.files } : {}) });
-      const procedure = options.politicalAdjudication ? seatProcedure(seat, "decision") : undefined;
+      const procedure = options.politicalAdjudication ? seatProcedure(seat, "decision", options.seatSkill) : undefined;
       const profile = JSON.stringify({
+        current_person: identity.current_person,
         role: seat.role,
         objective: seat.objective,
         charter: procedure?.charter,
@@ -929,7 +934,7 @@ export * from "./tools.js";
 export * from "./ooc-feedback.js";
 export * from "./context-viewer.js";
 export * from "./gm-translator.js";
-export { loadProjectSkills, attachGmSkills } from "./project-skills.js";
+export { loadProjectSkills, attachGmSkills, verifyArchivedSkills } from "./project-skills.js";
 export * from "./activity-round.js";
 export { SeatMailCoordinator } from "./seat-mail.js";
 export * from "./llm-config.js";

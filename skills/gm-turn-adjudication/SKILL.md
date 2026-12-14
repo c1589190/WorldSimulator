@@ -2,7 +2,7 @@
 name: gm-turn-adjudication
 description: 主持 WorldSimulator 季度回合，从冻结收单编译裁决、隔离试跑并审签发布。
 metadata:
-  version: 0.5.4
+  version: 0.5.6
 ---
 
 # 季度回合审签
@@ -49,3 +49,11 @@ metadata:
 ## 核对原单与实绩
 
 核查 gm_query_seat_identities 返回的任期、代表和委托。未取得代表权的组织不得直接开席。维持既有政策无需新增命令，文字要求维持且结构化数值要求调整时暂缓该项并告知冲突。零值必须有原单依据。临时预算核对 duration_months、恢复安排、实际收款方和人均标准。仅修改既有科目的短期上限时填起始月及含首月的期限。核算时分列新批准上限、常设科目应付和实际支出。发信以送达记录为准，不能凭原单推定已发、已读或同意。
+
+## 长局核对
+
+查件可在 gm_list_delivery_drafts 选 pending_only 和 seat_id。原案按 gm_query_matter 单查。签发政府节点或试算时用 receipt_only 取摘要，再用 gm_query_trial 按 bundle_digest 和 payer、payee 或 reference_prefix 核对实际收付。判断材料变化时重新读取当前版本。立场裁定引用原文，保留原单中的动机说明。
+
+## 经办原单
+
+收到 `pending_office_work` 后按分支、国家用 `gm_query_office_work` 查实收材料、签收官员和未办项。将待处理回件的 `action.response.source` 组成 `sources` 交 `gm_save_office_work`。按通常政府草稿流程预览、核对任期、工时和缺件，再以原版本和摘要提交。材料不足时分开勾选签办原单，附 `return_reason` 退回。保留拒办、延期和未答，禁止补签。办妥仍须复核会签和实施日的预算及实付约束。

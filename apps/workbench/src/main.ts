@@ -12,6 +12,7 @@ import { isEconomySection, mountCountryLedger, type EconomySection } from "./cou
 import { isMarketTab, mountMarketInspector, type MarketTab } from "./market-inspector.js";
 import { mountDecisionPanel } from "./decision-panel.js";
 import { mountDashboard } from "./dashboard.js";
+import { openDiplomacy } from "./diplomacy.js";
 import { mountGovernmentEditor } from "./government-editor.js";
 import { mountFreightWorkbench } from "./freight-workbench.js";
 import { mountTransportMap } from "./transport-map.js";
@@ -379,6 +380,9 @@ function attach(map: MapSubstrate) {
       session.population ??= mountCountryPopulation(byId("country-population"), session.client);
       void session.population.open(id, picture.node.node_hash,
         () => live === session && session.countryKey === key);
+    } else if (tab === "diplomacy") {
+      void openDiplomacy(byId("country-diplomacy"), session.client, id, picture.map.audience,
+        picture.node.node_hash, () => live === session && session.countryKey === key, picture.country_names);
     } else if (tab === "government") {
       session.government ??= mountGovernmentEditor(byId("government-editor"), session.client, picture.map.audience,
         () => openHost(), country => openCountry(country, "legislature"));
@@ -862,6 +866,7 @@ function attach(map: MapSubstrate) {
     if (session?.poll !== undefined) window.clearInterval(session.poll);
     session?.socket?.close();
     session?.panels?.close();
+    byId("country-diplomacy").replaceChildren();
     session?.government?.close();
     session?.politics?.close();
     session?.seatPolitics?.close();

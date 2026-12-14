@@ -1,3 +1,4 @@
+import { directiveSchema } from "./directive-schema.js";
 import { z } from "zod";
 import { decisionCommandSchema } from "./decision-preflight.js";
 import type { BriefingPacket, DecisionIntent, SubmissionItem } from "./contracts.js";
@@ -34,11 +35,26 @@ export function policyHold(item: SubmissionItem, operation: string | undefined =
   });
 }
 
+/** 仅拦截文字要求寄发的条目。不能据此猜收件人、发信或认定送达。 */
+export function pendingLetter(item: SubmissionItem): boolean {
+  if (item.sent_letter_id || item.structured) return false;
+  return item.raw_order.split(/[，,。！？；;\n]/u).some(fragment => {
+    const line = fragment.trim();
+    const action = /发函|致函|复函|回函|发信|回信|致电|回电|(?:发出|发送|递交|发给|起草).{0,20}(?:照会|信件|书面答复|公函)|(?:正式|书面|外交)(?:答复|回复)|(?:答复|回复)(?:对方|来信|来函|.{0,14}(?:政府|大使|外交部|首相))|(?:^|请|向|给|对).{0,24}回复|\b(?:send (?:a |an )?(?:letter|reply|note)|reply to)\b/iu.exec(line);
+    if (!action) return false;
+    const prefix = line.slice(0,action.index + action[0].length);
+    return !/(?:拒绝|无需|不予|不必|停止|暂不|不再|勿|不要|等待|收到|未获|若有|如有|获得|不作|不发|不回|不复|不致|不主动|do not|no reply)/iu.test(prefix);
+  });
+}
+
 /** Independent suggestion for the host. Never overwrite the seat's original text or classification. */
 export function suggestDecisionIntent(item: SubmissionItem): DecisionIntent {
   const basis = item.raw_order.trim();
+  if (item.sent_letter_id) return { kind: "stance", basis, target_id: item.sent_letter_id };
+  if (item.directive) return { kind: "stance", basis };
   if (item.structured?.op_type === "RecordSupport" &&
-      ["oppose", "withdraw", "decline"].includes(item.structured.payload.stance)) return { kind: "execute", basis };
+      (item.structured.payload.contribute === false ||
+       ["oppose", "withdraw", "decline"].includes(item.structured.payload.stance))) return { kind: "execute", basis };
   if (/否决|不同意|不批准|反对|拒绝|不得|禁止/u.test(basis)) return { kind: "stance", basis };
   if (explicitRateHold(item)) return { kind: "maintain", basis };
   if (/维持(?:现状|原状|当前|现行)|暂不(?:调整|改变|变动|加税|执行)|保持.{0,10}不变|按兵不动/u.test(basis)) {
@@ -96,13 +112,21 @@ export function decisionSubstep(month: string, window: Pick<BriefingPacket, "sim
 }
 
 const id = z.string().min(1).max(160);
+export const officeWorkSchema = z.strictObject({
+  matter:id,revision:z.int().positive(),task:id,appointment:id,choice:z.enum(["file","decline","defer"]),
+  revisit_month:z.int().positive().optional(),
+}).refine(row => (row.choice === "defer") === (row.revisit_month !== undefined),{
+  message:"仅延期须指定后续复办经济月",path:["revisit_month"],
+});
 export const decisionIntentSchema = z.strictObject({
   submission_status: z.enum(["submitted", "abstained"]),
   rationale: z.string().max(8000).optional(),
   items: z.array(z.strictObject({
     item_id: id, raw_order: z.string().min(1).max(8000), mode_hint: z.enum(["strict", "best_effort"]).optional(),
+    sent_letter_id: z.string().regex(/^sha256:[0-9a-f]{64}$/u).optional().describe("本人本期已发信的 message_id。只登记送达，另起条目办理执行"),
     intent: classificationSchema.optional(),
     structured: decisionCommandSchema.optional(),
+    directive: directiveSchema.optional(),
     effective_month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/u).optional(),
     depends_on: z.array(id).min(1).max(20).optional(),
     execution: z.enum(["independent", "atomic"]).optional(),

@@ -73,6 +73,7 @@ const { values } = parseArgs({
     "political-fixture": { type: "string" },
     "personnel-trial": { type: "boolean", default: false },
     "fiscal-pressure": { type: "boolean", default: false },
+    "office-trial": { type: "boolean", default: false },
     "verified-deputy": { type: "boolean", default: false },
     "support-fixture": { type: "string" },
     "regional-fixture": { type: "string" },
@@ -101,7 +102,7 @@ if (values.help) {
     "[--api-format auto|responses|chat_completions|anthropic|gemini] [--gm-api-format auto|responses|chat_completions|anthropic|gemini] [--stream true|false] " +
     "[--economy-version dynamic-market-v2|fixed-v1] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
-    "[--political-review] [--personnel-trial [--verified-deputy [--fiscal-pressure]]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
+    "[--political-review] [--office-trial | --personnel-trial [--verified-deputy [--fiscal-pressure]]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
     "[--regional-config <名册文件> | --mock-llm --regional-fixture full|demand] " +
     "[--mock-llm --support-fixture withdraw|missed|delivered] [--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
     "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] [--mail-tail-ms 30000] " +
@@ -796,14 +797,14 @@ async function main() {
   const { date } = baseline;
   const settings = imported ? imported.settings : policy.roster ? { ...baseline.settings, regions: regionalRosterSchema.parse(JSON.parse(await readFile(policy.roster,"utf8"))) } : baseline.settings;
   policy.regions = settings.regions;
-  const world = stored?.world ?? (imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy, policy.pressure) :
+  const world = stored?.world ?? (imported ? imported.snapshot : compactWorld(policy.personnel ? personnelTrial(baseline.world, policy.verifiedDeputy, policy.pressure, policy.office) :
     policy.fixture ? createPoliticalFixture(baseline.world) : baseline.world));
   // Restoring a campaign cannot change the binding, credentials or endpoint via its role notes.
   const savedProfiles = values.resume && existsSync(join(directory,"agent-profiles.json")) ?
     Object.fromEntries(Object.entries(JSON.parse(await readFile(join(directory,"agent-profiles.json"),"utf8")))
       .map(([id,{role,objective,model}]) => [id,{role,objective,...(model && {model})}])) : undefined;
   const profiles = { ...(savedProfiles ?? baseline.profiles), ...(policy.fixture && POLITICAL_FIXTURE.profiles),
-    ...(policy.personnel && personnelTrialProfiles(policy.verifiedDeputy, policy.pressure)) };
+    ...(policy.personnel && personnelTrialProfiles(policy.verifiedDeputy, policy.pressure, policy.office)) };
   const openingHash = stored?.state_hash ?? await canonicalStateHash(world);
   const mockServer = mockLlm ? startMockLlmServer() : undefined;
   let llmBaseUrl;
@@ -875,7 +876,7 @@ async function main() {
   const resuming = Boolean(values.resume);
   const host = resuming
     ? JSON.parse(await readFile(join(directory, "credentials.json"), "utf8")).host
-    : imported ? runtime.importNode(imported) : runtime.initialize({ ...settings, economy_rules_version: economyVersion, months_per_turn: studio?.opening.settings.months_per_turn ?? monthsPerTurn ?? (policy.regional ? 1 : policy.support ? 2 : 3) }, world, date);
+    : imported ? runtime.importNode(imported) : runtime.initialize({ ...settings, ...(policy.office && {identity_policy:"person"}), economy_rules_version: economyVersion, months_per_turn: studio?.opening.settings.months_per_turn ?? monthsPerTurn ?? (policy.regional ? 1 : policy.support ? 2 : 3) }, world, date);
   const existingTokens = resuming
     ? JSON.parse(await readFile(join(directory, "seat-tokens.json"), "utf8"))
     : undefined;
@@ -1175,7 +1176,9 @@ async function main() {
       if (values["activity-round"]) {
         const existingActRounds = resuming || policy.enabled ? await gm.call("gm_list_activity_rounds", { branch: "main" }) : [];
         const sameTurn = r => r.turn === q && (!allocation || r.base_node_hash === allocation.request.base_node_hash);
-        const existingClosed = existingActRounds.find(r => sameTurn(r) && r.state === "closed");
+        // 按最新轮次继续。主持可能在空轮关闭后、正式交单前重开活动。
+        const latestActivity=existingActRounds.find(r=>sameTurn(r) && r.state!=="void");
+        const existingClosed = latestActivity?.state==="closed" ? latestActivity : undefined;
         if (existingClosed) {
           activitySummary = activityReport(existingClosed);
           process.stderr.write(
@@ -1200,7 +1203,7 @@ async function main() {
             }, mailRoster);
             await activityMail.run(async () => {
               const activityOptions = {
-                politicalAdjudication: policy.enabled,
+                politicalAdjudication: policy.enabled, seatSkill:desk.seatSkill,
                 runtime: baseUrl,
                 branch: "main",
                 baseUrl: llmBaseUrl,
@@ -1226,6 +1229,15 @@ async function main() {
                 if (missing.length) {
                   const retry = await runActivityRound(activityOptions, missing);
                   await recordAttempts("activity", actRound.activity_round_id, 2, retry);
+                }
+              }
+              // 技术失败不能记为主动观望。保留窗口与已交原单，重连只派发缺席者。
+              if(policy.live && !values["allow-offline-defaults"]) {
+                const current=(await gm.call("gm_list_activity_rounds",{branch:"main"}))
+                  .find(r=>r.activity_round_id===actRound.activity_round_id);
+                const missing=current?.seats.filter(id=>!current.submitted_seats.includes(id));
+                if(missing?.length && missing.length>=Math.min(2,current.seats.length)) {
+                  throw Object.assign(new Error(`活动收单暂停：${missing.length}/${current.seats.length} 席无有效原单。截止前可续跑未交单席，或主持确认采用缺省。`),{code:"PILOT_PAUSED"});
                 }
               }
             });
@@ -1324,7 +1336,7 @@ async function main() {
         decisionResults = await mail.run(async () => {
           if (!dispatchSeats.length) return [];
           const decisionOptions = {
-            politicalAdjudication: policy.enabled,
+            politicalAdjudication: policy.enabled, seatSkill:desk.seatSkill,
             runtime: baseUrl,
             branch: "main",
             baseUrl: llmBaseUrl,
@@ -1508,7 +1520,7 @@ async function main() {
       `- 输出目录: ${directory}`,
       ...(policy.live ? [`- 主持问答共 ${questions.length} 问，答复 ${answers.length} 份，进入模型 ${answers.filter(a=>a.first_confirmed).length} 份，活动交单前确认 ${answers.filter(a=>a.before_activity_submission).length} 份。详见 answer-timing.json。`] : []),
       `- 初始快照哈希: ${openingHash}`,
-      ...(policy.enabled ? [`- 政治审签已启用，主持为 ${policy.actor}，${policy.personnel ? "三席人事试局" : policy.fixture ? "合成任免对照 " + policy.fixture : policy.support ? "合成支持对照 " + policy.support : policy.regional ? "合成大区对照 " + policy.regional : "由主持逐项确认"}`] : []),
+      ...(policy.enabled ? [`- 政治审签已启用，主持为 ${policy.actor}，${policy.office ? "四席经办试局" : policy.personnel ? "三席人事试局" : policy.fixture ? "合成任免对照 " + policy.fixture : policy.support ? "合成支持对照 " + policy.support : policy.regional ? "合成大区对照 " + policy.regional : "由主持逐项确认"}`] : []),
       `- 参演国家 (${selectedCountries.length}): ${selectedCountries.join(", ")}`,
       ...(strict ? ["- 需登记代表后方可开席的旧席号 "+(identities.unrepresented.join("、") || "无")] : []),
       `- GM 代管无席位国家 (${gmManagedCountries.length}): ${gmManagedCountries.join(", ") || "无"}`,

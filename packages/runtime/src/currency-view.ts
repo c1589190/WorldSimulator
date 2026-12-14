@@ -10,14 +10,17 @@ export function currenciesAt(world: CanonicalWorldSnapshot): WorkbenchCurrency |
 export function settlementsAt(world: CanonicalWorldSnapshot, logistics?: LogisticsResult,
   actorIds?: ReadonlySet<Id>, includeWaterborne = true): TradeSettlement[] {
   const dispatches = new Map(logistics?.dispatches.map(batch => [batch.batch_id, batch]));
+  const published = new Set(world.trade_agreements?.filter(row=>row.visibility === "public").map(row=>row.agreement_id));
   return (logistics?.settlements ?? []).flatMap(settlement => {
     const batch = dispatches.get(settlement.batch_id);
     if (!batch || (!includeWaterborne && batch.journey?.legs.some(leg => leg.voyage_id))) return [];
     const payer = world.actors[batch.payer_id];
     const seller = world.actors[batch.shipper_id];
     if (!payer || !seller) return [];
-    const payments = actorIds && !actorIds.has(payer.id)
+    const permitted = actorIds && !actorIds.has(payer.id)
       ? settlement.payments.filter(line => actorIds.has(line.recipient_id)) : settlement.payments;
+    const payments = actorIds || !includeWaterborne ? permitted.map(({agreement_id,...line}) =>
+      agreement_id && published.has(agreement_id) ? {...line,agreement_id} : line) : permitted;
     return payments.length ? [{ batch_id: batch.batch_id, good_id: batch.good_id, qty: batch.qty,
       from_country: seller.country_id, to_country: payer.country_id, payments }] : [];
   });

@@ -61,6 +61,10 @@ function differences(before: TimelineNode, after: TimelineNode, country: Id): Go
   return [
     ...difference("identity", { policy: before.snapshot.government?.identity_policy }, { policy: after.snapshot.government?.identity_policy }),
     ...politicalTables.flatMap(table => difference("politics/" + table, before.snapshot.politics?.[table] ?? {}, after.snapshot.politics?.[table] ?? {})),
+    ...difference("support/positions", Object.fromEntries((before.snapshot.support?.positions ?? []).map(p => [p.id,p])),
+      Object.fromEntries((after.snapshot.support?.positions ?? []).map(p => [p.id,p]))),
+    ...difference("support/resources", Object.fromEntries((before.snapshot.support?.resources ?? []).map(r => [r.month + "/" + r.id,r])),
+      Object.fromEntries((after.snapshot.support?.resources ?? []).map(r => [r.month + "/" + r.id,r]))),
     ...difference("fiscal", before.snapshot.state_economy?.[country] ?? {}, after.snapshot.state_economy?.[country] ?? {}),
     ...difference("template", before.snapshot.government?.templates ?? {}, after.snapshot.government?.templates ?? {}),
     ...difference("government-template", a?.template ? { [country]: a.template } : {}, b?.template ? { [country]: b.template } : {}),
@@ -74,6 +78,7 @@ function differences(before: TimelineNode, after: TimelineNode, country: Id): Go
     ...difference("appointment", a?.appointments ?? {}, b?.appointments ?? {}),
     ...difference("relation", a?.relations ?? {}, b?.relations ?? {}),
     ...difference("power", a?.powers ?? {}, b?.powers ?? {}),
+    ...difference("directive", a?.directives ?? {}, b?.directives ?? {}),
     ...difference("procedure", a?.procedures ?? {}, b?.procedures ?? {}),
     ...difference("case", a?.cases ?? {}, b?.cases ?? {}),
     ...difference("effective-case",

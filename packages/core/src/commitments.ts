@@ -102,7 +102,7 @@ export function commitmentProblem(world: WorldState, command: Operation, grant: 
     if (request.issue !== terms.issue || request.until_month !== terms.until_month || request.revocable !== terms.revocable ||
         !Number.isSafeInteger(request.until_month) || request.until_month <= month) return "承诺期限、议题或撤回条款不符";
     const position = currentPositions(world).find(row => row.id === request.position);
-    if (!position || position.origin === "opening" || position.stance !== "support" || position.subject !== payer.id ||
+    if (!position || position.origin === "opening" || position.stance !== "support" || position.contribute === false || position.subject !== payer.id ||
         position.issue !== request.issue) return "缺少该主体在本议题上的有效正式支持记录";
   } else if (!prior || prior.mandate !== grant.id || prior.payer !== payer.id || prior.scale !== scale ||
     prior.purpose !== p.purpose || prior.currency !== p.currency || prior.recipient !== p.recipient ||

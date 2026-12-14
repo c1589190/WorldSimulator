@@ -1,3 +1,4 @@
+import { directiveQuery } from "./directive-schema.js";
 import { formationQuerySchema, formationExportSchema, formationChangeSchema, formationCommitSchema } from "./formation-schema.js";
 import { regionalPlanSchema } from "./regions.js";
 import { imageQuery } from "./scenario-atlas.js";
@@ -5,7 +6,7 @@ import { governmentChangeSchema, governmentStepSchema } from "./government-schem
 import { politicalInputSchema, voteRuleSchema } from "./political-schema.js";
 import type { GovernmentChange, PoliticalInput } from "@worldsim/core";
 import { checklistSchema, configureSchema, confirmationSchema, modelSourceSchema, reviewSchema, routeSchema, skillUseSchema } from "./adjudication-schema.js";
-import { decisionIntentSchema } from "./decision-intent.js";
+import { decisionIntentSchema, officeWorkSchema } from "./decision-intent.js";
 import { preflightInputSchema } from "./decision-preflight.js";
 import { agreementTermsSchema } from "./trade-agreement-schema.js";
 import { z } from "zod";
@@ -74,6 +75,10 @@ const noArgs = z.strictObject({});
 const atRound = z.strictObject({ round_id: id });
 const draftVersion = z.strictObject({ draft_id: id, version: z.number().int().positive(), digest: hash });
 const draftSelection = z.strictObject({ versions: z.array(draftVersion).min(1).max(100) });
+const deliveryOptions = draftSelection.extend({ receipt_only: z.boolean().optional() });
+function withoutPayload<T extends { readonly payload: unknown }>({ payload: _payload, ...receipt }: T) {
+  return receipt;
+}
 const inventoryAmendment = z.strictObject({ kind: z.literal("inventory"), actor_id: id, good_id: id,
   before: z.number().nonnegative(), after: z.number().nonnegative(), source: z.string().min(1).max(8000), reason: z.string().min(1).max(8000) });
 
@@ -157,6 +162,8 @@ export const operations: Readonly<Record<string, Operation>> = {
     economyPosition.extend({ country_id: id }), (r, t, a) => r.countryEconomyView(t, a.branch, a.country_id, a.node_hash, a.limit_ticks)),
   query_market_detail: operation(all, "读取获准的市场区物价、主体、通道与历史报价", true,
     economyPosition.extend({ market_zone_id: id }), (r, t, a) => r.marketDetailView(t, a.branch, a.market_zone_id, a.node_hash, a.limit_ticks)),
+  query_directives: operation(["host", "seat"], "查组织命令、请求和谈判。席位以实发简报的 actors、contacts、orders 填原单 directive，用 records 的 respond_as、react_as 独立回应。主持可按国家、节点和原单事项查依据与送达。", true,
+    directiveQuery, (r, t, a) => r.queryDirectives(t, a)),
   query_formations: operation(all, "查获准单位、人员与物资目录、直属及逐级汇总。可按驻地反查，用 compare_node_hash 对照另一节点", true,
     formationQuerySchema, (r, t, a) => r.queryFormations(t, a)),
   gm_export_formations: operation(gm, "按国家或单位批量导出原生编制、模板与目录映射，未挂接单位单列", true,
@@ -181,14 +188,18 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_restrict_seat_views: operation(gm, "收紧席位的结构化查询授权", false, z.strictObject({
     seat_id: id, allowed: z.array(z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"])),
   }), (r, t, a) => { r.restrictSeatViews(t, a.seat_id, a.allowed); return { seat_id: a.seat_id }; }),
-  query_politics: operation(all, "读取节点上的议会、选举与职权，席位仅可读取实收材料", true, govPosition,
+  query_politics: operation(all, "读取节点上的议会、选举与职权。主持可另查政治支持来源、资源、履约和响应，席位仅可读取实收材料", true, govPosition,
     (r, t, a) => r.queryPolitics(t, a)),
   gm_confirm_regional_plan: operation(gm, "活动前按主体和事项核准本回合地方代表、交接与代管", false, regionalPlanSchema,
     (r,t,a) => r.confirmRegionalPlan(t,a)),
   gm_configure_adjudication: operation(gm, "提交或确认本分支的政治审签席位、代管人与规程", false, configureSchema,
     (r, t, a) => r.configureAdjudication(t, a)),
+  gm_adjudication_skills: operation(gm,"领取分支已确认的规程正文、版本和摘要。续跑须沿用本版。",true,atBranch,
+    (r,t,a)=>r.adjudicationSkills(t,a.branch)),
   gm_adjudication_status: operation(gm, "查看办理来源、议程、待办、规程记录与当前试算差异", true, atBranch,
     (r, t, a) => r.adjudicationStatus(t, a.branch)),
+  gm_route_cases: operation(gm,"同一分支原子分流。items 逐案填批次开始前的版本。先 link 到旧案再 open 或 defer，旧案版本自动计入同批合并。",false,
+    atBranch.extend({items:z.array(routeSchema.omit({branch:true})).min(1).max(100)}),(r,t,a)=>r.routeCases(t,a.branch,a.items)),
   gm_route_case: operation(gm, "按案件版本立案、合案、转询、暂缓、驳回或仅记录意见", false, routeSchema,
     (r, t, a) => r.routeCase(t, a)),
   gm_prepare_checklist: operation(gm, "调阅本轮初裁或试算复核材料及选用的规程正文", false, checklistSchema,
@@ -213,16 +224,24 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_query_seat_identities: operation(gm, "核对在任人物、代表范围、执行权源、操作者和待登记席号", true,
     atBranch, (r, t, a) => r.querySeatIdentities(t, a.branch)),
   gm_query_government: operation(all, "按世界节点读取获准的政府编制", true, govPosition, (r, t, a) => r.queryGovernment(t, a)),
+  gm_query_office_work: operation(gm,"按国查询本人办理和会签任务、已收原单、缺件、待恢复及已核验结果",true,
+    atBranch.extend({country:id}), (r,t,a) => r.officeWork(t,a.branch,a.country)),
+  gm_save_office_work: operation(gm,"从已关闭活动轮按实收原单的 source 批量保存经办草稿，使用政府预览和提交工具审签",false,
+    atBranch.extend({country:id,sources:z.array(hash).min(1).max(512),previous:govRef.optional(),
+      return_reason:z.string().trim().min(1).max(2000).optional().describe("仅退回签办件时填写，保留本人原意，说明待补条件")}),
+    (r,t,a)=>r.saveOfficeWork(t,a.branch,a.country,a.sources,a.previous,a.return_reason)),
   gm_query_personnel: operation(gm, "按历史节点核对岗位、人力、任期和指定议题的人物证据", true,
     govPosition.extend({ country: id, person: id.optional(), issue: id.optional() }), (r,t,a) => r.queryPersonnel(t,a)),
   gm_search_government_nodes: operation(all, "查找获准的政府机构、职位、人物和政治事项", true, govPosition.extend({ query: z.string().max(160) }),
     (r, t, a) => r.searchGovernmentNodes(t, a, a.query)),
+  gm_query_matter: operation(gm,"按议案编号核对原案、程序、签收与当前有效委托。可按国家、节点或日期限定。",true,
+    govPosition.extend({matter:id}),(r,t,a)=>r.queryMatter(t,a,a.matter)),
   gm_query_political_case: operation(gm, "查看政治事项的程序、证据和生效状态", true,
     govPosition.extend({ case_id: id }), (r, t, a) => r.politicalCase(t, a, a.case_id)),
   gm_list_government_drafts: operation(gm, "列出本分支的政府变更草稿", true, atBranch, (r, t, a) => r.governmentDrafts(t, a.branch)),
   gm_get_government_draft: operation(gm, "查政府变更草稿的当前或旧版本", true,
     govRef.partial({ version: true }), (r, t, a) => r.governmentDraft(t, a)),
-  gm_save_government_draft: operation(gm, "保存政府变更草稿及其版本", false,
+  gm_save_government_draft: operation(gm, "保存政府或政治变更。political 中用 configure.support 登记开局估计 estimates 与未来工时和渠道 resources", false,
     govPosition.extend({ change: governmentChangeSchema, previous: govRef.optional() }),
     (r, t, a) => r.saveGovernmentDraft(t, a, a.change as unknown as GovernmentChange, a.previous)),
   gm_record_procedure_step: operation(gm, "将政治程序步骤写入待审签草稿", false,
@@ -234,8 +253,12 @@ export const operations: Readonly<Record<string, Operation>> = {
   gm_cancel_government_draft: operation(gm, "取消一份政府变更草稿", false, govRef, (r, t, a) => r.cancelGovernmentDraft(t, a)),
   gm_preview_government_change: operation(gm, "预览政府改组的结构、授权、原单与通知影响", true, govRef,
     (r, t, a) => r.previewGovernmentChange(t, a)),
-  gm_commit_government_change: operation(gm, "按预览摘要审签政府节点", false, govRef.extend({ digest: hash }),
-    (r, t, a) => r.commitGovernmentChange(t, a, a.digest)),
+  gm_commit_government_change: operation(gm, "按预览摘要审签政府节点。receipt_only=true 只取节点和日期摘要。", false,
+    govRef.extend({ digest: hash,receipt_only:z.boolean().optional() }), (r,t,{receipt_only,digest,...ref})=>{
+      const result=r.commitGovernmentChange(t,ref,digest);
+      const {node_hash,parent_node_hash,state_hash,branch,sim_date}=result;
+      return receipt_only ? {node_hash,parent_node_hash,state_hash,branch,sim_date} : result;
+    }),
   gm_get_preparation: operation(gm, "查看当前整备方案", true, atBranch, (r, t, a) => r.preparation(t, a.branch)),
   gm_prepare_round: operation(gm, "整备期初并生成分席草稿", false, atBranch.extend({ seat_ids: z.array(id).optional(),
     base_node_hash: hash.optional() }), (r, t, a) => r.prepareRound(t, a.branch, a.seat_ids, a.base_node_hash)),
@@ -248,17 +271,29 @@ export const operations: Readonly<Record<string, Operation>> = {
     atRound.extend({ change: amendment }), (r, t, a) => r.previewPreparationAmendment(t, a.round_id, a.change)),
   gm_commit_preparation_amendment: operation(gm, "审签期初库存、汇率或月度经济迁移", false,
     atRound.extend({ change: amendment, digest: hash }), (r, t, a) => r.commitPreparationAmendment(t, a.round_id, a.change, a.digest)),
-  gm_list_delivery_drafts: operation(gm, "查看草稿和审签版本", true, atBranch, (r, t, a) => r.deliveryDrafts(t, a.branch)),
+  gm_list_delivery_drafts: operation(gm, "查看草稿和审签版本。pending_only 只列待审和待发件，可指定席位。", true,
+    atBranch.extend({pending_only:z.boolean().optional(),seat_id:id.optional()}),
+    (r,t,a)=>r.deliveryDrafts(t,a.branch).filter(row=>(!a.pending_only || row.state==="draft" || row.state==="approved")
+      && (!a.seat_id || a.seat_id===row.seat_id))),
   gm_list_deliveries: operation(gm, "查看实际投递与读件", true, atBranch, (r, t, a) => r.deliveries(t, a.branch)),
   gm_regenerate_round_drafts: operation(gm, "重新按当前期初与权限生成简报", false, atRound,
     (r, t, a) => r.regenerateRoundDrafts(t, a.round_id)),
   gm_revise_delivery_draft: operation(gm, "修改 GM 说明并保留原草稿版本", false,
-    z.strictObject({ version: draftVersion, note: z.string().max(16000) }), (r, t, a) => r.reviseDelivery(t, a.version, a.note)),
+    z.strictObject({ version: draftVersion, note: z.string().max(16000), receipt_only: z.boolean().optional() }), (r, t, a) => {
+      const row = r.reviseDelivery(t, a.version, a.note);
+      return a.receipt_only ? withoutPayload(row) : row;
+    }),
   gm_cancel_delivery_draft: operation(gm, "取消指定待发版本", false, draftVersion, (r, t, a) => r.cancelDelivery(t, a)),
   gm_publish_deliveries: operation(gm, "一次确认并投递列出的邀请、活动、简报或回执，失效项单列",
     false, draftSelection.extend({ branch }), (r, t, a) => r.publishDeliveries(t, a.branch, a.versions)),
-  gm_approve_delivery: operation(gm, "确认明确列出的草稿版本", false, draftSelection, (r, t, a) => r.approveDeliveries(t, a.versions)),
-  gm_deliver: operation(gm, "将已确认版本正式发送到决策人收件箱", false, draftSelection, (r, t, a) => r.deliver(t, a.versions)),
+  gm_approve_delivery: operation(gm, "确认明确列出的草稿版本。receipt_only 可省略重复正文。", false, deliveryOptions, (r, t, a) => {
+    const rows = r.approveDeliveries(t, a.versions);
+    return a.receipt_only ? rows.map(withoutPayload) : rows;
+  }),
+  gm_deliver: operation(gm, "将已确认版本正式发送到决策人收件箱。receipt_only 可省略重复正文。", false, deliveryOptions, (r, t, a) => {
+    const rows = r.deliver(t, a.versions);
+    return a.receipt_only ? rows.map(withoutPayload) : rows;
+  }),
   gm_open_intake: operation(gm, "核对投递后开放受理并设置截止", false,
     atRound.extend({ deadline: z.iso.datetime() }), (r, t, a) => r.openIntake(t, a.round_id, a.deadline)),
   freeze_round: operation(gm, "冻结截止收件与各席提交摘要", false,
@@ -271,9 +306,17 @@ export const operations: Readonly<Record<string, Operation>> = {
       r.registerScenarioEvent(t, a.branch, a.event_id, a.event as unknown as ScenarioEvent);
       return { event_id: a.event_id };
     }),
-  simulate_turn: operation(gm, "以冻结基点隔离试跑并取得发布摘要", false,
-    z.strictObject({ bundle, rules: record.optional() }),
-    (r, t, a) => r.previewTurn(t, a.bundle as unknown as TurnBundle, a.rules as TurnRules | undefined)),
+  gm_query_trial: operation(gm,"按当前试算的 bundle_digest 分页核对实际收付款及指定账户期末现金。指定付款国库时附各月预算执行。可按付款人、收款人或凭据前缀过滤流水。",true,
+    atBranch.extend({bundle_digest:hash,payer:id.optional(),payee:id.optional(),reference_prefix:id.optional(),
+      offset:z.int().nonnegative().default(0),limit:z.int().min(1).max(100).default(25)}),(r,t,a)=>r.trialLedger(t,a)),
+  simulate_turn: operation(gm, "以冻结基点隔离试跑并取得发布摘要。receipt_only=true 省略世界快照，明细按 gm_query_trial 查询。", false,
+    z.strictObject({ bundle, rules: record.optional(),receipt_only:z.boolean().optional() }),
+    async (r,t,a)=>{
+      const result=await r.previewTurn(t,a.bundle as unknown as TurnBundle,a.rules as TurnRules|undefined);
+      if(!a.receipt_only || result.kind!=="valid") return result;
+      const {preview:{state_hash,preview_digest,conservation,months,receipts},...rest}=result;
+      return {...rest,preview:{state_hash,preview_digest,conservation,months,receipts}};
+    }),
   commit_turn: operation(gm, "按已验证的提交摘要原子发布", false, z.strictObject({ branch, bundle_digest: hash }),
     (r, t, a) => r.commitTurn(t, a.branch, a.bundle_digest)),
   read_chronicle: operation(gm, "从本地存档读取原始决策、裁决、事实和战报版本", true, atNode,
@@ -353,15 +396,15 @@ export const operations: Readonly<Record<string, Operation>> = {
     phase_id: id, after: z.number().int().nonnegative(),
   }), (r, t, a) => r.seatModelInbox(t, a.phase_id, a.after)),
   gm_list_questions: operation(gm, "列出当前分支的席位问答", true, atBranch, (r, t, a) => r.gmQuestions(t, a.branch)),
-  seat_propose_trade_agreement: operation(seat, "提出需双方签署及 GM 审签的过境清算条款", false, z.strictObject({
+  seat_propose_trade_agreement: operation(seat, "提出双边过境、清算、援助、贷款、制裁或改约。须双方签署、主持审签，国库付款另验授权", false, z.strictObject({
     request_id: id, recipient: id, terms: agreementTermsSchema,
   }), (r, t, a) => r.proposeTradeAgreement(t, a.request_id, a.recipient, a.terms)),
   seat_sign_trade_agreement: operation(seat, "以本席适用的条约权签署确切条款", false, z.strictObject({
     agreement_id: id,
   }), (r, t, a) => r.signTradeAgreement(t, a.agreement_id)),
-  list_trade_agreements: operation(["seat", "host"], "查看本方条款、签署与生效状态", true, atBranch,
-    (r, t, a) => r.tradeAgreements(t, a.branch)),
-  gm_approve_trade_agreement: operation(gm, "复核双方职权、通道与清算账户并审签", false, z.strictObject({
+  list_trade_agreements: operation(all, "查已公开的协议和履约结果。获准当事席另见本方草案与秘密条款，主持可查审签依据", true, atlasPosition,
+    (r, t, a) => r.tradeAgreements(t, a.branch, a.node_hash)),
+  gm_approve_trade_agreement: operation(gm, "冻结前复核双签、任职、付款授权、通道与改约依据，批准并列入月度履约", false, z.strictObject({
     agreement_id: id,
   }), (r, t, a) => r.approveTradeAgreement(t, a.agreement_id)),
   gm_stage_budget_proposal: operation(gm, "由席位预算提案建立议事草稿并指定适用表决程序", false, z.strictObject({
@@ -379,7 +422,7 @@ export const operations: Readonly<Record<string, Operation>> = {
     id: id.optional(),
   }), (r, t, a) => r.queryView(t, a.view, a.id)),
   seat_get_submission: operation(seat, "核对本参与者的已提交原单", true, atRound, (r, t, a) => r.ownSubmission(t, a.round_id)),
-  seat_submit_decision: operation(seat, "提交一份绑定简报锚点的决策单", false, z.strictObject({ decision }),
+  seat_submit_decision: operation(seat, "提交一份绑定简报锚点的决策单。兼任者可逐项填 directive，组织收发和独立回应从 query_directives 核对，经济授权另列 structured", false, z.strictObject({ decision }),
     (r, t, a) => ({ content_hash: r.submit(t, a.decision as Parameters<CampaignRuntime["submit"]>[1]) })),
   seat_list_offers: operation(seat, "读取本席参与的正式提议与答复", true, noArgs, (r, t) => r.getOffers(t)),
   seat_make_offer: operation(seat, "向指定席位发送正式提议", false,
@@ -436,7 +479,8 @@ export const operations: Readonly<Record<string, Operation>> = {
         activity_status: z.enum(["active", "quiet"]),
         items: z.array(z.strictObject({
           item_id: id,
-          kind: z.enum(["public_statement", "policy_initiative", "coalition_outreach", "local_petition", "diplomatic_note", "internal_prep"]),
+          kind: z.enum(["public_statement", "policy_initiative", "coalition_outreach", "local_petition", "diplomatic_note", "internal_prep","office_work"]),
+          office_work:officeWorkSchema.optional(),
           title: z.string().trim().min(1).max(200),
           detail: z.string().trim().min(1).max(4000),
           target_seat_id: id.optional(),

@@ -1,3 +1,5 @@
+import { recheckDirectives, validateCommandPowers } from "./directives.js";
+import { validLearning } from "./administration.js";
 import { boundMatter, checkImplementation } from "./implementation.js";
 import { activeAppointment, isPoliticalDate, requireRule } from "./government-rules.js";
 export { GovernmentError, activeAppointment, isPoliticalDate } from "./government-rules.js";
@@ -224,6 +226,9 @@ function retireNode(government: Government, operation: Extract<GovernmentEffect,
     })) };
   }
   for (const office of Object.values(government.nodes)) {
+    if (office.access?.combined_offices?.includes(target.id)) {
+      office.access.combined_offices = office.access.combined_offices.filter(id => id !== target.id);
+    }
     const visible = office.access?.visible_node_ids;
     if (!office.access || office.id === target.id || !visible?.includes(target.id)) continue;
     const successor = canTransfer(`access/${office.id}`);
@@ -289,15 +294,17 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
   const change = JSON.parse(canonicalizeJson(input)) as GovernmentChange;
   requireRule(isPoliticalDate(change.date) && change.reason.trim() && change.evidence.source.trim(),
     "change", "需要有效政治日期、依据和原因");
-  if (change.political?.some(a => a.kind === "certify_task")) {
+  if (change.political?.some(a => a.kind === "certify_task" || a.kind === "handle_task")) {
     requireRule(change.evidence.status === "verified" && change.mode === "procedure" && !change.operations.length,
       "change", "材料核验须独立登记已核实的依据");
   }
   const world = copyWorld(snapshot);
+  // 已经中断的权源不能靠同编号补发而复活。
+  recheckDirectives(world, change.date);
   const first = periodStart ? effectiveFiscalMonth(world, periodStart, change.date) : undefined;
   const next = (world.economy_month ?? world.tick * 3) + 1;
   if (change.political?.length && !change.operations.length) {
-    applyPoliticalActions(world, change.country, change.date, change.evidence.source, change.political);
+    applyPoliticalActions(world, change.country, change.date, change.evidence.source, change.political, first);
     return world;
   }
   const register: GovernmentRegister = world.government ??= { countries: {}, templates: {} };
@@ -516,7 +523,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
           const applications = new Set<string>();
           for (const line of item.budget.lines) if (line.kind === "public_works" && line.application) {
             const app = line.application;
-            requireRule(!applications.has(app.id) && !line.good_id && !line.wage_transfer_pop_id &&
+            requireRule(!applications.has(app.id) && validLearning(app) && !line.good_id && !line.wage_transfer_pop_id &&
               isActiveNode(government, app.office)?.kind === "office" && lookup(world.actors, line.contractor_id) &&
               Number.isFinite(app.amount) && Number.isFinite(app.amount_per_hour) && app.amount > 0 && app.amount_per_hour > 0,
               "administration", "工程复核仅适用于有责任岗位和独立凭据的现金合同");
@@ -610,5 +617,7 @@ export function applyGovernmentChange(snapshot: CanonicalWorldSnapshot, input: G
   if (enacted) checkImplementation(world, government, enacted, change.date, true);
   if (change.political?.length) applyPoliticalActions(world, change.country, change.date, change.evidence.source, change.political);
   validateRepresentatives(world, government, snapshot.government?.countries[change.country], change.date);
+  validateCommandPowers(world);
+  recheckDirectives(world, change.date);
   return world;
 }

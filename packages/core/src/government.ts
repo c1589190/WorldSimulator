@@ -9,7 +9,7 @@ export interface GovernmentEvidence {
 
 export type GovernmentNodeKind = "institution" | "body" | "office" | "unit";
 export type GovernmentView = "accounts" | "forces" | "logistics" | "mandates" | "intel" | "sna" | "map" | "capacity";
-export type PoliticalRole = "propose" | "vote" | "approve" | "countersign" | "supervise" | "execute";
+export type PoliticalRole = "propose" | "vote" | "approve" | "countersign" | "supervise" | "execute" | "command";
 
 /** 仅适用于受任代表的组织席，任职变更不会自动转交原代表资格。 */
 export interface SeatRepresentation {
@@ -26,6 +26,8 @@ export interface SeatRepresentation {
 export interface GovernmentSeatAccess {
   /** 未指定时沿用旧档的账户视角。 */
   read_actor_ids?: Id[];
+  /** 明列本席可兼办组织公务的其他职务。逐任期核验同人，不合并账户。 */
+  combined_offices?: Id[];
   representation?: SeatRepresentation;
   actor_ids: Id[];
   mandate_ids: Id[];
@@ -81,6 +83,8 @@ export interface GovernmentPower {
   id: Id;
   node: Id;
   role: PoliticalRole;
+  /** command 的 subject 是本国单位编号，范围只指向实编。 */
+  formation?: { node_id: Id; reserved_node_ids?: Id[]; independent?: boolean };
   subject: Id;
   jurisdiction?: Id[];
   from?: string;
@@ -160,9 +164,12 @@ export interface Government {
   nodes: Record<Id, GovernmentNode>;
   people: Record<Id, GovernmentPerson>;
   personnel?: import("./personnel.js").GovernmentPersonnel;
+  /** 当期已用于经办的工时，换任不能释放已经消耗的时间。 */
+  office_load?: Record<number,{ people:Record<Id,number>; offices:Record<Id,number> }>;
   appointments: Record<Id, GovernmentAppointment>;
   relations: Record<Id, GovernmentRelation>;
   powers: Record<Id, GovernmentPower>;
+  directives?: Record<Id, import("./directives.js").DirectiveRecord>;
   procedures: Record<Id, GovernmentProcedure>;
   cases: Record<Id, GovernmentCase>;
   successions: GovernmentSuccession[];

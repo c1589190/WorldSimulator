@@ -4,6 +4,7 @@ import type { Government, GovernmentCase } from "./government.js";
 import type { PoliticalMatter, PoliticalAction } from "./politics.js";
 import type { CanonicalWorldSnapshot, WorldState } from "./snapshot.js";
 import { economicTick, lookup } from "./state.js";
+import { checkFiling, validateFiling } from "./office-filing.js";
 
 /** 仅从本节点计算未结义务。后续复核不倒推撤销已生效的任命。 */
 export function implementationFollowups(world: CanonicalWorldSnapshot) {
@@ -29,6 +30,7 @@ export function validatePlan(world: WorldState, country: string, matter: Politic
       requireRule(false, field, "同一程序已有待执行方案");
   }
   for (const task of plan.tasks) {
+    if (task.stage !== "together" && task.filing) validateFiling(world,gov,task);
     requireRule(task.id && lookup(gov.nodes, task.office) &&
       (task.stage === "together" ? lookup(gov.people, task.person) && Number.isSafeInteger(task.hours) && task.hours > 0 :
         task.requirement?.trim() && (task.stage === "before" ||
@@ -48,7 +50,7 @@ export function certifyTask(world: WorldState, country: string, date: string, so
   const gov = world.government?.countries[country];
   const task = matter.implementation?.tasks.find(t => t.id === action.task);
   const field = "matter/" + matter.id + "/" + action.task;
-  requireRule(gov && task && task.stage !== "together" && matter.revision === action.revision &&
+  requireRule(gov && task && task.stage !== "together" && !task.filing && matter.revision === action.revision &&
     matter.phase !== "rejected" && (task.stage === "after") === Boolean(matter.implemented_by),
     field, "任务、版本或办理阶段不符");
   const term = activeAppointment(gov, task.office, date);
@@ -74,6 +76,7 @@ export function checkImplementation(world: WorldState, gov: Government, record: 
     const field = "matter/" + matter.id + "/" + task.id;
     const term = activeAppointment(gov, task.office, date);
     if (!after && task.stage === "before") {
+      if (task.filing) checkFiling(world,gov,matter,task,date);
       const proof = matter.certificates?.find(c => c.task === task.id);
       requireRule(proof && proof.date <= date && term?.id === proof.appointment && gov.nodes[task.office]?.operational &&
         gov.nodes[task.office]?.lawful, field, "缺少当前经办任期凭据：" + task.requirement);

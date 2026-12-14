@@ -24,7 +24,7 @@ const scopeStatus: Readonly<Record<ErrorCode, number>> = {
 };
 const observationTools = new Set(["round_status", "query_atlas", "query_atlas_timeline", "query_ledger", "query_population", "query_capacity", "query_formations",
   "query_country_economy", "query_market_detail", "gm_query_government", "gm_search_government_nodes", "query_politics",
-  "query_waterborne_freight", "query_transport", "query_transport_map", "query_supply_map", "estimate_transport"]);
+  "list_trade_agreements", "query_waterborne_freight", "query_transport", "query_transport_map", "query_supply_map", "estimate_transport"]);
 
 function json(response: ServerResponse, status: number, value: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });

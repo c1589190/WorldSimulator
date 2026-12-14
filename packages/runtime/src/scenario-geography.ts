@@ -1,17 +1,34 @@
 import { auditMapTopology, findMapPath, linkPathIssues, newWorld, sortedProvinces, topologyDelta,
-  type MapIndex, type WorldState } from "@worldsim/core";
+  type WorldState } from "@worldsim/core";
 import { unique, type ScenarioData } from "./scenario-data.js";
 import type { ScenarioAtlas } from "./scenario-atlas.js";
 
-type Selector = { id:string; province_ids?: number[]|undefined; state_ids?:number[]|undefined; exclude_provinces?:number[]|undefined };
+type Selector = import("zod").output<typeof import("./scenario-data.js").landSelection> & { id:string };
 
-function selectLand(index:MapIndex, selector:Selector) {
-  const { id, province_ids = [], state_ids = [], exclude_provinces = [] } = selector;
+export function selectLand(atlas:ScenarioAtlas, selector:Selector) {
+  const { index, mounted:{substrate:map} } = atlas;
+  const { id, province_ids = [], state_ids = [], exclude_provinces = [], areas=[], exclude_areas=[], exclude_states=[] } = selector;
+  for(const [l,t,r,b] of [...areas,...exclude_areas])
+    if (l<0 || t<0 || r>map.width || b>map.height) throw new Error(id+" 选区超出底图范围");
   const selected = unique(province_ids,id + " 地块");
   for (const n of unique(state_ids,id + " 州")) {
     const state = index.states.get(n);
     if (!state) throw new Error(id + " 州不存在 " + n);
     for (const p of state.province_ids) if (index.provinces.get(p)?.kind === "land") selected.add(p);
+  }
+  if (areas.length || exclude_areas.length) {
+    for (const p of map.provinces) {
+      if (p.kind !== "land") continue;
+      const [x,y]=p.label_point;
+      const inside=([l,t,r,b]:typeof areas[number])=>x>=l && y>=t && x<r && y<b;
+      if (areas.some(inside)) selected.add(p.id);
+      if (exclude_areas.some(inside)) selected.delete(p.id);
+    }
+  }
+  for(const n of unique(exclude_states,id+" 排除州")) {
+    const state=index.states.get(n);
+    if (!state) throw new Error(id+" 待排除的州不存在 "+n);
+    for(const p of state.province_ids) selected.delete(p);
   }
   for (const n of exclude_provinces) if (!selected.delete(n)) throw new Error(id + " 未选中待排除的地块 " + n);
   for (const n of selected) if (index.provinces.get(n)?.kind !== "land") throw new Error(id + " 需要陆地编号 " + n);
@@ -35,7 +52,7 @@ export function assembleGeography(data:ScenarioData, atlas:ScenarioAtlas) {
   if (!countries.size) missing.push("请先登记国家 countries");
   for (const row of data.zones) {
     const sovereign = country(row.country,row.id);
-    const ids = selectLand(atlas.index,row);
+    const ids = selectLand(atlas,row);
     const anchor = row.anchor ?? ids[0]!;
     if (!ids.includes(anchor)) throw new Error(row.id + " 经济节点必须位于本区 " + anchor);
     world.market_zones[row.id] = { id:row.id, name:row.name, country_id:row.country,
@@ -52,7 +69,7 @@ export function assembleGeography(data:ScenarioData, atlas:ScenarioAtlas) {
   }
   for (const row of data.districts) {
     country(row.country,row.id);
-    const ids = selectLand(atlas.index,row);
+    const ids = selectLand(atlas,row);
     for (const p of ids) {
       const cell = controls[p];
       if (!cell || cell.stat_region_id) throw new Error(row.id + " 行政区地块未分区或重复 " + p);
@@ -66,7 +83,7 @@ export function assembleGeography(data:ScenarioData, atlas:ScenarioAtlas) {
     if (!row.owner && !row.controller) throw new Error(row.id + " 需要法定归属或实际控制国");
     if (row.owner) country(row.owner,row.id);
     if (row.controller) country(row.controller,row.id);
-    for (const p of selectLand(atlas.index,row)) {
+    for (const p of selectLand(atlas,row)) {
       const cell = controls[p];
       if (!cell || changed.has(p)) throw new Error(row.id + " 控制关系地块未分区或重复 " + p);
       changed.add(p);

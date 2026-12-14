@@ -261,6 +261,19 @@ export function settlePayments(world: WorldState, payer: Actor, lines: readonly 
   journal: Journal, reference: Id): { payments: CurrencyPayment[]; cost: number } {
   const plan = planPayments(world, payer, lines, qty);
   if (!plan || paymentBlock(world, plan, settlementBudget(world, payer), payer, journal)) throw new Error(`清算资金不足 ${reference}`);
+  return postPayments(world,plan,journal,reference);
+}
+
+/** 按完整票面一次交割。定额承诺不能套用允许缩减数量的现货撮合。 */
+export function settleFixedTransfer(world: WorldState, payer: Actor, recipient: Actor, currency: Id, qty: number,
+  journal: Journal, reference: Id): CurrencyPayment | PaymentBlock {
+  const plan = planPayments(world,payer,[{recipient,category:"transfer",currency,perUnit:qty}],1);
+  if (!plan?.paidBills) return "missing_quote";
+  const reason = paymentBlock(world,plan,settlementBudget(world,payer),payer,journal);
+  return reason ?? postPayments(world,plan,journal,reference).payments[0]!;
+}
+
+function postPayments(world: WorldState, plan: Plan, journal: Journal, reference: Id) {
   for (const leg of plan.legs) {
     const paid = transferCashInCurrency(world, leg.payer, leg.payee, leg.currency, leg.amount, leg.category, journal, reference);
     if (leg.amount - paid > QUANTITY_EPSILON) throw new Error(`清算扣款不一致 ${reference}`);

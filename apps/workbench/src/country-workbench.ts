@@ -1,6 +1,6 @@
 import { action, countryName, text, type CountryEntity } from "./atlas-windows.js";
 
-export const countryTabs = ["overview", "government", "legislature", "elections", "military", "economy", "population"] as const;
+export const countryTabs = ["overview", "government", "diplomacy", "legislature", "elections", "military", "economy", "population"] as const;
 export type CountryTab = typeof countryTabs[number];
 
 export function isCountryTab(value: string | null): value is CountryTab {
@@ -32,7 +32,7 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
   const title = find("country-title");
   const date = find("country-date");
   const politics = find("country-politics");
-  const staging = ["overview", "government", "politics", "military", "economy", "population"] as const;
+  const staging = ["overview", "government", "diplomacy", "politics", "military", "economy", "population"] as const;
   let countries: ReadonlyMap<string, CountryEntity> = new Map();
   let position: CountryPosition | undefined;
 

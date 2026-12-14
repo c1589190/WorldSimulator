@@ -3,6 +3,7 @@ import type { Election } from "./politics.js";
 import type { WorldState } from "./snapshot.js";
 import { economicTick, lookup } from "./state.js";
 import { politicalRule as require } from "./political-rules.js";
+import { currentPositions } from "./political-support.js";
 
 export interface OutreachResource {
   id: Id;
@@ -13,10 +14,13 @@ export interface OutreachResource {
   source: string;
   contacts_per_hour?: number;
   provider?: Id;
+  /** 经政治草稿登记的名册须将工时和活动绑定到正式意愿。旧名册沿用原规则。 */
+  requires_position?: true;
 }
 
 export interface OutreachRequest {
   id: Id;
+  position?: Id;
   issue: Id;
   election: Id;
   district: Id;
@@ -60,9 +64,10 @@ export function outreachProblem(world: WorldState, subject: Id, p: OutreachReque
   const month = economicTick(world);
   const election = lookup(world.politics?.elections ?? {}, p.election);
   const group = election?.groups.find(item => item.id === p.group && item.district === p.district);
+  const candidates = election?.candidates.filter(candidate => candidate.district === p.district &&
+    (election.rule.kind === "plurality" ? candidate.id : candidate.list) === p.list);
   if (!world.economy_month || !group || !election || election.reach?.issue !== p.issue ||
-      !election.candidates.some(candidate => candidate.district === p.district &&
-        (election.rule.kind === "plurality" ? candidate.id : candidate.list) === p.list)) return "活动缺少对应选举、议题、候选人或受众";
+      !candidates?.length) return "活动缺少对应选举、议题、候选人或受众";
   const eligible = group.eligible;
   if (!["failed", "delivered", "unverified"].includes(p.outcome) ||
       ![p.supplied, p.hours, p.contacts, p.unique, p.offset ?? 0].every(Number.isSafeInteger) ||
@@ -75,6 +80,16 @@ export function outreachProblem(world: WorldState, subject: Id, p: OutreachReque
       !channel.source?.trim() || !crew.source?.trim() || ![crew.capacity, channel.capacity, channel.contacts_per_hour]
         .every(n => Number.isSafeInteger(n) && n! > 0)) return "活动缺少可用的组织工时或渠道容量";
   const past = support?.outreach ?? [];
+  const position = currentPositions(world).find(r => r.subject === subject && r.issue === p.issue && r.origin !== "opening");
+  if (position?.contribute === false) return "主体已拒绝投入该议题资源";
+  if (p.position || crew.requires_position || channel.requires_position) {
+    if (!position || position.id !== p.position || position.stance !== "support" || !position.contribute ||
+        !candidates.some(c => c.actor === position.beneficiary || c.person === position.beneficiary || c.caucus === position.beneficiary ||
+          (c.caucus && world.politics?.caucuses[c.caucus]?.party === position.beneficiary))) {
+      return "活动须引用本主体对该候选人或政党的有效正式支持和投入意愿";
+    }
+    if (election.phase !== "announced" || month > election.reach.cutoff_month) return "选举已冻结或超出活动截止月";
+  }
   if (past.some(item => item.id === p.id || item.work_record === p.work_record || item.delivery_record === p.delivery_record ||
       (p.service_record && item.service_record === p.service_record) ||
       (p.payment_request && item.payment_request === p.payment_request))) return "工时、交付或付款凭据重复";
@@ -84,7 +99,9 @@ export function outreachProblem(world: WorldState, subject: Id, p: OutreachReque
     const funding = support?.commitments?.find(c => c.id === (prior || payment?.payload.commitment_id));
     if (!p.payment_request || !p.service_record || (!prior && !(Number(payment?.payload.applied_qty) > 0)) ||
         !funding || funding.issue !== p.issue || funding.recipient !== channel.provider || funding.purpose !== "print" ||
-        !channel.subjects.includes(funding.payer)) return "印刷活动缺少匹配的实付和服务回执";
+        !channel.subjects.includes(funding.payer) || (p.position && (funding.payer !== subject || funding.position !== p.position))) {
+      return "印刷活动缺少匹配的实付和服务回执";
+    }
   } else if (p.payment_request || p.service_record) return "志愿活动不能冒用付费凭证";
   return;
 }

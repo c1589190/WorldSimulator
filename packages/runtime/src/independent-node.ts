@@ -71,6 +71,10 @@ export function verifyNode(input: IndependentNode) {
       handover.observations.some(r => r.entry.as_of_turn >= snapshot.tick)) {
     throw new RuntimeError("ERR_INVALID_INPUT", "节点格式、期界或校验摘要错误");
   }
+  if ((handover.agreements.some(row => row.clauses?.length) || snapshot.trade_agreements?.some(row => row.clauses?.length)) &&
+      digest(handover.agreements) !== digest(snapshot.trade_agreements ?? [])) {
+    throw new RuntimeError("ERR_INVALID_INPUT", "条约交接与节点内的履约事实不一致");
+  }
   const compact = compactWorld(snapshot);
   if (digest(compact) !== digest(snapshot)) throw new RuntimeError("ERR_INVALID_INPUT", "节点含未折算的旧账");
   validateOpening(compact);

@@ -27,11 +27,12 @@ export const voteRuleSchema = z.strictObject({ chamber: id, quorum: count, basis
   numerator: positive, denominator: positive, strict: z.boolean(), wait_days: count.max(365).optional() });
 const formation = z.strictObject({ country: id, appointments: z.array(z.strictObject({ office: id, appointment: id, person: id, hours: positive.optional() })).max(128),
   grants: z.array(grant).max(2048), revoke: ids });
+const filing = z.strictObject({hours:positive,cosigners:z.array(id).max(15).optional(),applications:z.array(id).max(64).optional()});
 const implementation = z.strictObject({ procedure: id, tasks: z.array(z.discriminatedUnion("stage", [
-  z.strictObject({ id, stage: z.literal("before"), office: id, requirement: text,
+  z.strictObject({ id, stage: z.literal("before"), office: id, requirement: text,filing:filing.optional(),
     payroll: z.strictObject({ budget: id, line: count, amount: quantity.positive() }).optional() }),
   z.strictObject({ id, stage: z.literal("together"), office: id, person: id, hours: positive }),
-  z.strictObject({ id, stage: z.literal("after"), office: id, requirement: text, due_month: positive }),
+  z.strictObject({ id, stage: z.literal("after"), office: id, requirement: text, due_month: positive,filing:filing.optional() }),
 ])).min(1).max(64) });
 const matter = z.strictObject({ implementation: implementation.optional(), id, jurisdiction: id, title: text, text, kind: z.enum(["bill", "formation", "budget"]),
   deadline: date, proposer: id.optional(), budget: quantity.optional(), signers: ids,
@@ -71,8 +72,22 @@ const election = z.strictObject({ id, title: text, jurisdiction: id,
   target: z.strictObject({ kind: z.enum(["chamber", "office"]), id }), election_day: date, nominations_close: date, takes_office: date,
   rule, office_permissions: z.array(permission).min(1).max(8).optional(), districts: z.array(district).min(1).max(2048), candidates: z.array(candidate).max(2048), ...electionData });
 
+const supportSetup = z.strictObject({
+  estimates: z.array(z.strictObject({
+    id, subject: id, issue: id, beneficiary: id, stance: z.enum(["support", "oppose", "neutral"]),
+    visibility: z.enum(["host", "subject", "public"]), evidence: text,
+    review_month: positive, until_month: positive, strength: z.int().min(1).max(5).optional(),
+    cash_trigger: z.number().positive().optional(),
+  })).min(1).max(2048).optional().describe("经济月零时登记 GM 判断，不能代替当事人的决定和出资授权"),
+  resources: z.array(z.strictObject({
+    id, month: positive, kind: z.enum(["hours", "volunteer", "print"]), subjects: ids.min(1),
+    capacity: positive, source: text, contacts_per_hour: positive.optional(), provider: id.optional(),
+  })).min(1).max(2048).optional().describe("按未来经济月、共享名册和来源登记工时与渠道。渠道须有每小时接触上限，印刷另须承印方"),
+});
+
 export const politicalActionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("configure"), jurisdictions: z.array(jurisdiction).max(2048).optional(),
+    support: supportSetup.optional(),
     actors: z.array(actor).max(2048).optional(), chambers: z.array(chamber).max(2048).optional(),
     caucuses: z.array(caucus).max(2048).optional(), seats: z.array(seat).max(2048).optional(),
     terms: z.array(term).max(2048).optional(), grants: z.array(grant).max(2048).optional(), migrated_seats: ids.optional() }),
@@ -82,6 +97,12 @@ export const politicalActionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("register_actions"), matter: id, records: z.array(record).min(1).max(2048) }),
   z.strictObject({ kind: z.literal("revise_matter"), matter: id, text, deadline: date.optional(), offers: ids.optional(), implementation: implementation.optional() }),
   z.strictObject({ kind: z.literal("certify_task"), matter: id, revision: positive, task: id, appointment: id }),
+  z.strictObject({kind:z.literal("handle_task"),matter:id,revision:positive,task:id,
+    response:z.strictObject({office:id,appointment:id,choice:z.enum(["file","decline","defer"]),
+      revisit_month:positive.optional(),returned:text.optional(),source:id,date}),
+    material:z.strictObject({requirement:text,
+      payroll:z.strictObject({budget:id,line:count,wage_ceiling:quantity,required:quantity}).optional(),
+      applications:z.array(z.strictObject({id,pending:quantity,payable:quantity})).max(64).optional()})}),
   z.strictObject({ kind: z.literal("freeze_vote"), matter: id }),
   z.strictObject({ kind: z.literal("count_vote"), matter: id }),
   z.strictObject({ kind: z.literal("enact_matter"), matter: id }),

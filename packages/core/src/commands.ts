@@ -275,8 +275,9 @@ function validatePayload(command: WorldCommand): void {
     return;
   }
   const required: Readonly<Record<Id, string>> = requiredFields[command.op_type];
-  const optional: Readonly<Record<Id, string>> = command.op_type === "RecordSupport" ? { previous: "string" } :
-    command.op_type === "RecordOutreach" ? { offset: "number", service_record: "string", payment_request: "string" } :
+  const optional: Readonly<Record<Id, string>> = command.op_type === "RecordSupport"
+    ? { previous: "string", contribute: "boolean", responds_to: "string" } :
+    command.op_type === "RecordOutreach" ? { position: "string", offset: "number", service_record: "string", payment_request: "string" } :
     command.op_type === "TransferInventory"
     ? { from_reserve: "boolean", to_reserve: "boolean", from_node_id: "string", to_node_id: "string",
       earliest_departure_month: "number", latest_arrival_month: "number", purpose: "string",
@@ -322,6 +323,9 @@ export class CommandGate {
       !["strict", "best_effort"].includes(command.quantity_policy) || claim.effective_tick !== world.tick
     ) reject(command, "invalid_input", "命令契约或生效期无效");
     validatePayload(command);
+    if ((command.op_type === "RecordSupport" || command.op_type === "RecordOutreach") && claim.principal_id !== claim.target_id) {
+      reject(command, "unauthorized", "正式立场和活动须由本主体委托");
+    }
     if (command.op_type === "RecordOutreach") {
       if (!claim.mandate_id || command.source_type === "scenario_event") reject(command, "unauthorized", "活动登记需要正式委托");
       const problem = outreachProblem(world, claim.target_id, command.payload);

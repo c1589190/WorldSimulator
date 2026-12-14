@@ -126,7 +126,7 @@ export function governmentProjection(government: SnapshotGovernment, allowed: re
     people: Object.fromEntries(Object.values(government.people).filter(item => people.has(item.id)).map(item => [item.id, item])),
     relations: Object.fromEntries(Object.values(government.relations)
       .filter(item => visible.has(item.from) && visible.has(item.to)).map(item => [item.id, item])),
-    powers: Object.fromEntries(Object.values(government.powers).filter(item => visible.has(item.node)).map(item => [item.id, item])),
+    powers: Object.fromEntries(Object.values(government.powers).filter(item => item.role !== "command" && visible.has(item.node)).map(item => [item.id, item])),
     cases: Object.fromEntries(Object.values(government.cases).filter(item =>
       visible.has(item.proposal_office) && item.procedure.steps.every(step =>
         visible.has(step.body) && step.waiver?.every(id => visible.has(id)) !== false)).map(item => [item.id, {

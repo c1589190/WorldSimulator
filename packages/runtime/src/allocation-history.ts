@@ -1,9 +1,10 @@
+import { applyDirectiveRound, type DirectiveRound } from "./directive-round.js";
 import type { CanonicalWorldSnapshot, TurnOptions, TurnPreview } from "@worldsim/core";
 import type { TimelineNode } from "./contracts.js";
 import type { CampaignStore } from "./store.js";
 
 type Payment = CanonicalWorldSnapshot["op_log"][number];
-export type SettlementInput = TurnOptions & { readonly prior_allocations?: readonly Payment[] };
+export type SettlementInput = TurnOptions & { readonly directive_round?: DirectiveRound; readonly prior_allocations?: readonly Payment[] };
 
 /**
  * 老版常设拨款只留 GRANT/<承诺编号> 流水。只沿本分支向前找，遇到已升级的回合即止。
@@ -53,5 +54,6 @@ export function priorAllocations(store: CampaignStore, head: TimelineNode): Paym
 
 /** 只补原有实付凭据，不重做转账，也不改变旧节点。 */
 export function settlementBase(snapshot: CanonicalWorldSnapshot, input: SettlementInput): CanonicalWorldSnapshot {
+  if (input.directive_round) snapshot = applyDirectiveRound(snapshot, input.directive_round);
   return input.prior_allocations?.length ? { ...snapshot, op_log: [...snapshot.op_log, ...input.prior_allocations] } : snapshot;
 }

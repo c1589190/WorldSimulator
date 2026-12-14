@@ -1,4 +1,5 @@
 import { recordAccounts } from "./accounts.js";
+import { auditTreaties, settleTreaties } from "./treaty-payments.js";
 import { reviewEstimates, type EstimateReview, pruneSupportReviews, resolveSupportReviews, type SupportReviewDecision } from "./political-support.js";
 import { activateFiscalChanges, compactWorld } from "./period-state.js";
 import { expireCommitments, auditCommitments } from "./commitments.js";
@@ -247,8 +248,12 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   const opening = copyWorld(base);
   validateOpening(opening);
   const world = copyWorld(opening);
-  if (options.trade_agreements?.length) world.trade_agreements = [...options.trade_agreements];
-  else if (options.trade_agreements) delete world.trade_agreements;
+  // 条约只在期初装入。随后各月须沿用前一子步的放款与还款实绩。
+  if (first && options.trade_agreements) {
+    if (options.trade_agreements.length) world.trade_agreements = [...options.trade_agreements];
+    else delete world.trade_agreements;
+    auditTreaties(world);
+  }
   const baseline = takeBalances(opening);
   const journal: Journal = [];
   const receipts: CommandReceipt[] = [];
@@ -314,6 +319,11 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   carryInventoryAccounts(world);
   if (dynamic) expireCommitments(world);
   execute("pre_stage1");
+  if (dynamic && world.trade_agreements?.length) {
+    const date = new Date(Date.parse(options.next_date!) - 86_400_000).toISOString().slice(0,10);
+    settleTreaties(world,journal,date);
+    auditTreaties(world);
+  }
   const effectivePolicies = dynamic ? resolveDynamicPolicies(world, options.policies) : options.policies;
   const sovereignVersion = options.sovereign_accounting_version ?? 3;
   // 第 3 版仅细分拍卖前后的缺口，沿用第 2 版直接发行、回笼与存量核算。
@@ -464,6 +474,11 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     }
     finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers, debtVersion);
     closeBudgetMonth(world);
+    for (const gov of Object.values(world.government?.countries ?? {})) {
+      if (!gov.office_load) continue;
+      delete gov.office_load[world.economy_month!];
+      if (!Object.keys(gov.office_load).length) delete gov.office_load;
+    }
   }
 
   auditCommitments(world);

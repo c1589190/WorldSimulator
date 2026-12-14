@@ -109,11 +109,30 @@ export interface LocalCommitment {
   maintenance?: { date: string; status: "verified" | "missed"; source: string }[];
 }
 
+export interface FilingRule {
+  hours: number;
+  cosigners?: Id[];
+  applications?: Id[];
+}
+export interface TaskResponse {
+  office: Id;
+  appointment: Id;
+  choice: "file" | "decline" | "defer";
+  revisit_month?: number;
+  returned?: string;
+  source: string;
+  date: string;
+}
+export interface TaskMaterial {
+  requirement: string;
+  payroll?: { budget: Id; line: number; wage_ceiling: number; required: number };
+  applications?: { id: Id; pending: number; payable: number }[];
+}
 export type ImplementationTask =
-  | { id: Id; stage: "before"; office: Id; requirement: string;
+  | { id: Id; stage: "before"; office: Id; requirement: string; filing?: FilingRule;
       payroll?: { budget: Id; line: number; amount: number } }
   | { id: Id; stage: "together"; office: Id; person: Id; hours: number }
-  | { id: Id; stage: "after"; office: Id; requirement: string; due_month: number };
+  | { id: Id; stage: "after"; office: Id; requirement: string; due_month: number; filing?: FilingRule };
 
 export interface ImplementationPlan {
   procedure: Id;
@@ -123,6 +142,7 @@ export interface ImplementationPlan {
 export interface PoliticalMatter {
   implementation?: ImplementationPlan;
   certificates?: { task: Id; appointment: Id; source: string; date: string }[];
+  filings?: { task:Id; material:TaskMaterial; responses:TaskResponse[] }[];
   implemented_by?: Id;
   id: Id;
   jurisdiction: Id;
@@ -283,7 +303,8 @@ export interface PoliticalRegister {
 
 export type PoliticalAction =
   | { kind: "configure"; jurisdictions?: Jurisdiction[]; actors?: PoliticalActor[]; chambers?: Chamber[]; caucuses?: Caucus[];
-      seats?: LegislativeSeat[]; terms?: SeatTerm[]; grants?: PoliticalGrant[]; migrated_seats?: Id[] }
+      seats?: LegislativeSeat[]; terms?: SeatTerm[]; grants?: PoliticalGrant[]; migrated_seats?: Id[];
+      support?: import("./political-support.js").SupportSetup }
   | { kind: "revoke"; grant: Id }
   | { kind: "end_term"; term: Id }
   | { kind: "open_matter"; matter: Pick<PoliticalMatter, "id" | "jurisdiction" | "title" | "text" | "kind" | "deadline" | "steps" |
@@ -291,6 +312,7 @@ export type PoliticalAction =
   | { kind: "register_actions"; matter: Id; records: PoliticalRecord[] }
   | { kind: "revise_matter"; matter: Id; text: string; deadline?: string; offers?: Id[]; implementation?: ImplementationPlan }
   | { kind: "certify_task"; matter: Id; revision: number; task: Id; appointment: Id }
+  | { kind: "handle_task"; matter: Id; revision: number; task: Id; response:TaskResponse; material:TaskMaterial }
   | { kind: "freeze_vote"; matter: Id }
   | { kind: "count_vote"; matter: Id }
   | { kind: "enact_matter"; matter: Id }

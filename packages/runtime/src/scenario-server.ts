@@ -5,6 +5,7 @@ import { canonicalizeJson } from "@worldsim/core";
 import { createSetupServer } from "./http.js";
 import { page, atlasQuery, imageQuery, queryGeography, scenarioImage, pageOf } from "./scenario-atlas.js";
 import { scenarioChange, tableName } from "./scenario-data.js";
+import { selectLand } from "./scenario-geography.js";
 import { ScenarioWorkspace, scenarioGuide, scenarioHash, type PublishedScenario } from "./scenario-workspace.js";
 
 type StudioOptions = {
@@ -47,15 +48,16 @@ export function createScenarioServer(workspace:ScenarioWorkspace, token:string, 
         guide:"gm_scenario_guide"}));
     tool("gm_scenario_guide","建局顺序、单位、估计、模板和最小示例。连接和凭证禁止填入剧本。",z.strictObject({}),true,
       () => scenarioGuide);
-    tool("gm_scenario_geography","按底图、州、地区、法定归属或名称分页查询。首次指定 map，可传 preview 查看预览。",
+    tool("gm_scenario_geography","按底图、州、地区、法定归属或名称分页查询。指定 map 或 preview。selection 可按地块标注点框选并排除，选区字段可直接用于录入。",
       atlasQuery.extend({preview:scenarioHash.optional()}),true, args => {
         const {atlas,overlay} = workspace.geography(args.map,args.preview);
         return {map:atlas.summary.id,...queryGeography(atlas,args,overlay)};
       });
-    tool("gm_scenario_map","绘制所选底图、归属、实控或区域 PNG。支持未提交的 preview。返回图片及本局文件名。",
+    tool("gm_scenario_map","绘制所选底图、归属、实控或区域 PNG。支持未提交的 preview。selection 高亮同一批选范围，bounds 仅控制视窗。返回图片及本局文件名。",
       imageQuery.extend({preview:scenarioHash.optional()}),false, async args => {
         const {atlas,overlay} = workspace.geography(args.map,args.preview);
-        const output = await scenarioImage(atlas.mounted.substrate,overlay,args);
+        const land=args.selection && new Set(selectLand(atlas,{id:"选区",...args.selection}));
+        const output = await scenarioImage(atlas.mounted.substrate,overlay,args,land);
         const file = "map-" + createHash("sha256").update(output.png).digest("hex") + ".png";
         options.save(file,output.png);
         return { file,...output };

@@ -13,7 +13,13 @@ const rate = z.number().positive().max(1e10);
 const amount = z.number().nonnegative().max(1e13);
 const evidence = z.strictObject({ source: words, status: z.enum(["verified","estimated","unknown"]) });
 const meta = { id, evidence:evidence.optional() };
-const selector = { province_ids:ids.optional(), state_ids:ids.optional(), exclude_provinces:ids.optional() };
+export const selectionBox = z.tuple([z.number(),z.number(),z.number(),z.number()]).refine(([l,t,r,b]) => l < r && t < b,
+  "范围需为 [左,上,右,下] 且有正面积");
+const areas=z.array(selectionBox).min(1).max(64);
+const selector = { province_ids:ids.optional(), state_ids:ids.optional(),
+  areas:areas.optional().describe("用地块标注点选择陆地，多框取并集。左上边界计入，右下边界不计入"),
+  exclude_areas:areas.optional(), exclude_states:ids.optional(), exclude_provinces:ids.optional() };
+export const landSelection=z.strictObject(selector);
 const country = z.strictObject({
   ...meta, id:code, name, currency:id, exchange_rate:rate.describe("每单位本币折合共同记账单位"),
   system:z.enum(["executive","parliament","council"]).describe("行政首长、议会或委员会批准制"),
@@ -34,7 +40,7 @@ const office = z.strictObject({
   ...meta, country:code, title:name, person:name, person_id:id.optional(),
   mode:z.enum(["ai_agent","rule"]).default("ai_agent"),
   objective:words.optional(), model:z.string().regex(/^[\w./:@-]{1,120}$/u).optional(),
-  authority:z.array(z.enum(["fiscal","trade"])).max(2).default([]).describe("显式授予财政调节或贸易签署权，缺省无"),
+  authority:z.array(z.enum(["fiscal","trade","treaty_payment"])).max(3).default([]).describe("分别授予财政调节、条约签署、国库条约付款权。缺省无"),
   approval_weight:z.int().min(1).max(2000).optional().describe("人事审批表决权重。首长制仅一人一票，集体制总数不得超过席额"),
   proposer:z.boolean().default(false).describe("允许向本国议事机关提出人事变更"),
   until:z.iso.date().optional(),

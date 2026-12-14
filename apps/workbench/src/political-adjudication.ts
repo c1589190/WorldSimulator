@@ -1,5 +1,7 @@
 import type { CampaignRuntime, DecisionIntent, RoundStatus, SkillUse, TurnBundle } from "@worldsim/runtime";
 import { action, disclosure, element, entry, form, grid, options } from "./political-forms.js";
+import { hostOfficeWork } from "./office-work.js";
+import { positionGrid } from "./political-resources.js";
 import { executionNames, intentNames, rulingNames } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
@@ -219,6 +221,7 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
     if (review.support) {
       const { positions, commitments, outreach, pending } = review.support;
       panel.append(element("h3", "政治支持与履约"));
+      if (positions.length) panel.append(positionGrid(positions));
       for (const row of commitments) panel.append(element("p", [
         row.id, row.payer + " → " + row.recipient, row.currency, "原申请 " + row.requested, "审定 " + row.approved,
         "预留 " + row.reserved, "实付 " + row.paid, "释放 " + row.released, "余款 " + row.remaining,
@@ -345,6 +348,7 @@ export function mountAdjudication(root: HTMLElement, client: RuntimeClient, hand
   function render(state: State) {
     const chosen = state.config;
     body.replaceChildren(roster(state));
+    for (const row of state.office_work) body.append(hostOfficeWork(client,row.country,row.sources.length,run));
     if (!chosen?.confirmed) return;
     const pending = state.cases.filter(c => c.action === "pending" && !c.stale);
     const cases = disclosure("办理记录 · " + pending.length + " 件待分流，共 " + state.cases.length + " 件");

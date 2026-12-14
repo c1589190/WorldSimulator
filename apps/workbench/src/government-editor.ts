@@ -19,7 +19,7 @@ interface View {
 type OptionItem = readonly [value: string, name: string];
 type Workflow = "correction" | "proposal" | "step" | "enact" | "initialize";
 const roles: Record<PoliticalRole, string> = {
-  propose: "提案", vote: "表决", approve: "批准", countersign: "副署", supervise: "监督", execute: "执行",
+  propose: "提案", vote: "表决", approve: "批准", countersign: "副署", supervise: "监督", execute: "执行", command: "指挥",
 };
 const kinds = { institution: "机构", body: "集体机关", office: "职务", unit: "单位" };
 const tenancy = { incumbent: "正式任职", acting: "代理", vacant: "明确空缺" };
@@ -672,6 +672,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const read = input((access?.read_actor_ids ?? access?.actor_ids ?? []).join(", "));
     const mandates = input(access?.mandate_ids.join(", ") ?? "");
     const visible = input(access?.visible_node_ids?.join(", ") ?? "");
+    const combined = input(access?.combined_offices?.join(", ") ?? "");
     const operator = select([["human", "真人"], ["ai_agent", "模型"], ["caretaker", "代管"], ["rule", "规则托管"]], access?.mode ?? "human");
     const views = (["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"] as const)
       .map(id => [id, input("", "checkbox")] as const);
@@ -705,7 +706,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     role.addEventListener("change", () => { representative.hidden = !role.value; });
     const accessBlock = section("席位配置", field("运行方式", operator), field("代表身份", role), representative,
       field("查阅账户标识", read), field("受托主体标识", actors),
-      field("执行授权标识", mandates), field("可见编制标识", visible), audience,
+      field("执行授权标识", mandates), field("可见编制标识", visible), field("兼办职务标识（限同人公务）", combined), audience,
       button("加入席位配置", () => {
         if (role.value && [alias,subject,term,from,proof].some(control => !control.value.trim())) {
           status.textContent = "请填写原席号、代表主体、任期、起日和代表依据。";
@@ -713,6 +714,7 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
         }
         queue({ kind: "edit_node", node: item.id, access: {
           actor_ids: chunks(actors.value), read_actor_ids: chunks(read.value), mandate_ids: chunks(mandates.value),
+          ...(combined.value.trim() && { combined_offices: chunks(combined.value) }),
           visible_node_ids: chunks(visible.value), query_views: views.filter(([, box]) => box.checked).map(([id]) => id),
           mode: operator.value as NonNullable<GovernmentNode["access"]>["mode"],
           ...(role.value ? { representation: {
@@ -794,6 +796,16 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const roleFrom = input("", "date");
     const roleUntil = input("", "date");
     const jurisdiction = input(item.jurisdiction?.join(", ") ?? "");
+    const unit = input(), reserved = input(), independent = input("", "checkbox");
+    const formation = section("实编指挥范围", text("p", "事项标识填本国单位编号。请先在军事台账核对实编节点。"),
+      field("实编节点编号", unit), field("保留下属编号", reserved), field("独立建制", independent));
+    const district = field("适用辖区", jurisdiction);
+    function toggleScope() {
+      formation.hidden = family.value !== "command";
+      district.hidden = !formation.hidden;
+    }
+    family.addEventListener("change", toggleScope);
+    toggleScope();
     const declared = Object.values(state()?.powers ?? {}).filter(power => power.node === item.id);
     const revise = select([["", "登记新职权"], ...declared.map(power => [power.id, roles[power.role] + " / " + power.subject] as const)]);
     revise.addEventListener("change", () => {
@@ -801,6 +813,10 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
       if (!current) return;
       subject.value = current.subject;
       family.value = current.role;
+      unit.value = current.formation?.node_id ?? "";
+      reserved.value = current.formation?.reserved_node_ids?.join(", ") ?? "";
+      independent.checked = !!current.formation?.independent;
+      toggleScope();
       roleFrom.value = current.from ?? "";
       roleUntil.value = current.until ?? "";
       jurisdiction.value = current.jurisdiction?.join(", ") ?? "";
@@ -808,11 +824,14 @@ export function mountGovernmentEditor(root: HTMLElement, client: RuntimeClient, 
     const block = document.createElement("details");
     block.append(text("summary", "职权与执行授权"), section("职权声明",
       field("已有职权", revise), field("事项标识", subject), field("职权类型", family),
-      field("适用辖区", jurisdiction), field("职权起始日", roleFrom), field("职权结束日", roleUntil),
+      district, formation, field("职权起始日", roleFrom), field("职权结束日", roleUntil),
       button("加入职权调整", () => {
         if (!subject.value.trim()) { status.textContent = "请输入事项标识。"; return; }
+        if (family.value === "command" && !unit.value.trim()) { status.textContent = "请填写实编节点编号。"; return; }
         queue({ kind: "put_power", power: { id: revise.value || "power-" + crypto.randomUUID(), node: item.id,
-          role: family.value as PoliticalRole, subject: subject.value.trim(), jurisdiction: chunks(jurisdiction.value),
+          role: family.value as PoliticalRole, subject: subject.value.trim(),
+          ...(family.value === "command" ? { formation: { node_id: unit.value.trim(), independent: independent.checked,
+            reserved_node_ids: chunks(reserved.value) } } : { jurisdiction: chunks(jurisdiction.value) }),
           evidence: evidence(), ...(roleFrom.value ? { from: roleFrom.value } : {}), ...(roleUntil.value ? { until: roleUntil.value } : {}) } });
       }),
       button("加入撤销职权", () => {

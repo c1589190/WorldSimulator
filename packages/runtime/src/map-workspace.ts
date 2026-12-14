@@ -9,7 +9,8 @@ import type { z } from "zod";
 import type { TimelineNode } from "./contracts.js";
 import { mapChangeSchema, type mapAuditSchema, type mapInfrastructureSchema, type mapPathSchema, type mapRegionSchema, type mapSummarySchema } from "./map-schema.js";
 import type { MountedMapSubstrate } from "./map-substrate.js";
-import { scenarioImage, type imageQuery } from "./scenario-atlas.js";
+import { scenarioAtlas, scenarioImage, type imageQuery } from "./scenario-atlas.js";
+import { selectLand } from "./scenario-geography.js";
 import { CampaignStore, digest, newToken, type Row } from "./store.js";
 import { RuntimeError } from "./visibility.js";
 
@@ -117,7 +118,12 @@ export class MapWorkspace {
     const overlay = this.#overlay(node);
     if (!this.mounted || this.mounted.substrate_id !== overlay.substrate_id)
       throw new RuntimeError("ERR_MAP_SUBSTRATE_REQUIRED", "需要与当前节点一致的地理底图");
-    const { png,...detail } = await scenarioImage(this.mounted.substrate,overlay,position).catch(() => {
+    let selected: Set<number> | undefined;
+    if(position.selection) {
+      try { selected = new Set(selectLand(scenarioAtlas("current",this.mounted),{id:"选区",...position.selection})); }
+      catch { throw new RuntimeError("ERR_INVALID_INPUT","请核对地块、排除项与选区范围"); }
+    }
+    const { png,...detail } = await scenarioImage(this.mounted.substrate,overlay,position,selected).catch(() => {
       throw new RuntimeError("ERR_INVALID_INPUT","请核对底图与图像范围");
     });
     return { node_hash:node.node_hash, substrate_id:overlay.substrate_id, ...detail, png_base64:png.toString("base64") };

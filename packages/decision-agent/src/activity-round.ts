@@ -2,6 +2,7 @@ import { observeSeatModel, seatRequest, type SeatMetricSink } from "./seat-metri
 import { activityBriefing, compactToolHistory, type DecisionInputProfile } from "./model-context.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { officeWorkSchema } from "@worldsim/runtime/decision-intent";
 import type {
   ActivityBriefing,
   ActivitySeatStatusResult,
@@ -37,6 +38,8 @@ export interface ActivityAgentSeat extends DecisionAgentSeat {
 
 export interface ActivityRoundOptions {
   readonly politicalAdjudication?: boolean | undefined;
+  /** 主持确认的本分支席位规程，只取已签发的席位部分。 */
+  readonly seatSkill?: import("./project-skills.js").ArchivedSkill | undefined;
   readonly runtime: string;
   readonly branch: string;
   readonly baseUrl: string;
@@ -78,7 +81,8 @@ type ChatMessage = LlmMessage;
 
 const activityItemSchema = z.strictObject({
   item_id: z.string().regex(identifier),
-  kind: z.enum(["public_statement", "policy_initiative", "coalition_outreach", "local_petition", "diplomatic_note", "internal_prep"]),
+  kind: z.enum(["public_statement", "policy_initiative", "coalition_outreach", "local_petition", "diplomatic_note", "internal_prep","office_work"]),
+  office_work:officeWorkSchema.optional(),
   title: z.string().trim().min(1).max(200),
   detail: z.string().trim().min(1).max(4000),
   target_seat_id: z.string().regex(identifier).optional(),
@@ -104,6 +108,7 @@ function activitySystemPrompt(politicalAdjudication: boolean) {
   const gmOnly = politicalAdjudication ? "只交主持审阅。政策动议和地方请愿均作为办理请求提交主持，普通通信请用信件工具" :
     "提交 GM，本国政策与地方动议也会同步抄送本国行政首脑作为正式轮参考";
   return `你是 WorldSimulator 每回合「常规活动轮（Regular Activity Round）」中的一位活跃决策或政治席位代表。
+以 current_person 为本人现职与任期。subject 是受托代表的主体，材料中的他人、同名岗位及候选人不代表本人身份。
 在本阶段，你不会直接签署具有法律约束力的最终经济指令，而是先了解当前局势、整理工作备注、向本国首脑/执政联盟或邻国发出非正式/半正式磋商、或向 GM 提出政策/地方工程动议申请，供随后的正式决策轮使用。
 
 请根据传入的 role、objective 与 activity_briefing（包含本国公开市场物价、宏观统计、在审政治议案、近期公开动态与收到的定向往来）做出选择：
@@ -112,8 +117,9 @@ function activitySystemPrompt(politicalAdjudication: boolean) {
 2. 若需发声、联络或提案，只返回一个合法 JSON 对象：
    {"activity_status":"active","items":[{"item_id":"act-1","kind":"policy_initiative","title":"简短标题","detail":"具体主张或诉求说明","visibility":"direct","target_seat_id":"可选目标席位ID"}],"summary":"本轮常规活动小结"}
 字段说明：
-- kind 可选：public_statement（公开表态）、policy_initiative（政策动议申请）、coalition_outreach（党派/联盟磋商）、local_petition（地方财政或基建诉求）、diplomatic_note（外交吹风照会）、internal_prep（内部研判）。
+- kind 可选：public_statement（公开表态）、policy_initiative（政策动议申请）、coalition_outreach（党派/联盟磋商）、local_petition（地方财政或基建诉求）、diplomatic_note（外交吹风照会）、internal_prep（内部研判）、office_work（本人待办回件）。
 - visibility 可选：public（公开声明，本回合结束后向相关方广播）、direct（定向送达 target_seat_id，此时必须填写 target_seat_id）、gm_only（${gmOnly}）。
+- 仅当本人收到 activity_briefing.office_work 时，可逐条选择办理、拒绝或延期。每条事项单列 kind="office_work"、visibility="gm_only"，title 和 detail 说明选择与理由。另附 office_work 对象，原样填对应的 matter、revision、task、appointment，再填 choice 为 file、decline 或 defer。仅 defer 填数字 revisit_month，须大于待办的 month。依据实发 material、hours、available 和自身判断决定。签字不代表其他人同意或已付款。pending_offices 列出尚待回复的岗位，均可独立表态。写在别的事项正文里不算办理。每件示意 {"item_id":"work1","kind":"office_work","visibility":"gm_only","title":"本件意见","detail":"本人理由","office_work":{"matter":"按本件填写","revision":1,"task":"按本件填写","appointment":"按本件填写","choice":"file"}}。
 若已启用 web_search，且需要核查 1936 年当期（不晚于 sim_date）真实历史宏观或外交背景以支撑动议，可适度检索后写明依据。
 不要额外输出 Markdown 解释文字，最终只需返回单个 JSON 对象。`;
 }
@@ -135,6 +141,8 @@ function parseActivityReply(raw: unknown): z.output<typeof activityReplySchema> 
     if (new Set(items.map(item => item.item_id)).size !== items.length) return undefined;
     for (const item of items) {
       if (item.visibility === "direct" && !item.target_seat_id?.trim()) return undefined;
+      if ((item.kind === "office_work") !== !!item.office_work ||
+        (item.office_work && (item.visibility !== "gm_only" || item.target_seat_id))) return undefined;
     }
     return parsed.data;
   } catch {
@@ -143,6 +151,7 @@ function parseActivityReply(raw: unknown): z.output<typeof activityReplySchema> 
 }
 
 interface SeatContextResponse {
+  current_person?: ActivityBriefing["political_identity"];
   campaign_id: string;
   participant_id: string;
   memory_owner_id?: string;
@@ -261,9 +270,10 @@ export async function runActivityRound(
       const inputProfile = options.inputProfile ?? "compact";
       const deliveredBriefing = useTools && briefing.seat_kind !== "political_actor"
         ? await findDeliveredBriefing(call) : undefined;
-      const procedure = options.politicalAdjudication ? seatProcedure(seat, "activity") : undefined;
+      const procedure = options.politicalAdjudication ? seatProcedure(seat, "activity", options.seatSkill) : undefined;
       const profile = JSON.stringify({
         charter: procedure?.charter,
+        current_person: identity.current_person,
         role: seat.role,
         objective: seat.objective,
         ...(seat.country ? { country: seat.country } : {}),
@@ -397,6 +407,7 @@ export async function runActivityRound(
               title: item.title,
               detail: item.detail,
               visibility: item.visibility,
+              ...(item.office_work && { office_work: item.office_work }),
               ...(item.target_seat_id !== undefined ? { target_seat_id: item.target_seat_id } : {}),
             })),
             model_source,
@@ -440,7 +451,7 @@ export async function runActivityRound(
           }
           conversation.push({
             role: "user",
-            content: "上一响应未通过活动校验，保留原意，仅按此结构重填。{\"activity_status\":\"active\",\"items\":[{\"item_id\":\"a1\",\"kind\":\"policy_initiative\",\"title\":\"标题\",\"detail\":\"正文\",\"visibility\":\"gm_only\"}]}。仅 direct 需要 target_seat_id，其他情况省略。最多6条，每项正文最多4000字。观望用 {\"activity_status\":\"quiet\",\"items\":[]}。不得附加字段。",
+            content: "上一响应未通过活动校验，保留原意，仅按此结构重填。{\"activity_status\":\"active\",\"items\":[{\"item_id\":\"a1\",\"kind\":\"policy_initiative\",\"title\":\"标题\",\"detail\":\"正文\",\"visibility\":\"gm_only\"}]}。仅 direct 需要 target_seat_id，其他情况省略。最多6条，每项正文最多4000字。观望用 {\"activity_status\":\"quiet\",\"items\":[]}。如有实收待办，office_work 独立成项，须含同名嵌套对象。勿将其并入动议或只写成文字。不得附加未定义字段。",
           });
           continue;
         }

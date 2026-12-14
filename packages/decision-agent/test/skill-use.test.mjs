@@ -13,7 +13,7 @@ import {
 } from "../dist/decision-agents.js";
 import { openReviewedFixture } from "../../../scenarios/reviewed-fixture.mjs";
 import { activityBriefing, communicationBriefing, decisionBriefing } from "../dist/model-context.js";
-import { seatProcedure } from "../dist/project-skills.js";
+import { seatProcedure,verifyArchivedSkills } from "../dist/project-skills.js";
 
 const branch = "main";
 const deadline = "2099-01-01T00:00:00.000Z";
@@ -63,7 +63,8 @@ test("DM 仅使用本席实发材料，模拟真人主持按阶段审阅异议�
     const seat = JSON.parse(messages[1].content).role;
     const content = activity ? {
       activity_status: "active", items: [{ item_id: "i", kind: "policy_initiative", title: "资格争议", visibility: "gm_only",
-        detail: seat === "opponent" ? dissent : "请求提交任免讨论" }],
+        detail: seat === "opponent" ? dissent : "请求提交任免讨论" },
+        { item_id: "memo", kind: "internal_prep", title: "会前提纲", visibility: "gm_only", detail: "仅供个人准备，无须另立一案" }],
     } : { submission_status: "submitted", items: [
       { item_id: "no", raw_order: "否决加税方案", intent: { kind: "stance", basis: "否决加税" } },
     ] };
@@ -80,10 +81,19 @@ test("DM 仅使用本席实发材料，模拟真人主持按阶段审阅异议�
   const activity = await runActivityRound(options, seats);
   assert.deepEqual(activity.map(r => r.status), ["submitted", "submitted"], JSON.stringify(activity));
   runtime.closeActivityRound(host, branch);
-  const [first, other] = runtime.adjudicationStatus(host, branch).cases;
-  runtime.routeCase(host, { branch, case_id: other.case_id, version: other.version, action: "link",
-    target_case_id: first.case_id, reason: "保留异议" });
-  runtime.routeCase(host, { branch, case_id: first.case_id, version: first.version + 1, action: "reject", reason: "缺少候选资料" });
+  const before = runtime.adjudicationStatus(host, branch).cases;
+  assert.equal(before.length, 2, "内部提纲不作为待裁动议");
+  const [first, other] = before;
+  const batch = [
+    { case_id: other.case_id, version: other.version, action: "link", target_case_id: first.case_id, reason: "保留异议" },
+    { case_id: first.case_id, version: first.version, action: "reject", reason: "缺少候选资料" },
+  ];
+  assert.throws(() => runtime.routeCases(host, branch, [batch[0], { ...batch[1], version: first.version + 1 }]));
+  assert.deepEqual(runtime.adjudicationStatus(host, branch).cases, before, "续办失败应回滚同批并案");
+  const routed = runtime.routeCases(host, branch, batch);
+  assert.equal(routed[1].version, first.version + 2);
+  assert.deepEqual(runtime.routeCases(host, branch, batch), routed, "重试不应重复并入来源");
+  assert.equal(runtime.adjudicationStatus(host, branch).cases.find(c => c.case_id === first.case_id).sources.length, 2);
   openReviewedFixture(runtime, host, branch, deadline, ["decision"]);
   const wrongPhase = await runDecisionAgents({ ...options, politicalAgendaId: "other" }, seats);
   assert.deepEqual(wrongPhase.map(r => r.status), ["skipped", "skipped"]);
@@ -317,4 +327,26 @@ test("审签时从原动议、已办结私信与主持答复继续调查，收�
   assert.deepEqual(rt.consultationContext(b.token).questions,[]);
   assert.equal((await runDecisionAgents(opts,[a]))[0].submitted,0);
   assert.equal(calls.length,3);
+});
+test("恢复时席位与主持均使用分支锁定的规程，摘要不符则在模型调用前拒绝",()=>{
+  const historical=skills.map(row=>{
+    const content=row.content.replace("  version: "+row.version,"  version: 0.0.1")+"\n归档时的附记\n";
+    return {...row,content,content_hash:hash(content),version:"0.0.1"};
+  });
+  const checked=verifyArchivedSkills(historical);
+  const dm=checked.find(entry=>entry.name==="decision-seat-play");
+  for(const stage of ["decision","political","activity"]){
+    const use=seatProcedure({id:"A",role:"经办"},stage,dm);
+    const instructions=use.prompt("归档测试");
+    assert.ok(instructions.includes(dm.content));
+    use.observeInput({instructions});
+    assert.equal(use.evidence("trial").skill_uses[0].version,"0.0.1");
+  }
+  const {content,...gm}=checked.find(entry=>entry.name==="gm-turn-adjudication");
+  const initial=[{...gm,stage:"initial",actor_id:"host",method:"human",reference:"review",input_hash:hash("paper")}];
+  assert.throws(()=>attachGmSkills({},initial,"human"),/摘要/);
+  assert.deepEqual(attachGmSkills({},initial,"human",false,checked).loaded_skills,["gm-turn-adjudication@0.0.1"]);
+  assert.throws(()=>verifyArchivedSkills([...historical,dm]),/重复/);
+  assert.throws(()=>verifyArchivedSkills(historical.map(s=>({...s,content:s.content+"x"}))),/校验/);
+  assert.throws(()=>seatProcedure({id:"A"},"political",{...dm,version:"0.1.0"}),/校验/);
 });

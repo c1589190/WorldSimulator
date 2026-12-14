@@ -158,7 +158,7 @@ export class AgentToolkit {
         z.toJSONSchema(ask), ask, async ({ wait_ms, ...args }) => {
           if (dryRun) return { dry_run: true };
           const q = await callMcp<{ question_id: string; answers: unknown[] }>("seat_ask_gm", { ...args, phase_id: roundId });
-          if (mode === "communication" || wait_ms === undefined || q.answers?.length) return q;
+          if (wait_ms === undefined || q.answers?.length) return q;
           const timeout_ms = Math.floor(Math.min(wait_ms, (options.answerDeadlineMs ?? Infinity) - Date.now()));
           const answer = timeout_ms > 0 ? await callMcp("seat_wait_gm", { phase_id: roundId,
             question_id: q.question_id, timeout_ms }) : null;
@@ -176,7 +176,7 @@ export class AgentToolkit {
             phase_id: roundId, category: "budget", request_id, text, budget: { title, monthly_ceiling },
           })));
       const proposal = z.strictObject({ request_id: idSchema, recipient: idSchema, terms: agreementTermsSchema });
-      register(defineTool("world_propose_trade_agreement", "提出指定通道、经济月和清算账户的双边约定，须双方和主持审签",
+      register(defineTool("world_propose_trade_agreement", "提出双边过境、援助、贷款、制裁或改约。双方签署后须主持审签，国库拨款另验 treaty_payment",
         z.toJSONSchema(proposal), proposal, args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_propose_trade_agreement", args)));
       const sign = z.strictObject({ agreement_id: idSchema });
       register(defineTool("world_sign_trade_agreement", "签署本席已读的确切协议条款",
@@ -185,7 +185,7 @@ export class AgentToolkit {
     const noArgs = z.strictObject({});
     register(defineTool("world_capabilities", "刷新本席可查视图、资料节点、市场和联系对象",
       z.toJSONSchema(noArgs), noArgs, () => this.refreshCapabilities(callMcp)));
-    register(defineTool("world_list_trade_agreements", "读取本席参与的协议、审签与生效状态",
+    register(defineTool("world_list_trade_agreements", "读取公开条约、本席获准的草案和秘密条款、到期款与履约实绩",
       z.toJSONSchema(noArgs), noArgs, () => callMcp("list_trade_agreements", { branch })));
     register(defineTool("world_political_inbox", "按实发通知获取本席议案及可用授权",
       z.toJSONSchema(noArgs), noArgs, () => callMcp("seat_political_inbox")));
@@ -319,6 +319,14 @@ export class AgentToolkit {
         limit_ticks: args.limit_ticks ?? 6,
         ...(args.node_hash ? { node_hash: args.node_hash } : {}),
       }),
+    ));
+
+    register(defineTool(
+      "world_query_directives",
+      "查本轮实发的兼任职务、可发命令和公务。orders 可直接作为一条 directive。回复或报告按记录的 respond_as 或 react_as 填行动身份。",
+      { type: "object", additionalProperties: false, properties: { directive_id: { type: "string" } } },
+      z.strictObject({ directive_id: optionalId }),
+      args => callMcp("query_directives", { branch, ...args }),
     ));
 
     register(defineTool(
@@ -690,10 +698,11 @@ export class AgentToolkit {
     const specs = [...this.registry.values()].map(entry => entry.spec);
     if (!capability) return specs;
     const blocked = [
+      ...(!capability.organization ? ["world_query_directives"] : []),
       ...(!capability.government ? ["world_query_government"] : []),
       ...(!capability.politics ? ["world_query_politics", "world_political_inbox", "world_submit_political"] : []),
       ...(!capability.budget_proposal ? ["world_propose_budget_bill"] : []),
-      ...(!capability.trade_agreements ? ["world_list_trade_agreements", "world_sign_trade_agreement", "world_propose_trade_agreement"] : []),
+      ...(!capability.trade_agreements ? ["world_sign_trade_agreement", "world_propose_trade_agreement"] : []),
       ...(!capability.views.includes("capacity") ? ["world_query_capacity"] : []),
       ...(!capability.views.includes("sna") ? ["world_query_population"] : []),
       ...(!capability.views.includes("forces") ? ["world_query_formations"] : []),

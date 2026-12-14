@@ -1,0 +1,19 @@
+.directive-ledger, .directive-compose, .directive-record {
+  overflow-wrap: anywhere;
+  font-size: .83rem;
+  line-height: 1.5;
+}
+.directive-record { border-left: 2px solid #738c80; background: #24332f; margin: .6rem 0; padding: .55rem .8rem; }
+.directive-record header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .28rem; }
+.directive-record p { margin: .35rem 0; }
+.directive-record small, .directive-compose small { color: var(--muted); display: block; margin: .25rem 0; }
+.directive-ledger label { display: grid; grid-template-columns: max-content minmax(6rem, 12rem); align-items: center; gap: .55rem; }
+.directive-record summary, .directive-compose summary, .directive-ledger summary { cursor: pointer; color: var(--accent); }
+.directive-state { display: inline-block; padding: .12rem .38rem; color: #d2ead9; background: #375249; border-radius: 3px; margin-left: .3rem; }
+.directive-state:is(.refuse, .invalidated) { color: #ffc0ac; background: #573735; }
+.directive-state:is(.object, .unable, .undelivered) { color: #f4d298; background: #50412d; }
+.directive-capacity:not([hidden]) { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: .4rem; }
+.directive-compose { margin: .6rem 0; }
+.directive-compose :is(input, select, label) { min-width: 0; max-width: 100%; }
+#seat-workflow .directive-observer { display: flex; align-items: center; gap: .4rem; }
+.directive-compose output { margin-left: .45rem; color: var(--accent); }

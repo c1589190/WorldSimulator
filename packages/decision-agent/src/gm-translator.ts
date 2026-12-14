@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { budgetTermConflict, classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent, policyHold } from "@worldsim/runtime/decision-intent";
+import { pendingLetter, budgetTermConflict, classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent, policyHold } from "@worldsim/runtime/decision-intent";
 import { loadProjectSkills } from "./project-skills.js";
 import { dependencyOrder, type CanonicalWorldSnapshot, type Id, type Mandate, type WorldCommand } from "@worldsim/core";
 
@@ -196,8 +196,9 @@ function reviewIntent(item: SubmissionItem, translation?: Translation): Decision
       `转译建议 ${translation.intent.kind}（${translation.intent.basis}），与原意 ${original.kind} 不符`,
   ].filter(Boolean);
   if (conflicts.length) return { ...original, ambiguity: conflicts.join("。").slice(0, 8000) };
-  // 席位可以在依据中解释动机。主持认定维持现状时引用原文，原单和解释原样保存。
-  if (original.kind === "maintain" && inferred.kind === "maintain") return { ...original, basis: inferred.basis };
+  // 解释留在原单。对一致的立场或维持意图用原话作裁定依据，避免把席位的动机当作引文。
+  if ((original.kind === "maintain" || original.kind === "stance") && inferred.kind === original.kind)
+    return { ...original, basis: item.raw_order.trim().slice(0,8000) };
   return original;
 }
 
@@ -745,7 +746,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
   interface PreResolvedItem {
     readonly item: DecisionSubmission["items"][number];
     readonly condRes?: AdjudicationRuling["condition_resolution"] | undefined;
-    readonly status: "deferred_condition" | "deterministic" | "needs_llm" | "unmapped_deterministic" | "no_action";
+    readonly status: "awaiting_letter" | "deferred_condition" | "deterministic" | "needs_llm" | "unmapped_deterministic" | "no_action";
     readonly deterministic?: NonNullable<ReturnType<typeof tryDeterministicTranslation>> | undefined;
     readonly substep?: 1 | 2 | 3 | undefined;
     readonly hold?: string | undefined;
@@ -772,6 +773,10 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
     const pendingForLlm: DecisionSubmission["items"][number][] = [];
 
     for (const item of dependencyOrder(decision.items, row => row.item_id, row => row.depends_on)) {
+      if (item.directive || item.sent_letter_id) {
+        resolvedItems.push({ item, status: "no_action" });
+        continue;
+      }
       const month = decisionEffectiveMonth(item) ??
         (briefing?.economy_start_date && rulesVersion === "dynamic-market-v2" ? briefing.sim_date.slice(0, 7) : undefined);
       const step = month ? decisionSubstep(month, briefing ?? { sim_date: simDate }, rulesVersion) : 1;
@@ -793,6 +798,10 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         }
       }
 
+      if (pendingLetter(item)) {
+        resolvedItems.push({ item, condRes, status:"awaiting_letter" });
+        continue;
+      }
       if (item.structured && policyHold(item)) {
         resolvedItems.push({ item,condRes,status:"deferred_condition",hold:"原文要求维持政策，结构化条款却要求赋值，请移除调整命令或明确新值" });
         continue;
@@ -893,6 +902,12 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         continue;
       }
 
+      if (entry.status === "awaiting_letter") {
+        addRuling({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
+          outcome: "deferred", authority_basis: "拟发照会缺少投递凭据，请本席核对往来并用 world_send_letter 寄发",
+          evidence: item.raw_order.slice(0,200), command_ids: [], ...(condRes ? { condition_resolution: condRes } : {}) });
+        continue;
+      }
       if (entry.status === "deferred_condition") {
         if (!condRes) {
           addRuling({
@@ -929,8 +944,9 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       }
       if (entry.status === "no_action") {
         addRuling({ ruling_id: rulingId, source_type: "seat_item", source_ref: item.item_id, source_seat_id: seatId,
-          outcome: "approved", authority_basis: intent?.kind === "stance" ? "原单仅表明立场" : "原单要求维持现状",
-          evidence: item.raw_order, command_ids: [], ...(condRes ? { condition_resolution: condRes } : {}) });
+          outcome: "approved", authority_basis: item.sent_letter_id ? "已发照会，仅核对送达，无签约或付款效力" :
+            item.directive ? "仅登记组织公务与独立表态，按任期复核" : intent?.kind === "stance" ? "原单仅表明立场" : "原单要求维持现状",
+          evidence: item.sent_letter_id ?? item.raw_order, command_ids: [], ...(condRes ? { condition_resolution: condRes } : {}) });
         continue;
       }
       if (entry.status === "deterministic" && entry.deterministic) {

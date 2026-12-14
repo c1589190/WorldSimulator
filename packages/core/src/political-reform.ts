@@ -1,7 +1,9 @@
 import { certifyTask, validatePlan } from "./implementation.js";
+import { handleTask } from "./office-filing.js";
 import { validatePersonnel } from "./personnel-reform.js";
 import { freezeReach } from "./outreach.js";
 import { countElection, simulateBallots } from "./election-count.js";
+import { configureSupport } from "./political-support.js";
 import { allocationPaid } from "./local-allocation.js";
 import { authorizePolitical, currentSeatTerms, effectiveGrants, isWithin, newPoliticalRegister, politicalChamberFor, putPolitical } from "./political-authority.js";
 import { isEffectiveTerm, lookupPolitical as lookup, politicalRule as require } from "./political-rules.js";
@@ -258,7 +260,8 @@ function enactMatter(world: WorldState, state: PoliticalRegister, matter: Politi
   matter.phase = "enacted";
 }
 
-export function applyPoliticalActions(world: WorldState, country: string, date: string, source: string, actions: readonly PoliticalAction[]): void {
+export function applyPoliticalActions(world: WorldState, country: string, date: string, source: string, actions: readonly PoliticalAction[],
+  filingMonth?:number): void {
   const state = world.politics ??= newPoliticalRegister();
   const matterFor = (id: string) => {
     const matter = requireRecord(state.matters, id, "matter");
@@ -295,6 +298,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
         for (const item of action.seats ?? []) putPolitical(state.seats, item, "seat");
         for (const item of action.terms ?? []) putPolitical(state.terms, item, "term");
         for (const item of action.grants ?? []) putPolitical(state.grants, item, "grant");
+        if (action.support) configureSupport(world, country, action.support);
         if (action.migrated_seats?.length) {
           const government = requireRecord(world.government?.countries ?? {}, country, "country");
           government.legacy_seats = [...new Set([...government.legacy_seats, ...action.migrated_seats])];
@@ -347,6 +351,9 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
       case "certify_task":
         certifyTask(world, country, date, source, matterFor(action.matter), action);
         break;
+      case "handle_task":
+        handleTask(world, country, date, matterFor(action.matter), action, filingMonth);
+        break;
       case "revise_matter": {
         const matter = matterFor(action.matter);
         require(matter.phase !== "enacted", "matter/" + matter.id, "已生效的事项需另建修订案");
@@ -355,6 +362,7 @@ export function applyPoliticalActions(world: WorldState, country: string, date: 
         matter.text = action.text;
         matter.revision++;
         delete matter.certificates;
+        delete matter.filings;
         if (action.implementation) matter.implementation = action.implementation;
         validatePlan(world, country, matter);
         matter.phase = "negotiation";

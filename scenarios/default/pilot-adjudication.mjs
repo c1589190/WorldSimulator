@@ -1,6 +1,6 @@
 import { regionalSelection } from "./regional-fixture.mjs";
 import { join } from "node:path";
-import { attachGmSkills, loadProjectSkills, runDecisionAgents, SeatMailCoordinator } from "@worldsim/decision-agent";
+import { attachGmSkills, loadProjectSkills, verifyArchivedSkills, runDecisionAgents, SeatMailCoordinator } from "@worldsim/decision-agent";
 import { POLITICAL_FIXTURE, resolveFixture, stageFixtureAgenda } from "./political-fixture.mjs";
 import { readOptional, replaceFile } from "./pilot-settlement.mjs";
 
@@ -27,9 +27,10 @@ export function pilotOptions(values) {
       (values["months-per-turn"] && values["months-per-turn"] !== "1"))))) {
     throw new Error("大区样例仅用于独立的单月离线对照 --mock-llm --regional-fixture full|demand");
   }
-  const personnel = Boolean(values["personnel-trial"]);
-  const verifiedDeputy = Boolean(values["verified-deputy"]);
-  const pressure = Boolean(values["fiscal-pressure"]);
+  const office = Boolean(values["office-trial"]);
+  const personnel = office || Boolean(values["personnel-trial"]);
+  const verifiedDeputy = office || Boolean(values["verified-deputy"]);
+  const pressure = office || Boolean(values["fiscal-pressure"]);
   if (pressure && !verifiedDeputy) throw new Error("--fiscal-pressure 须同时使用 --personnel-trial --verified-deputy");
   if (verifiedDeputy && !personnel) throw new Error("--verified-deputy 只适用于 --personnel-trial");
   if (personnel && (fixture || support || roster || regional || values["mock-llm"] ||
@@ -45,7 +46,7 @@ export function pilotOptions(values) {
   const interruptAt = values["mock-interrupt"];
   if (interruptAt && (!values["mock-llm"] || !["after-commit", "after-summary", "after-receipt",
     "after-government", "before-review"].includes(interruptAt))) throw new Error("中断测试仅适用于离线替身及已知检查点");
-  return { interruptReceipt: interruptAt === "after-receipt", enabled, fixture, support, regional, personnel, verifiedDeputy, pressure, roster, offline, gmMode, live: enabled && !offline, actor: offline ? "offline-fixture" : values["gm-actor"] ?? "GM",
+  return { interruptReceipt: interruptAt === "after-receipt", enabled, fixture, support, regional, personnel, verifiedDeputy, pressure, office, roster, offline, gmMode, live: enabled && !offline, actor: offline ? "offline-fixture" : values["gm-actor"] ?? "GM",
     interrupt(at) {
       if (interruptAt === at) throw new Error("离线中断测试 " + at);
     } };
@@ -60,6 +61,7 @@ export async function checkPilotConfig(directory, resuming, policy, seats, rules
     actor: policy.actor, rules: rulesVersion, ...(policy.personnel && { personnel_trial: 2 }),
     ...(policy.scenario && { scenario:policy.scenario }),
     ...(policy.pressure && { fiscal_pressure: true }),
+    ...(policy.office && {office_trial:true}),
     ...(policy.verifiedDeputy && { verified_deputy: true }),
     ...(policy.regions && { regions: policy.regions, schedule: policy.regional ?? "host" }),
     seats: seats.map(s => [s.id, s.role, s.objective]).sort(([a], [b]) => a.localeCompare(b)),
@@ -99,6 +101,7 @@ export function createPilotHost({ runtime, host, gm, policy, seats, directory, t
     return state.regional?.current ?? null;
   }
 
+  let confirmedSkills;
   async function configure() {
     const state = await status();
     if (!policy.enabled) {
@@ -117,6 +120,11 @@ export function createPilotHost({ runtime, host, gm, policy, seats, directory, t
     if (config.gm_mode !== policy.gmMode || config.participants.length !== seats.length ||
         seats.some(s => !config.participants.some(p => p.seat_id === s.id && p.goal === (s.objective ?? s.role)))) {
       throw new Error("实际参演配置与已确认的主持选择不符");
+    }
+    confirmedSkills=verifyArchivedSkills(await call("gm_adjudication_skills"));
+    for (const row of config.skills) {
+      if (!confirmedSkills.some(s=>s.name===row.name&&s.version===row.version&&s.content_hash===row.content_hash))
+        throw new Error("归档与已确认规程不符，尚未发起决策请求");
     }
   }
 
@@ -155,6 +163,9 @@ export function createPilotHost({ runtime, host, gm, policy, seats, directory, t
   async function triage() {
     let state = await status();
     const active = c => !c.stale && c.action === "pending" && c.sources.some(s => s.phase === "activity");
+    while (live && state.office_work?.length) {
+      state = await changed(state,"按 gm_query_office_work 核对实收原单，用 gm_save_office_work 保存签办或退件草稿并审签发布");
+    }
     while (state.cases.some(active)) {
       if (!fixture) {
         state = await changed(state, "动议分流");
@@ -192,7 +203,7 @@ export function createPilotHost({ runtime, host, gm, policy, seats, directory, t
       const notified = voters.filter(s => runtime.seatPoliticalInbox(s.token)
         .some(row => row.message.payload.political?.id === matter));
       if (!notified.length) continue;
-      const dispatch = (mail, recipients = notified) => runDecisionAgents({ ...options, mail, politicalAdjudication: true, politicalAgendaId: matter },
+      const dispatch = (mail, recipients = notified) => runDecisionAgents({ ...options, mail, politicalAdjudication: true, seatSkill:confirmedSkills?.find(s=>s.name==="decision-seat-play"), politicalAgendaId: matter },
         recipients.map(s => ({ ...s, political_actor_id: s.id.slice(6) })));
       let results;
       if (live) {
@@ -301,6 +312,7 @@ export function createPilotHost({ runtime, host, gm, policy, seats, directory, t
     }
   }
 
-  return { configure, schedule, drafts, politics, status, prepare, sign, attach: (bundle, checklist) =>
-    attachGmSkills(bundle, checklist.skill_uses, policy.gmMode, Boolean(policy.regions)) };
+  return { configure, schedule, drafts, politics, status, prepare, sign,
+    get seatSkill() { return confirmedSkills?.find(s=>s.name==="decision-seat-play"); },
+    attach: (bundle, checklist) => attachGmSkills(bundle, checklist.skill_uses, policy.gmMode, Boolean(policy.regions),confirmedSkills) };
 }

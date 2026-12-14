@@ -1,4 +1,5 @@
-import type { AtlasTimeline, FormationExport, FormationUnitView, FormationView } from "@worldsim/runtime";
+import { directiveLedger } from "./directive-workbench.js";
+import type { CampaignRuntime, AtlasTimeline, FormationExport, FormationUnitView, FormationView } from "@worldsim/runtime";
 import { action, amount, forceNames, text } from "./atlas-windows.js";
 import { editFormation, importFormations } from "./formation-editor.js";
 import type { RuntimeClient } from "./runtime-client.js";
@@ -205,6 +206,15 @@ export function mountFormationWorkspace(root: HTMLElement, client: RuntimeClient
         selected.replaceChildren(top, info, tabs, content);
         function switchTo(name: string) {
           for (const button of tabs.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.dataset.tab === name));
+          if (name === "directives") {
+            const pending = text("p", "读取授权与收发记录…", "empty");
+            content.replaceChildren(pending);
+            void client.call<ReturnType<CampaignRuntime["queryDirectives"]>>("query_directives", position).then(data => {
+              if (!isCurrent() || !pending.isConnected || data.audience !== "host") return;
+              content.replaceChildren(directiveLedger(data));
+            }).catch(error);
+            return;
+          }
           if (name !== "compare") {
             content.replaceChildren(treePanel(unit!, name === "actual" ? "actual" : "ideal", book));
             return;
@@ -229,7 +239,7 @@ export function mountFormationWorkspace(root: HTMLElement, client: RuntimeClient
         }
         const options: [string, string][] = [];
         if (book.audience !== "spectator") options.push(["actual", "实编"]);
-        if (host) options.push(["ideal", "模板"]);
+        if (host) options.push(["ideal", "模板"], ["directives", "本国职权与回应"]);
         if ((history?.nodes.length ?? 0) > 1) options.push(["compare", "节点比较"]);
         for (const [id, label] of options) {
           const button = action(label, () => switchTo(id));

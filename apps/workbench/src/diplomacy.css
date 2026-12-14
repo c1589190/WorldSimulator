@@ -1,0 +1,17 @@
+#country-diplomacy { overflow-wrap: anywhere; }
+#country-diplomacy h3 { margin: .25rem auto .25rem 0; }
+.pact { padding: .85rem 1rem; margin: .8rem 0; border: 1px solid var(--line); border-radius: 6px; background: #243132; font-size: .87rem; }
+.pact header strong { font-size: 1rem; }
+.pact header span { color: var(--accent); }
+.pact header small { margin-inline-start: auto; }
+.pact p { margin: .4rem 0; line-height: 1.55; }
+.pact p:empty { display: none; }
+.pact small, .pact details { color: var(--muted); font-size: .8rem; }
+.pact details { margin-block: .65rem; }
+.pact summary { cursor: pointer; }
+.pact-clause { padding-block: .7rem .35rem; border-top: 1px solid var(--soft-line); }
+.pact-clause:first-of-type { margin-top: .65rem; }
+.pact-fact { background: #1a2526; padding: .48rem .65rem; border-radius: 4px; display: flex; flex-wrap: wrap; gap: .25rem .75rem; margin-block: .3rem; font-variant-numeric: tabular-nums; }
+.pact-paid { color: #9ed2b3; }
+.pact-breach { color: #f4ae97; }
+.pact .pact-private, .pact-rescheduled { color: #f1cf89; }

@@ -170,3 +170,12 @@ test("独立节点只带剩余恢复义务，两个月临时额度在不同操�
   };
   assert.equal(await advance(rt,host,token,"operator"),await advance(other,gm,successor,"new-operator"));
 });
+test("立场原单中解释动机的 basis 保持不变，主持依据逐字引用立场", async t=>{
+  const {params}=await prepared(t,holds);
+  const item={item_id:"opinion",raw_order:"不否决该项安排，待补齐凭据。",intent:{kind:"stance",basis:"前期已有磋商"}};
+  params.input.submissions[0].decision.items=[item];
+  const {bundle}=await adjudicateFrozenRound({...params,mode:"deterministic",politicalAdjudication:true});
+  assert.equal(item.intent.basis,"前期已有磋商");
+  assert.equal(bundle.rulings[0].intent.basis,item.raw_order);
+  assert.deepEqual(bundle.commands,[]);
+});

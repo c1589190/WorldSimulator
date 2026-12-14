@@ -259,3 +259,43 @@ test("有依据的工程申请按实际任期、共用工时和国库余额核�
     }
   }
 });
+test("同岗等工时按相关履历和实作恢复，熟练平调不扣减，缺钱只影响实付", async t => {
+  const {rt, host} = setup(t);
+  const open = (prior, training = "核账", cash=1000) => {
+    const seed = structuredClone(rt.worldView(host,branch).snapshot);
+    seed.actors.treasury.cash = cash;
+    const gov = seed.government.countries.home;
+    gov.appointments.minister2.hours = 10;
+    gov.powers.minister3.role = "execute";
+    const line = seed.state_economy.home.budget.lines[0];
+    Object.assign(line,{ monthly_cap:100, application:{id:"bill",office:"minister",subject:"finance",amount:800,
+      amount_per_hour:10,learning:{training:"核账",start_fraction:0.4,hours_to_standard:20}} });
+    return applyGovernmentChange(seed,{ ...base,mode:"correction",operations:[
+      {kind:"put_node",node:{id:"unit",name:"经办处",kind:"institution",parent:null,lawful:true,operational:true,evidence}},
+      {kind:"register_pool",pool:{id:"pool",department:"unit",region:"home",grade:"经办",training,experience_months:prior,available:1}},
+      {kind:"identify_person",pool:"pool",person:"minister1",monthly_hours:10},
+    ]});
+  };
+  const series = async seed => {
+    let world = seed;
+    const result = [];
+    for (let i=1;i<=3;i++) {
+      const run = await simulateTurn(world,{...opts,start_date:"1936-0"+i+"-01"});
+      result.push(run.snapshot.actors.town.cash - world.actors.town.cash);
+      world = run.snapshot;
+    }
+    return {world,result};
+  };
+  assert.deepEqual((await series(open(2))).result,[100,100,100]);
+  const novice = await series(open(0));
+  assert.deepEqual(novice.result,[40,70,100]);
+  assert.equal(novice.world.government.countries.home.personnel.profiles.minister1.practice["核账"],30);
+  assert.deepEqual((await series(open(20,"收文"))).result,novice.result);
+  const unloaded = open(0);
+  unloaded.government.countries.home.office_load = {1:{people:{minister1:10},offices:{minister:10}}};
+  assert.deepEqual((await series(unloaded)).result,[0,40,70]);
+  const scarce = (await simulateTurn(open(0,"核账",20),opts)).snapshot;
+  assert.equal(scarce.actors.town.cash,20);
+  assert.equal(scarce.administration.bill.payable,20);
+  assert.equal(scarce.administration.bill.pending,760);
+});

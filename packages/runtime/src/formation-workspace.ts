@@ -1,4 +1,4 @@
-import { canonicalizeJson, compareIds, copyWorld, formationTotals, inspectMilitaryFormation, validateOpening,
+import { canonicalizeJson, compareIds, copyWorld, formationTotals, inspectMilitaryFormation, recheckDirectives, validateOpening,
   type CanonicalWorldSnapshot, type FormationNode, type Id } from "@worldsim/core";
 import type { TimelineNode } from "./contracts.js";
 import { changedFormations } from "./formation-projection.js";
@@ -73,7 +73,7 @@ export interface FormationIssue {
   actual?: number;
 }
 
-export function evaluateFormations(snapshot: CanonicalWorldSnapshot, change: FormationChange) {
+export function evaluateFormations(snapshot: CanonicalWorldSnapshot, change: FormationChange, date: string) {
   const world = copyWorld(snapshot);
   const issues: FormationIssue[] = [];
   const touched = new Set<string>();
@@ -139,7 +139,7 @@ export function evaluateFormations(snapshot: CanonicalWorldSnapshot, change: For
     }
   }
   if (!issues.some(item => item.blocking)) {
-    try { validateOpening(world); }
+    try { validateOpening(world); recheckDirectives(world, date); }
     catch (error) { fail("", "invalid_ledger", error instanceof Error ? error.message : "汇总账校验失败"); }
   }
   return { issues, ids: [...touched].sort(compareIds), snapshot: issues.some(item => item.blocking) ? null : world };
@@ -147,7 +147,7 @@ export function evaluateFormations(snapshot: CanonicalWorldSnapshot, change: For
 
 export function reviewFormations(base: TimelineNode, change: FormationChange, context: unknown) {
   if (base.node_hash !== change.base_node_hash) throw new RuntimeError("ERR_STALE_DRAFT");
-  const { issues, ids, snapshot } = evaluateFormations(base.snapshot, change);
+  const { issues, ids, snapshot } = evaluateFormations(base.snapshot, change, base.sim_date);
   const differences = snapshot ? changedFormations(base.snapshot, snapshot, ids) : [];
   const state_hash = snapshot ? digest(snapshot) : null;
   const approval = snapshot ? digest(["formation", change, state_hash, context]) : null;

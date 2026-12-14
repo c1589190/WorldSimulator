@@ -6,13 +6,16 @@ export type ModelHistory = ReturnType<CampaignRuntime["modelHistory"]>;
 
 export function decisionBriefing(packet: BriefingPacket, profile: DecisionInputProfile, tools: boolean) {
   if (profile === "reference" || !tools) return packet;
-  const { map: _map, population: _population, freight: _freight, intel, monetary, views, government, ...anchor } = packet;
+  const { map: _map, population: _population, freight: _freight, intel, monetary, views, government, organization, ...anchor } = packet;
   const accounts = views.accounts?.map(({ id, value }) => {
     const { cash, currency, earmarked, spendable, inventory, actor_type, name, market_zone_id, deposits, loans } = value as Record<string, unknown>;
     return { id, value: { cash, currency, earmarked, spendable, name, actor_type, market_zone_id, deposits, loans, inventory } };
   });
   return { ...anchor, views: { ...(accounts ? { accounts } : {}), ...(views.mandates ? { mandates: views.mandates } : {}) },
     ...(monetary ? { monetary: { reference: monetary.reference, reporting_currency: monetary.reporting_currency, rates: monetary.rates } } : {}), ...(intel.length ? { intel_channels: [...new Set(intel.map(item => item.channel_id))] } : {}),
+    ...(organization && { organization: { actors: organization.actors, order_count: organization.orders.length,
+      pending: organization.records.filter(r => r.respond_as || r.react_as).map(r => ({ directive_id: r.directive_id, status: r.status })),
+      tool: "world_query_directives" } }),
     ...(government ? { government: { country: government.country, node_hash: government.node_hash,
       offices: Object.keys(government.government.nodes ?? {}), cases: Object.keys(government.government.cases ?? {}) } } : {}) };
 }
@@ -38,7 +41,7 @@ export function communicationBriefing(packet: BriefingPacket | null, profile: De
 const repeatableReads = new Set([
   "world_get_receipt", "world_query_scoped", "world_query_country_economy", "world_query_market_detail",
   "world_query_transport", "world_query_waterborne_freight", "world_query_capacity", "world_query_population", "world_query_formations",
-  "world_query_government", "world_query_politics", "world_activity_public",
+  "world_query_directives", "world_query_government", "world_query_politics", "world_activity_public",
 ]);
 
 export function compactToolHistory(messages: readonly LlmMessage[], currentBoundary = 32_000): readonly LlmMessage[] {

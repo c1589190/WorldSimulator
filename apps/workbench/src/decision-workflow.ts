@@ -1,5 +1,7 @@
-import type { DeliveredCaseNotice, DeliveryDraft, RoundPreparation, RoundStatus, SeatCapabilities, SeatMessage, SeatQuestion, SeatReceipt, SubmissionItem } from "@worldsim/runtime";
+import { seatOfficeWork } from "./office-work.js";
+import type { ActivitySeatStatusResult, DeliveredCaseNotice, DeliveryDraft, RoundPreparation, RoundStatus, SeatCapabilities, SeatMessage, SeatQuestion, SeatReceipt, SubmissionItem } from "@worldsim/runtime";
 import type { OpeningAmendment } from "@worldsim/core";
+import { composeDirectives, directiveLabel, directiveNotices } from "./directive-workbench.js";
 import { intentNames, text } from "./atlas-windows.js";
 import type { RuntimeClient } from "./runtime-client.js";
 import { decisionCommandForm, renderQuestions } from "./decision-forms.js";
@@ -47,6 +49,7 @@ function showPayload(entry: DeliveryDraft) {
     text("pre", JSON.stringify(disclosure.government, null, 2)));
   const { packet, receipt, decisions, previous_decisions, correction_of, inherited, narrative, political, authority } = entry.payload;
   for (const notice of packet?.pending_cases ?? entry.payload.activity?.pending_cases ?? []) details.append(pendingCase(notice));
+  if (packet?.organization) details.append(directiveNotices(packet.organization, entry.state === "delivered" ? undefined : packet.turn));
   if (packet?.political_identity) {
     const { office, person, appointment } = packet.political_identity;
     details.append(text("p", [office, person, "任期 " + appointment].join(" · ")));
@@ -72,6 +75,7 @@ function showPayload(entry: DeliveryDraft) {
       const decision = document.createElement("details");
       const result = row.ruling ? outcomes[row.ruling.outcome] : "待发布";
       decision.append(text("summary", row.intent.item_id + " · " + result), text("p", row.intent.raw_order));
+      if (row.intent.directive) decision.append(text("p", directiveLabel(row.intent.directive)));
       if (row.intent.intent) decision.append(text("p", intentNames[row.intent.intent.kind] + " · " + row.intent.intent.basis));
       if (row.ruling?.reason) decision.append(text("p", row.ruling.reason));
       for (const fact of row.facts) {
@@ -250,12 +254,14 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
     }
   }
 
-  function renderSeat(messages: SeatMessage[]) {
+  function renderSeat(messages: SeatMessage[], activity: ActivitySeatStatusResult) {
     const round = status?.round;
     const self = round?.states[0];
     const state = !round ? "等待 GM 投递及开放受理" : round.frozen ? "已冻结" :
       self?.status === "pending" ? `收单截止 ${new Date(round.deadline).toLocaleString()}` : "已交单";
     content.replaceChildren();
+    const office=seatPage==="tasks" && seatOfficeWork(client,activity,action);
+    if (office) content.append(office);
     if (seatPage === "tasks" && round) content.append(text("p", state));
     if (seatPage === "tasks" && round?.round_id && !round.frozen && self?.status === "pending") {
       if (draftRound !== round.round_id) {
@@ -321,15 +327,26 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
         content.append(label, related);
       }
       const staged = document.createElement("ul");
-      for (const item of structured) {
-        const row = text("li", item.raw_order + " · " + item.item_id);
+      const redraw = () => staged.replaceChildren(...structured.map(item => {
+        const label = item.directive ? directiveLabel(item.directive) : item.item_id;
+        const row = text("li", item.raw_order + " · " + label);
         row.append(button("移除", () => {
           structured = structured.filter(other => other.item_id !== item.item_id);
           row.remove();
         }));
-        staged.append(row);
-      }
-      content.append(order, category, decisionCommandForm(client, round.base_node_hash, item => structured.push(item), action),
+        return row;
+      }));
+      const stage = (item: SubmissionItem) => {
+        const input = item.directive;
+        if (input && "directive_id" in input) structured = structured.filter(previous =>
+          !previous.directive || !("directive_id" in previous.directive) || previous.directive.directive_id !== input.directive_id);
+        structured.push(item);
+        redraw();
+      };
+      redraw();
+      const organization = current?.payload.packet?.organization;
+      if (organization) content.append(composeDirectives(organization, stage));
+      content.append(order, category, decisionCommandForm(client, round.base_node_hash, stage, action),
         staged, button("交单", () => submit(true)), button("弃权", () => submit(false)));
     }
     if (seatPage === "tasks") return;
@@ -383,10 +400,11 @@ export function mountDecisionWorkflow(client: RuntimeClient, isHost: boolean, re
         if (force || key !== serialized) renderHost(work, drafts, deliveries);
         serialized = key;
       } else {
-        const messages = await client.call<SeatMessage[]>("seat_list_messages", {});
+        const [messages,activity] = await Promise.all([client.call<SeatMessage[]>("seat_list_messages", {}),
+          client.call<ActivitySeatStatusResult>("seat_activity_status")]);
         if (!active) return;
-        const key = JSON.stringify([seatPage, status?.round, messages.map(item => [item.message_id, item.read_at])]);
-        if (force || key !== serialized) renderSeat(messages);
+        const key = JSON.stringify([seatPage, status?.round,activity.briefing?.activity_round_id,activity.submitted, messages.map(item => [item.message_id, item.read_at])]);
+        if (force || key !== serialized) renderSeat(messages,activity);
         serialized = key;
       }
     } catch (error) {

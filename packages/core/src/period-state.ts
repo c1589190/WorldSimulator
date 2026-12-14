@@ -10,7 +10,7 @@ export type FiscalChange = { month: number } & (
 );
 
 /** 制度按模拟月份生效。政府节点的日期可能在季度中，经济月仍停在上期末。 */
-export function effectiveFiscalMonth(world: WorldState, start: string, date: string) {
+export function effectiveFiscalMonth(world: Pick<WorldState,"economy_month"|"tick">, start: string, date: string) {
   const month = (s: string) => Number(s.slice(0,4)) * 12 + Number(s.slice(5,7));
   return (world.economy_month ?? world.tick * 3) + 1 + month(date) - month(start);
 }
@@ -87,6 +87,11 @@ export function compactWorld(snapshot: CanonicalWorldSnapshot): WorldState {
     }
   }
   for (const row of world.support?.outreach ?? []) if (row.payment_request) payments.delete(row.payment_request);
+  // 已结月份的名册可从原节点查询。续推按未结名册和实做凭据办理。
+  if (world.support?.resources?.some(row => row.requires_position && row.month <= month)) {
+    world.support.resources = world.support.resources.filter(row => !row.requires_position || row.month > month);
+    if (!world.support.resources.length) delete world.support.resources;
+  }
   state.print_payments = Object.fromEntries(payments);
   state.requests = [...requests].sort();
   state.command_ids = [...commands].sort();

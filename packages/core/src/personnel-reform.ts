@@ -197,6 +197,7 @@ export function validatePersonnel(world: CanonicalWorldSnapshot, gov: ReadGov, d
   for (const p of Object.values(staff.profiles)) {
     const path = "person/" + p.person;
     check(lookup(staff.pools,p.pool) && lookup(gov.people,p.person) && whole(p.monthly_hours,1) && whole(p.prior_months) &&
+      Object.entries(p.practice ?? {}).every(([skill,hours]) => skill.trim() && Number.isFinite(hours) && hours >= 0) &&
       isPoliticalDate(p.since) && ["available","leave","retired","dead"].includes(p.status),path,"人物来源或状态无效");
     const last = latest.get(p.person);
     check(last && last.status === p.status && (last.to_pool ?? last.from_pool) === p.pool && (!date || last.date <= date),

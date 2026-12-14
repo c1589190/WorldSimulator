@@ -7,6 +7,7 @@ import type { DecisionAgentSeat } from "./decision-agents.js";
 
 const names = ["decision-seat-play", "gm-turn-adjudication", "gm-politics-diplomacy", "gm-economy-audit", "gm-military-operations"] as const;
 type ProjectSkillName = typeof names[number];
+export type ArchivedSkill = {readonly name:string;readonly version:string;readonly content_hash:string;readonly content:string};
 
 function sha256(text: string) {
   return createHash("sha256").update(text).digest("hex");
@@ -29,12 +30,30 @@ function loadSkill(name: ProjectSkillName, regional = false) {
   } catch {
     throw new AgentError(`未加载必需规程 ${name}`);
   }
+  return verifySkill(name, content);
+}
+
+function verifySkill(name: ProjectSkillName, content:string) {
   const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/u.exec(content)?.[0] ?? "";
   const version = /^metadata:\r?\n  version: (\d+\.\d+\.\d+)$/mu.exec(header)?.[1];
   if (!version || /^name: ([\w-]+)$/mu.exec(header)?.[1] !== name || !content.slice(header.length).trim()) {
     throw new AgentError(`规程 ${name} 的名称、版本或正文无效`);
   }
   return { name, version, content_hash: "sha256:" + sha256(content), content };
+}
+
+function archived(name:ProjectSkillName, entries:readonly ArchivedSkill[]) {
+  const matches=entries.filter(s=>s.name===name);
+  const entry=matches[0];
+  if(!names.includes(name) || !entry || matches.length!==1) throw new AgentError("分支归档规程缺失或重复 "+name);
+  const checked=verifySkill(name,entry.content);
+  if(checked.content_hash!==entry.content_hash || checked.version!==entry.version)
+    throw new AgentError("分支归档规程校验失败 "+name);
+  return checked;
+}
+
+export function verifyArchivedSkills(entries: readonly ArchivedSkill[]) {
+  return names.map(name=>archived(name,entries));
 }
 
 /** 开局时归档可选规程。仅配置文件不构成任何使用记录。 */
@@ -44,7 +63,7 @@ export function loadProjectSkills(selection: readonly ProjectSkillName[] = names
 }
 
 /** 初裁记录随试算包保存。最终复核记录另附于主持签字，以免依赖自身摘要。 */
-export function attachGmSkills(bundle: TurnBundle, uses: readonly SkillUse[], gmMode: TurnBundle["gm_mode"], regional = false): TurnBundle {
+export function attachGmSkills(bundle: TurnBundle, uses: readonly SkillUse[], gmMode: TurnBundle["gm_mode"], regional = false, confirmed?:readonly ArchivedSkill[]): TurnBundle {
   if (!uses.some(use => use.name === "gm-turn-adjudication") || new Set(uses.map(use => use.name)).size !== uses.length) {
     throw new AgentError("初裁缺少总主持规程或规程重复");
   }
@@ -53,7 +72,7 @@ export function attachGmSkills(bundle: TurnBundle, uses: readonly SkillUse[], gm
       !use.actor_id || use.actor_id !== uses[0]!.actor_id || !/^sha256:[a-f0-9]{64}$/u.test(use.input_hash)) {
       throw new AgentError(`初裁规程 ${use.name} 缺少有效主持确认或模型调用记录`);
     }
-    const loaded = loadSkill(use.name as ProjectSkillName, regional);
+    const loaded = confirmed ? archived(use.name as ProjectSkillName,confirmed) : loadSkill(use.name as ProjectSkillName, regional);
     if (loaded.version !== use.version || loaded.content_hash !== use.content_hash) {
       throw new AgentError(`初裁规程 ${use.name} 的版本或内容摘要已改变，请重新核对`);
     }
@@ -61,8 +80,8 @@ export function attachGmSkills(bundle: TurnBundle, uses: readonly SkillUse[], gm
   return { ...bundle, gm_mode: gmMode, loaded_skills: uses.map(use => `${use.name}@${use.version}`), skill_uses: structuredClone(uses) };
 }
 
-export function seatProcedure(seat: DecisionAgentSeat, stage: "activity" | "decision" | "political") {
-  const { content, ...skill } = loadSkill("decision-seat-play", seat.regional);
+export function seatProcedure(seat: DecisionAgentSeat, stage: "activity" | "decision" | "political", confirmed?:ArchivedSkill) {
+  const { content, ...skill } = confirmed ? archived("decision-seat-play",[confirmed]) : loadSkill("decision-seat-play", seat.regional);
   const charter = formatCharterMarkdown({ seat_id: seat.id, role: seat.role, objective: seat.objective,
     country: seat.country, office: seat.office });
   let promptVersion: string | undefined;

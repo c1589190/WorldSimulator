@@ -58,8 +58,11 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
   await gm.call("gm_lock_round_base", { round_id: plan.round_id });
   const drafts = await gm.call("gm_list_delivery_drafts", { branch: "main" });
   const versions = drafts.map(({ draft_id, version, digest }) => ({ draft_id, version, digest }));
-  await gm.call("gm_approve_delivery", { versions });
-  await gm.call("gm_deliver", { versions });
+  const approved = await gm.call("gm_approve_delivery", { versions, receipt_only: true });
+  assert.deepEqual(approved.map(row => row.digest), versions.map(row => row.digest));
+  assert.ok(approved.every(row => !("payload" in row)));
+  const sent = await gm.call("gm_deliver", { versions, receipt_only: true });
+  assert.ok(sent.every(row => row.message_id && !("payload" in row)));
   const anchor = await gm.call("gm_open_intake", { round_id: plan.round_id, deadline: new Date(Date.now() + 90_000).toISOString() });
   seatClient = new RuntimeMcpClient(runtimeMcpUrl(base), seats[0].token, "isolated-seat");
   await seatClient.connect();
@@ -140,13 +143,21 @@ test("五个模型席各持独立简报，单席失败可补跑且原单不重�
     assert.equal(decision.model_source.request_id, "model-" + decision.seat_id);
   }
   const input = await gm.call("get_frozen_submissions", { branch: "main" });
-  const result = await gm.call("simulate_turn", { bundle: { ...input.anchor, bundle_id: "mcp-round", rules_version: "test@1",
+  const result = await gm.call("simulate_turn", { receipt_only:true, bundle: { ...input.anchor, bundle_id: "mcp-round", rules_version: "test@1",
     gm_mode: "llm", loaded_skills: ["gm-turn-adjudication@0.3.0"], frozen_submission_hashes: frozen.map(item => item.content_hash),
     rulings: frozen.map(({ decision }) => ({ ruling_id: decision.seat_id + "/hold", source_type: "seat_item",
       source_ref: "hold", source_seat_id: decision.seat_id, outcome: "deferred", authority_basis: "仅维持既有安排",
       evidence: "决策单未请求资源变动", command_ids: [] })), commands: [] } });
   assert.equal(result.kind, "valid", JSON.stringify(result.diagnostics));
+  assert.ok(!("snapshot" in result.preview));
+  const view=await gm.call("gm_query_trial",{branch:"main",bundle_digest:result.bundle_digest,limit:2});
+  assert.equal(view.state_hash,result.preview.state_hash);
+  assert.equal(view.preview_digest,result.preview.preview_digest);
+  assert.ok(view.rows.length<=2 && view.rows.every(row=>row.type==="money"));
+  assert.equal(view.next_offset,view.total>2?2:null);
+  await assert.rejects(gm.call("gm_query_trial",{branch:"main",bundle_digest:"sha256:"+"0".repeat(64)}));
   const published = await gm.call("commit_turn", { branch: "main", bundle_digest: result.bundle_digest });
+  await assert.rejects(gm.call("gm_query_trial",{branch:"main",bundle_digest:result.bundle_digest}));
   const chronicle = await gm.call("read_chronicle", { node_hash: published.node_hash });
   assert.equal(chronicle.archive.submissions.length, 5);
   const replay = await gm.call("verify_replay", { branch: "main" });

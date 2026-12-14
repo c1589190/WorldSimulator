@@ -2,7 +2,7 @@
 name: decision-seat-play
 description: 使用获发席位令牌领取简报、查账、提交 WorldSimulator 回合决策并交班。
 metadata:
-  version: 0.4.4
+  version: 0.4.7
 ---
 
 # 决策席操作
@@ -32,9 +32,15 @@ metadata:
 
 ## 政治支持与出资
 
-1. 私信、活动轮陈述与个人意见只表达意愿。正式登记才用 structured 的 `RecordSupport`，引用已获发的主体、议题、对象、授权、证据、可见范围和复查月。延续或改变须引用该议题的最近决定。反对或拒绝出资也可以正式登记。
+1. 私信、活动轮陈述与个人意见只表达意愿。正式登记用 structured 的 `RecordSupport`，引用已获发的主体、议题、对象、授权、证据、可见范围和复查月。延续或改变须用 `previous` 引用本主体该议题的最近决定。用 `contribute` 表明愿意投入（true，仅限支持）或拒绝投入（false），省略表示未声明。答复其他主体时，`responds_to` 只填简报中同议题、同对象的有效正式决定，排除 `origin=opening` 的估计。
 2. 分开提交 `ReserveCommitment`、`PayCommitment`、`ReleaseCommitment`，每次用唯一办理编号，按实发授权填原币、账户、受方、用途及期限。用 depends_on 指明同轮依赖，提交前预检。表态撤回不释放余款。缺少授权或证据就申请补报。
-3. `RecordOutreach` 另报工时、服务和送达凭据，区分人次与去重人数。在下轮核对本席实发简报的 support 和实际回执，只续办本席有权办理的未结事项。
+3. `RecordOutreach` 另报工时、服务和送达凭据，区分人次与去重人数。名册带 `requires_position` 时，用 `position` 引用本主体明确愿投入的有效支持。印刷实付编号查本席简报 `support.print_payments`。下轮按实发资料和回执续办有权办理的未结事项。
+
+## 外交信件与签署
+
+协商和正式轮都能用 `seat_letter_status` 查联络对象和窗口，`seat_send_letter` 发照会。回复带原信编号 `reply_to`。若要在正式单留痕，单列 `{"item_id":"reply","raw_order":"已复函","sent_letter_id":"本期发件返回的 message_id"}`，避免重发或抄入秘密内容。仅把回函写在原单里无法送达。答复发盘只表明意向。
+
+以 `seat_propose_trade_agreement` 提案，双方查 `list_trade_agreements` 并分别用 `seat_sign_trade_agreement` 签署。核对主持审签、有效月序和逐笔实绩。条款含国库付款时，还要有本国支付授权。改期需提出新版本，引用原有效协议编号。
 
 ## 调查和协商
 
@@ -47,3 +53,7 @@ metadata:
 ## 交单前核对
 
 先核对本人的任期、职务和有效委托。仅使用本席实发或主动查得的资料。维持现行税率、利率和预算时用文字说明，不填示例值。目标确为零时说明要把哪个值降为零。调整前可用 world_preflight_decision 检查参数、已知现值和范围，未知数留作求证。预算请分开写明受款方、上限、人均标准、起止期与恢复条件。只临时修改现有科目的上限时，填 duration_months，首月计入。新增工程须有明确承包方。发信调用 world_send_letter，回复要带 reply_to。交单文字本身不产生送达事实。
+
+## 经办和会签
+
+当前人物与职务按 current_person 及本人实发的 political_identity 核对。议事通知的 confirmations 列已办理、材料变化及仍缺的岗位。它仅证明该版程序进度。若实发活动简报含 `office_work`，逐件核对材料、签收人、任期、已用工时和应付条件。在活动原单单列 `kind=office_work`、`visibility=gm_only`，把理由写入 `detail`。在同名对象中照录 `matter`、`revision`、`task`、`appointment`，以 `choice` 表示办理 `file`、拒绝 `decline` 或延期 `defer`。仅延期填写晚于当前 `month` 的 `revisit_month`。退件先看理由，材料变化须复核。自己的签收仅代表本人确认本件，其他人的签名和实际支付另查。没有待办时不得代签。

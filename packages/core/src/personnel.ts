@@ -23,6 +23,8 @@ export interface PersonnelProfile {
   training: string;
   prior_months: number;
   monthly_hours: number;
+  /** 当前已经积累的同类实作工时，随人调动。未登记的履历不产生熟练度。 */
+  practice?: Record<string, number>;
   evidence: GovernmentEvidence;
 }
 

@@ -3,6 +3,7 @@ import { applyGovernmentChange, canonicalizeJson, politicalMatterIdentity, Polit
 import type { DecisionModelSource, PoliticalAgenda, SeatMessage, TimelineNode } from "./contracts.js";
 import { actorFromSeat, actorSeatId, politicalSeats, representedGrants } from "./government-seats.js";
 import { CampaignStore, digest } from "./store.js";
+import { officeStatus } from "./office-work.js";
 import { RuntimeError } from "./visibility.js";
 
 export function agendaFor(head: TimelineNode, actor: string, id: string): PoliticalAgenda | undefined {
@@ -17,7 +18,15 @@ export function agendaFor(head: TimelineNode, actor: string, id: string): Politi
   const offers = matter.offers.filter(offer => !localIds.size || localIds.has(offer.jurisdiction));
   const seats = current?.seats.filter(seat => grants.some(grant => grant.permissions.includes("vote") &&
     (grant.target.kind === "caucus" ? seat.caucus === grant.target.id : grant.target.kind === "seat" && seat.seat === grant.target.id))) ?? [];
-  const docket = { id, actor, ...(official ? { identity: {
+  const matterCountry = state?.jurisdictions[matter.jurisdiction]?.country;
+  // 获权议事者可核实程序进度。签收人私函、台账数额和退件理由须另有读权。
+  const confirmations = matterCountry && matter.implementation?.tasks.some(t=>t.stage!=="together" && t.filing)
+    ? officeStatus(head,matterCountry,matter.id).map(({task,stage,done,changed,officers})=>({
+      task,stage,done,changed,
+      pending_offices:done ? [] : officers.filter(o=>changed || !o.current || o.current!==o.response?.appointment ||
+        o.response.choice!=="file" || o.response.returned).map(o=>o.office),
+    })) : [];
+  const docket = { id, actor,...(confirmations.length && {confirmations}), ...(official ? { identity: {
     office: official.office, person: official.person, appointment: official.appointment } } : {}), jurisdiction: matter.jurisdiction, title: matter.title, text: matter.text, kind: matter.kind,
     ...(matter.implementation && { implementation: matter.implementation }),
     phase: matter.phase, revision: matter.revision, deadline: matter.deadline, grants, offers, seats,
@@ -29,7 +38,6 @@ export function agendaFor(head: TimelineNode, actor: string, id: string): Politi
     const name = people?.[seat.person]?.name;
     return name ? [[seat.person, name] as const] : [];
   });
-  const matterCountry = state?.jurisdictions[matter.jurisdiction]?.country;
   return { ...docket, ...(matterCountry ? { country: matterCountry } : {}), fingerprint: digest(docket),
     ...(names.length ? { seat_names: Object.fromEntries(names) } : {}) };
 }

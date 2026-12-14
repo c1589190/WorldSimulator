@@ -1,6 +1,7 @@
 import type { CanonicalWorldSnapshot, Election, GovernmentOperation, PoliticalAction, PoliticalInput } from "@worldsim/core";
 import type { CampaignRuntime, DeliveryDraft, GovernmentDraft, GovernmentPreview, SeatMessage } from "@worldsim/runtime";
 import { action, disclosure, element, entry, form, grid, importResults, matterForm, options, seatAction } from "./political-forms.js";
+import { politicalResources } from "./political-resources.js";
 import { partyColors, seatChart, type SeatDot, type SeatGroup } from "./seat-chart.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
@@ -195,6 +196,8 @@ export function mountPolitics(root: HTMLElement, client: RuntimeClient, onCommit
     const register = view.politics;
     body.replaceChildren();
     toolbar.replaceChildren();
+    const resources = politicalResources(view, selectedCountry);
+    if (resources) body.append(resources);
     if (!register || !Object.keys(register.jurisdictions).length) {
       body.append(element("p", "此节点还没有议会或选举登记。"));
       return;

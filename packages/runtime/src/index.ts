@@ -1,3 +1,4 @@
+export type { OfficeNotice } from "./office-work.js";
 export { CampaignRuntime } from "./service.js";
 export { resolveCondition } from "./adjudication.js";
 export { suggestDecisionIntent } from "./decision-intent.js";
@@ -7,6 +8,8 @@ export { RuntimeMcpClient, RuntimeMcpError, runtimeMcpUrl } from "./runtime-mcp-
 export { ErrorProjector, RuntimeError, type ErrorCode } from "./visibility.js";
 export type * from "./contracts.js";
 export type * from "./freight-view.js";
+export type * from "./directive-schema.js";
+export type * from "./directive-round.js";
 export type * from "./formation-workspace.js";
 export type * from "./formation-projection.js";
 export type * from "./formation-schema.js";

@@ -128,6 +128,7 @@ test("自由阶段与正式阶段即时唤醒，未交单席回信在 A 交单�
       if (wake && currentSeat === "B" && !pending.length) {
         message = { content: "已处理。" };
       } else if (wake && currentSeat === "B") {
+        assert.ok(JSON.parse(messages[1].content).contacts.includes("A"));
         assert.equal(pending.length, 1);
         assert.ok(input.tools.every(row => !/submit|offer|respond/u.test(row.function.name)));
         const original = pending[0];
@@ -182,6 +183,7 @@ test("自由阶段与正式阶段即时唤醒，未交单席回信在 A 交单�
   for (const name of ["activity", "decision"]) {
     const rows = evidence.filter(row => Array.isArray(row) && row[0] === name);
     assert.equal(rows.length, 2);
+    assert.equal(attempts.get(name+"/B/true"),2,"回函清空待办后不再多调一次模型");
     assert.equal(rows[0][2], rows[1][2], "已读未处理时重复提醒同一 ID");
   }
   assert.equal(runtime.seatLetters(a.token, 0, true).length, 0);

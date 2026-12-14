@@ -218,6 +218,8 @@ export class AdjudicationDocket {
     const { branch, base_node_hash, turn, seat_id, submission_id, activity_round_id: round_id } = submission;
     if (!this.config(branch)) return;
     for (const item of submission.items) {
+      // 经办单走专门签审。内部研判随本人原单保留，不把个人备忘转换成待分流公务。
+      if (item.kind === "office_work" || item.kind === "internal_prep") continue;
       if (item.kind !== "policy_initiative" && item.kind !== "local_petition" && item.visibility !== "gm_only") continue;
       this.collect({ branch, base_node_hash, turn, seat_id, submission_id, round_id, phase: "activity", item_id: item.item_id,
         content_hash, text: item.title + "\n" + item.detail, visibility: item.visibility,

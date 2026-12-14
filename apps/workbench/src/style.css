@@ -301,6 +301,8 @@ dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .politics-table table { border-collapse: collapse; width: 100%; text-align: left; font-size: .88rem; }
 .politics-table th, .politics-table td { padding: .4rem .55rem; border-bottom: 1px solid #525a50; }
 .politics-table th { position: sticky; top: 0; background: #293328; }
+.political-resources .politics-table th { white-space: nowrap; }
+.political-resources .politics-table details { min-width: 5rem; max-width: 18rem; overflow-wrap: anywhere; white-space: normal; }
 @media (max-width: 620px) {
   .politics-form, .politics-toolbar { align-items: stretch; }
   .politics-form > *, .politics-toolbar > * { max-width: 100%; }
@@ -594,3 +596,9 @@ dd { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 #political-adjudication .politics-form > label:has(textarea) { flex: 1 0 100%; }
 #political-adjudication .politics-table td { white-space: normal; font-size: .8rem; }
 #political-adjudication .politics-table td:has(input) { min-width: 14rem; }
+.office-work { border: 1px solid var(--line); background: #223030; border-radius: .35rem; padding: .67rem; margin: .55rem 0; overflow-wrap: anywhere; }
+.office-work :is(details,p,label) { margin: .45rem 0; line-height: 1.55; }
+.office-work label { display: block; }
+.office-work :is(textarea, select, input:not([type="checkbox"])) { box-sizing: border-box; width: 100%; margin-block-start: .24rem; }
+.office-work input[type="checkbox"] { margin-inline-end: .55rem; }
+.office-work [hidden] { display:none; }

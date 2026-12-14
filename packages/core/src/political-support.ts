@@ -2,6 +2,7 @@ import type { Id } from "./domain.js";
 import type { WorldCommand } from "./commands.js";
 import { canonicalizeJson, type CanonicalWorldSnapshot, type WorldState } from "./snapshot.js";
 import { economicTick, lookup } from "./state.js";
+import { politicalRule } from "./political-rules.js";
 
 export interface PositionRequest {
   id: Id;
@@ -13,6 +14,10 @@ export interface PositionRequest {
   review_month: number;
   until_month: number;
   previous?: Id;
+  /** 主体另行表明是否愿意投入本议题的经费和工时。未表明不能显示为拒绝。 */
+  contribute?: boolean;
+  /** 已实收的其他主体的正式立场。只标明答复关系。 */
+  responds_to?: Id;
 }
 
 export interface EstimateReview {
@@ -51,6 +56,12 @@ export interface PoliticalSupport {
   commitments?: import("./commitments.js").Commitment[];
 }
 
+export interface SupportSetup {
+  estimates?: (Omit<PositionRequest, "previous" | "contribute" | "responds_to"> &
+    Pick<SupportPosition, "subject" | "strength" | "cash_trigger">)[];
+  resources?: Omit<import("./outreach.js").OutreachResource, "requires_position">[];
+}
+
 export function currentPositions(world: CanonicalWorldSnapshot) {
   const rows = world.support?.positions ?? [];
   const replaced = new Set(rows.map(row => row.previous));
@@ -59,7 +70,38 @@ export function currentPositions(world: CanonicalWorldSnapshot) {
 
 function known(world: CanonicalWorldSnapshot, id: Id) {
   return Object.hasOwn(world.actors, id) || Object.hasOwn(world.politics?.actors ?? {}, id) ||
+    Object.hasOwn(world.politics?.caucuses ?? {}, id) ||
     Object.values(world.government?.countries ?? {}).some(country => Object.hasOwn(country.people, id));
+}
+
+/** 主持只能登记开局判断和未来容量。正式意愿、支付和响应分别走有权原单。 */
+export function configureSupport(world: WorldState, country: Id, setup: SupportSetup) {
+  const month = world.economy_month;
+  politicalRule(month !== undefined && (setup.estimates?.length || setup.resources?.length),
+    "support", "政治支持资料须有自然月和至少一条记录");
+  const local = (id: Id) => {
+    const subject = lookup(world.actors, id);
+    return subject?.country_id === country && (subject.actor_type === "organization" || subject.actor_type === "pop");
+  };
+  const support = world.support ??= { positions: [] };
+  for (const row of setup.estimates ?? []) {
+    politicalRule(month === 0 && local(row.subject) && known(world, row.beneficiary) &&
+      ["support", "oppose", "neutral"].includes(row.stance) &&
+      !support.positions.some(item => item.id === row.id || (item.origin === "opening" &&
+        item.subject === row.subject && item.issue === row.issue)) &&
+      !("contribute" in row || "responds_to" in row || "previous" in row || "mandate" in row),
+    "support/positions/" + row.id, "开局估计须针对本国已登记账户和有效对象，同一议题只能估计一次");
+    support.positions.push({ ...row, origin: "opening", month });
+  }
+  for (const row of setup.resources ?? []) {
+    politicalRule(row.month > month && row.subjects.every(local) && new Set(row.subjects).size === row.subjects.length &&
+      !support.resources?.some(item => item.id === row.id && item.month === row.month) &&
+      (row.kind !== "print" || (row.provider && lookup(world.actors, row.provider)?.actor_type === "organization")),
+    "support/resources/" + row.id, "容量须属于本国账户及未来月份，印刷须有承印方，同月名册不得重复");
+    (support.resources ??= []).push({ ...row, requires_position: true });
+  }
+  try { validateSupport(world); }
+  catch (error) { politicalRule(false, "support", error instanceof Error ? error.message : "政治支持资料无效"); }
 }
 
 export function positionProblem(world: CanonicalWorldSnapshot, subject: Id, request: PositionRequest) {
@@ -72,6 +114,14 @@ export function positionProblem(world: CanonicalWorldSnapshot, subject: Id, requ
     return "立场、证据、复查月或有效期无效";
   }
   if (world.support?.positions.some(row => row.id === request.id)) return "立场凭据重复";
+  if (request.contribute && request.stance !== "support") return "只有正式支持可以同时声明愿意投入资源";
+  if (request.responds_to) {
+    const source = currentPositions(world).find(row => row.id === request.responds_to);
+    if (!source || source.origin === "opening" || source.subject === subject ||
+        source.issue !== request.issue || source.beneficiary !== request.beneficiary) {
+      return "答复须引用同议题、同对象、其他主体的有效正式立场";
+    }
+  }
   const rows = world.support?.positions ?? [];
   const prior = rows.filter(row => row.subject === subject && row.issue === request.issue && row.origin !== "opening").at(-1);
   if (prior?.id !== request.previous || (!prior && request.stance === "withdraw")) return "请引用本主体该议题的最近决定";
@@ -217,7 +267,10 @@ export function validateSupport(world: WorldState) {
   if (!world.support) return;
   const ids = new Set<Id>();
   for (const row of world.support.positions) {
-    if ((row.strength !== undefined && (!Number.isInteger(row.strength) || row.strength < 1 || row.strength > 5)) ||
+    if ((row.contribute !== undefined && (typeof row.contribute !== "boolean" || row.origin === "opening" ||
+        (row.contribute && row.stance !== "support"))) ||
+        (row.responds_to !== undefined && (row.origin === "opening" || !ids.has(row.responds_to))) ||
+        (row.strength !== undefined && (!Number.isInteger(row.strength) || row.strength < 1 || row.strength > 5)) ||
         (row.cash_trigger !== undefined && (!Number.isFinite(row.cash_trigger) || row.cash_trigger <= 0)) ||
         !row.id || ids.has(row.id) || !row.issue || !row.evidence?.trim() ||
         !known(world, row.subject) || !known(world, row.beneficiary) ||
