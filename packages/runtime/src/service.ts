@@ -2354,6 +2354,24 @@ export class CampaignRuntime {
       const warnings: string[] = [];
       if (hiddenSource) warnings.push("本席仅获发相应执行授权，未获发付款或发货账户的账目，余额和库存由正式结算核对。");
       let current:Record<string,unknown> | undefined;
+      if (command.op_type === "UpdateBudgetLine") {
+        const budget = this.#store.lookupNode(base)?.snapshot.state_economy?.[command.target_id]?.budget;
+        const p = command.payload;
+        if (budget && knownAccounts.some(row => row.id === budget.treasury_id)) {
+          const matched = budget.lines.filter(line => line.kind === p.kind &&
+            (!p.good_id || "good_id" in line && line.good_id === p.good_id));
+          const line = matched.length === 1 ? matched[0] : undefined;
+          if (line) current = {monthly_cap:line.monthly_cap,priority:line.priority,
+            ...(line.kind === "social_transfer" && {per_capita_amount:line.per_capita_amount,max_l1_satisfaction:line.max_l1_satisfaction}),
+            ...(line.cap_term && {cap_term:line.cap_term})};
+          if (line?.cap_term || p.duration_months !== undefined && !line)
+            issues.push({field:"payload.duration_months",issue:"请指定尚无临时上限的现有预算科目"});
+          if (p.kind === "public_works" && p.monthly_cap > 0 &&
+              (p.contractor_id === budget.treasury_id || !p.contractor_id && line?.kind !== "public_works"))
+            issues.push({field:"payload.contractor_id",issue:"新增公共工程须有明确承包方，不能填国库本身"});
+        }
+        warnings.push("月度预算上限不会保证足额付款。只改上限不改变受益人和人均标准。临时上限写 duration_months，含首月。");
+      }
       if (command.op_type === "SetPolicyRate" || command.op_type === "SetTaxRates") {
         // 只披露本席已经获发国库账目的国家、所申请的具体字段。赋值始终具有业务含义。
         const regime = this.#store.lookupNode(base)?.snapshot.state_economy?.[command.target_id];
@@ -4065,7 +4083,7 @@ export class CampaignRuntime {
       }
       // 未声明版本的旧档沿用原有口径，不能用今日规则重写历史节点。
       const replayed = await simulateTurn(settlementBase(snapshot, input),
-        { allocation_version: 1, pool_accounting_version: 1, sovereign_accounting_version: 1, ...input });
+        { allocation_version: 1, pool_accounting_version: 1, sovereign_accounting_version: 1, fiscal_terms_version: 1, ...input });
       if (replayed.state_hash !== node.state_hash || !matchesArchivedResult(replayed, String(archived.preview_json)) ||
         canonicalizeJson(replayed.snapshot) !== canonicalizeJson(node.snapshot)) throw new Error("离线重放与节点不一致 " + node.node_hash);
       snapshot = replayed.snapshot;

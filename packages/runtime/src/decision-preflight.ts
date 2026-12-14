@@ -44,6 +44,7 @@ export const decisionCommandSchema = z.discriminatedUnion("op_type", [
   entry("TransferMoney", z.strictObject({ recipient: id, qty: amount })),
   entry("UpdateBudgetLine", z.strictObject({
     kind: z.enum(budgetKinds), monthly_cap: amount, qty: amount.optional(), max_price: amount.optional(),
+    duration_months:z.int().positive().optional(),
     good_id: id.optional(), contractor_id: id.optional(), pay_per_personnel: amount.optional(), wage_share: rate.optional(),
     max_l1_satisfaction: rate.optional(), per_capita_amount: amount.optional(),
   })),
@@ -89,6 +90,9 @@ export function structuredFieldIssues(command: StructuredDecisionCommand): { fie
   if (command.op_type !== "UpdateBudgetLine") return [];
   const { kind, pay_per_personnel, wage_share, contractor_id, per_capita_amount, max_l1_satisfaction, good_id, qty, max_price } = command.payload;
   const issues: { field: string; issue: string }[] = [];
+  if (command.payload.duration_months !== undefined &&
+    Object.keys(command.payload).some(k => !["kind","monthly_cap","duration_months","good_id"].includes(k)))
+    issues.push({ field:"payload.duration_months",issue:"临时上限须单列，不能同时变更收款方、单价或人均标准" });
   if (pay_per_personnel !== undefined && kind !== "military_upkeep") issues.push({ field: "payload.pay_per_personnel", issue: "适用于按员额维护" });
   if ((wage_share !== undefined || contractor_id !== undefined) && kind !== "public_works") {
     issues.push({ field: "payload.kind", issue: "工资份额及承包方适用于公共工程" });

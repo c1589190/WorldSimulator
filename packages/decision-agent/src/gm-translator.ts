@@ -1,7 +1,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent, policyHold } from "@worldsim/runtime/decision-intent";
+import { budgetTermConflict, classificationSchema, decisionEffectiveMonth, decisionSubstep, suggestDecisionIntent, policyHold } from "@worldsim/runtime/decision-intent";
 import { loadProjectSkills } from "./project-skills.js";
 import { dependencyOrder, type CanonicalWorldSnapshot, type Id, type Mandate, type WorldCommand } from "@worldsim/core";
 
@@ -243,6 +243,7 @@ const GM_TRANSLATOR_SYSTEM_PROMPT = `你是 WorldSimulator 引擎的 GM 指令�
 8. UpdateBudgetLine（调整常设财政预算科目上限或参数；对应 action="update_budget_line" 的授权）：
    - target_id: <国家代码，如 "ES">
    - payload: { "kind": "public_service"|"military_upkeep"|"public_works"|"social_transfer"|"procurement", "monthly_cap": <非负上限，0 表示停用>, "good_id"?: "<good>", "qty"?: <数量>, "max_price"?: <上限价>, "pay_per_personnel"?: <每名人员每月本币金额>, "wage_share"?: <工资份额 0..1>, "contractor_id"?: "<同国承包方>", "per_capita_amount"?: <人均金额>, "max_l1_satisfaction"?: <0..1> }
+   - 临时调整现有科目上限，加 duration_months 为含起始月的月数，只保留 kind、monthly_cap 和可选的商品标识。期满自动恢复。新工程必须有实际承包方，不能把应急预备金当作承包付款。补件前暂缓。
 9. TransferInventory（实物调拨及跨期预约；对应 action="transfer_inventory" 的授权）：
    - target_id 为发货账户，apply_phase 使用 "stage4_logistics"。
    - payload 包含 recipient、good、qty。仅在已启用实体履约、资料明确时填写 from_node_id、to_node_id、earliest_departure_month 和 latest_arrival_month。月份采用剧本自开局起的经济月编号。
@@ -325,6 +326,8 @@ function validateCommandPayload(opType: CommandKind, payload: Record<string, unk
     }
     case "UpdateBudgetLine":
       return typeof payload.kind === "string" && ALLOWED_BUDGET_LINE_KINDS.has(payload.kind) &&
+        (payload.duration_months === undefined ||
+          typeof payload.duration_months === "number" && Number.isSafeInteger(payload.duration_months) && payload.duration_months >= 1) &&
         isFiniteInRange(payload.monthly_cap, 0, Infinity);
     case "InjectBankCapital":
       return typeof payload.qty === "number" && Number.isFinite(payload.qty) && payload.qty > 0;
@@ -476,6 +479,7 @@ function normalizeRateRecord(raw: unknown): Record<string, number> | undefined {
       return {
         ...(kind !== undefined ? { kind } : {}),
         ...(monthlyCap !== undefined ? { monthly_cap: monthlyCap } : {}),
+        ...(rawPayload.duration_months !== undefined ? {duration_months:rawPayload.duration_months} : {}),
         ...(maxL1 !== undefined ? { max_l1_satisfaction: maxL1 } : {}),
         ...(perCapita !== undefined ? { per_capita_amount: perCapita } : {}),
         ...(goodId !== undefined ? { good_id: goodId } : {}),
@@ -805,6 +809,12 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             resolvedItems.push({ item,condRes,status:"no_action" });
             continue;
           }
+          const budgetProblem = matched.commandSpec.op_type === "UpdateBudgetLine" &&
+            budgetTermConflict(item,matched.commandSpec.payload);
+          if (budgetProblem) {
+            resolvedItems.push({item,condRes,status:"deferred_condition",hold:budgetProblem});
+            continue;
+          }
           resolvedItems.push({ item, condRes, status: "deterministic", deterministic: matched, substep });
           continue;
         }
@@ -978,6 +988,12 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       }
 
       const specList = t?.commands ?? (t?.command ? [t.command] : []);
+      const termProblem = specList.flatMap(spec => spec.op_type === "UpdateBudgetLine"
+        ? [budgetTermConflict(item,spec.payload)] : []).find(issue => !!issue);
+      if (termProblem) {
+        holdForReview(termProblem);
+        continue;
+      }
       if (specList.some(spec => policyHold(item,spec.op_type))) {
         holdForReview("转译建议与原单不调整政策的要求冲突");
         continue;

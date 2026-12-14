@@ -53,8 +53,33 @@ export function suggestDecisionIntent(item: SubmissionItem): DecisionIntent {
   return { kind: "unclear", basis, ambiguity: "需主持核实条款性质和办理去向" };
 }
 
+// 只把明确的起止月份当成期限。含糊的“暂时”不应让一笔原单变成常设科目。
+function budgetRange(text:string) {
+  const range = /(\d{4})[-年](0?[1-9]|1[0-2])月?\s*(?:至|到|～|~|—)\s*(\d{4})[-年](1[0-2]|0?[1-9])月?(?!\d)/u.exec(text);
+  if (range) return { from:range[1]+"-"+range[2]!.padStart(2,"0"),
+    count:(Number(range[3])-Number(range[1]))*12+Number(range[4])-Number(range[2])+1 };
+}
+
+export function budgetTermConflict(item:SubmissionItem, payload:Readonly<Record<string,unknown>>) {
+  const range = budgetRange(item.raw_order);
+  const submitted = item.structured?.op_type === "UpdateBudgetLine" ? item.structured.payload : undefined;
+  const duration = payload.duration_months;
+  if (submitted && submitted.duration_months !== duration)
+    return "命令期限与原单的 duration_months 不符";
+  if (range && (range.count < 1 || item.effective_month && item.effective_month !== range.from ||
+      range.count !== duration)) return "预算命令须符合原定生效月和期限，请核对 duration_months 和恢复条款";
+  const single = /(?:只|仅)(?:限|在|执行|适用|实施|生效|维持|用于|为|于)*(?:本月|当月|一个月|1个月)|下月(?:初|起)?恢复/u.test(item.raw_order);
+  if (single && duration !== 1) return "本月限定的预算上限须在一个月后恢复";
+  if (duration === undefined && /限期|临时(?:调整|上调|下调|提高|降低|额度|上限|预算)|期满|恢复原(?:额|上限|有额度)|仅限.{0,6}月/u.test(item.raw_order))
+    return "临时上限缺少可靠期限，不得擅自设为常设预算";
+}
+
 export function decisionEffectiveMonth(item: { readonly effective_month?: string | undefined; readonly raw_order: string }): string | undefined {
   if (item.effective_month) return item.effective_month;
+  if (/预算|上限|monthly_cap/u.test(item.raw_order)) {
+    const range = budgetRange(item.raw_order);
+    if (range) return range.from;
+  }
   const date = /(?:自|从)\s*(\d{4})\s*年\s*(\d{1,2})\s*月/u.exec(item.raw_order);
   return date && Number(date[2]) >= 1 && Number(date[2]) <= 12 ? date[1] + "-" + date[2]!.padStart(2, "0") : undefined;
 }

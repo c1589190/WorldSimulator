@@ -25,9 +25,9 @@ async function prepared(t,items,allowRead=true) {
   const trial = studio.preview(scenarioChange.parse({base_version:0,scenario:{map:"grid",date:"1907-03-01",title:"预检对照"},
     evidence:{source:"A05 合成对照",status:"estimated"},
     upsert:{countries:[{id:"LY",name:"河谷",system:"executive",currency:"LYD",exchange_rate:1,
-      fiscal:{corporate_profit_tax:0.1,policy_rate:0.006}}],
+      fiscal:{corporate_profit_tax:0.1,policy_rate:0.006,monthly_budget:2400,treasury_cash:156800}}],
       offices:[{id:"head",title:"主席",person:"李乙",country:"LY",authority:["fiscal"]}],
-      zones:[{id:"valley",name:"流域",country:"LY",state_ids:[1],population:3000,industries:[{good:"grain",monthly_output:5000}]}]}}));
+      zones:[{id:"valley",name:"流域",country:"LY",state_ids:[1],population:6700,industries:[{good:"grain",monthly_output:5000}]}]}}));
   studio.commit(trial.preview);
   const {validation}=await studio.validate(1);
   const {opening:{world,settings,date}} = loadScenario(studio.publication(validation),maps);
@@ -40,14 +40,19 @@ async function prepared(t,items,allowRead=true) {
   const {political_identity}=rt.getBriefing(token);
   const checks=items.map(({structured:{currency,...command}})=>rt.preflightDecision(token,base_node_hash,allowRead?{currency,...command}:command));
   assert.equal(checks[0].status,"ready_for_review");
-  assert.match(checks[0].warnings.join(" "),/零值/);
-  assert.deepEqual(checks[0].current,allowRead?{policy_rate:0.006}:undefined);
-  assert.deepEqual(checks[1].current,allowRead?{corporate_profit_tax:0.1}:undefined);
+  if (items[0].structured.op_type==="UpdateBudgetLine") {
+    assert.match(checks[0].warnings.join(" "),/上限/);
+    assert.deepEqual(checks[0].current,allowRead?{monthly_cap:2400,priority:1,per_capita_amount:2400/6700,max_l1_satisfaction:1}:undefined);
+  } else {
+    assert.match(checks[0].warnings.join(" "),/零值/);
+    assert.deepEqual(checks[0].current,allowRead?{policy_rate:0.006}:undefined);
+    assert.deepEqual(checks[1].current,allowRead?{corporate_profit_tax:0.1}:undefined);
+  }
   rt.submit(token,{branch:"main",turn,base_node_hash,round_id,political_identity,submission_id:"policy",
     seat_id:seat,submission_status:"submitted",items});
   rt.freeze(host,"main");
   const input=rt.adjudicationInput(host,"main");
-  return {rt,host,params:{world,input,seatOperators:{[seat]:"operator"},bundleId:"check-policy"}};
+  return {rt,host,token,params:{world,input,seatOperators:{[seat]:"operator"},bundleId:"check-policy"}};
 }
 
 test("A05 明示维持与零值冲突时三个模式暂缓，直接绕过转译也无法下调",async t=>{
@@ -89,4 +94,79 @@ test("有意归零可执行，不能因未实发账目而从预检探知原税�
   assert.equal(regime.tax_code.corporate_profit_tax,0);
   assert.equal(policyHold({...explicit[0],raw_order:"维持税率不变，同时下调政策利率至零"}),false);
   assert.equal(policyHold({...explicit[1],raw_order:"下调政策利率，所得税率保持不变"}),true);
+});
+
+const budget = {
+  item_id:"cap",raw_order:"修订 LY/budget 预算行，月度上限由 2400 提高至 3600，执行月份为 1907-03 至 1907-03（春汛月，自 1907-04-01 结算日恢复原额）。",
+  structured:{op_type:"UpdateBudgetLine",mandate_id:"LY/update_budget_line",target_id:"LY",currency:"LYD",
+    payload:{kind:"social_transfer",monthly_cap:3600,duration_months:1}}
+};
+test("A05 春汛月提高上限不提高人均标准，三月实付 2400，四月开局已恢复",async t=>{
+  const {rt,host,params}=await prepared(t,[budget]);
+  const {bundle}=await adjudicateFrozenRound({...params,mode:"deterministic"});
+  assert.equal(bundle.commands.length,1);
+  assert.equal(bundle.commands[0].payload.duration_months,1);
+  const trial=await rt.previewTurn(host,bundle);
+  assert.equal(trial.kind,"valid");
+  const line=trial.preview.budget_coverage[0].lines[0];
+  assert.deepEqual(line,{index:0,kind:"social_transfer",cap:3600,direct_paid:2400,procurement_paid:0,last_month:1,restore_cap:2400});
+  rt.commitTurn(host,"main",trial.bundle_digest);
+  const closing=rt.worldView(host,"main");
+  assert.equal(closing.sim_date,"1907-04-01");
+  assert.equal(closing.snapshot.state_economy.LY.budget.lines[0].monthly_cap,2400);
+  assert.equal(closing.snapshot.state_economy.LY.budget.lines[0].cap_term,undefined);
+  assert.equal((await rt.replay(host,"main")).at(-1).state_hash,closing.state_hash);
+});
+
+test("A05 临时上限不能变成常设或延长期限，原单核对不依赖转译器",async t=>{
+  for (const duration of [undefined,2]) {
+    const item=structuredClone(budget);
+    if (duration) item.structured.payload.duration_months=duration;
+    else delete item.structured.payload.duration_months;
+    const {rt,host,params}=await prepared(t,[item],false);
+    const {bundle}=await adjudicateFrozenRound({...params,mode:"hybrid"});
+    assert.deepEqual(bundle.commands,[]);
+    assert.equal(bundle.rulings[0].outcome,"deferred");
+    const copy=structuredClone(params);
+    copy.input.submissions[0].decision.items[0].raw_order="提高社会转移支付上限到 3600。";
+    const {bundle:bad}=await adjudicateFrozenRound({...copy,mode:"deterministic"});
+    assert.equal(bad.commands.length,1);
+    const rejected=await rt.previewTurn(host,bad);
+    assert.equal(rejected.kind,"validation");
+    assert.match(rejected.message,/期限/);
+  }
+});
+
+test("独立节点只带剩余恢复义务，两个月临时额度在不同操作者手里同月到期",async t=>{
+  const temporary=structuredClone(budget);
+  temporary.structured.payload.duration_months=2;
+  temporary.raw_order="社会转移预算月度上限提高到 3600，执行月份 1907-03 至 1907-04。";
+  const {rt,host,token,params}=await prepared(t,[temporary]);
+  const {bundle}=await adjudicateFrozenRound({...params,mode:"deterministic"});
+  const trial=await rt.previewTurn(host,bundle);
+  assert.equal(trial.kind,"valid");
+  rt.commitTurn(host,"main",trial.bundle_digest);
+  const node=rt.exportNode(host,"main");
+  assert.deepEqual(node.snapshot.state_economy.LY.budget.lines[0].cap_term,{last_month:2,restore_cap:2400});
+  const other=new CampaignRuntime(":memory:");
+  t.after(()=>other.close());
+  const gm=other.importNode(node);
+  const successor=other.bindSeat(gm,"main",seat,"new-operator","human").active_session_token;
+  const advance=async (runtime,manager,credential,operator) => {
+    const {turn,base_node_hash,round_id}=openReviewedFixture(runtime,manager,"main","2099-01-01T00:00:00.000Z",[seat]);
+    const {political_identity} = runtime.getBriefing(credential);
+    runtime.submit(credential,{branch:"main",turn,base_node_hash,round_id,political_identity,submission_id:"no-order",
+      seat_id:seat,submission_status:"abstained",items:[]});
+    runtime.freeze(manager,"main");
+    const {bundle}=await adjudicateFrozenRound({world:node.snapshot,input:runtime.adjudicationInput(manager,"main"),
+      mode:"deterministic",seatOperators:{[seat]:operator},bundleId:"continue"});
+    const out=await runtime.previewTurn(manager,bundle);
+    assert.equal(out.kind,"valid");
+    const line=out.preview.snapshot.state_economy.LY.budget.lines[0];
+    assert.equal(line.monthly_cap,2400);
+    assert.equal(line.cap_term,undefined);
+    runtime.commitTurn(manager,"main",out.bundle_digest);
+    return (await runtime.replay(manager,"main")).at(-1).state_hash;
+  };
+  assert.equal(await advance(rt,host,token,"operator"),await advance(other,gm,successor,"new-operator"));
 });

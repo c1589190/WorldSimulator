@@ -201,7 +201,8 @@ export function projectFacts(
     const good = receipt.details.good ?? receipt.details.good_id;
     const unit = typeof good === "string" ? goodUnits?.[good] : undefined;
     const budget = Object.fromEntries(["kind", "currency", "before_cap", "after_cap", "before_pay_per_personnel",
-      "pay_per_personnel", "before_wage_share", "wage_share", "before_qty", "qty", "before_max_price", "max_price", "budget_id"]
+      "pay_per_personnel", "before_wage_share", "wage_share", "before_qty", "qty", "before_max_price", "max_price", "budget_id",
+      "budget_line_index","duration_months","last_month","restore_cap"]
       .flatMap(key => {
         const value = receipt.details[key];
         return typeof value === "string" || typeof value === "number" ? [[key, value]] : [];
@@ -211,7 +212,8 @@ export function projectFacts(
       ? `budget_${kind === "public_works" ? "works" : kind === "military_upkeep" ? "military" : kind}/${receipt.details.budget_id}/${receipt.details.budget_line_index}` : undefined;
     const procurement = purpose && receipt.economy_month !== undefined && receipt.details.budget_id ? markets.flatMap(row => {
       const month = row.economy_month;
-      if (month === undefined || month < receipt.economy_month!) return [];
+      if (month === undefined || month < receipt.economy_month! ||
+          typeof receipt.details.last_month === "number" && month > receipt.details.last_month) return [];
       const lastRevision = receipts.filter(other => typeof other.details.after_cap === "number" &&
         other.details.budget_id === receipt.details.budget_id && other.details.budget_line_index === receipt.details.budget_line_index &&
         other.details.treasury_id === receipt.details.treasury_id && other.economy_month !== undefined && other.economy_month <= month).at(-1);

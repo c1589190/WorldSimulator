@@ -30,7 +30,10 @@ export interface TaxCode {
   treasury_id: Id;
 }
 
-export type BudgetLine =
+export type BudgetLine = {
+  /** 尚待履行的自动恢复义务，最后一个适用月结算完立即移除。 */
+  cap_term?: { last_month:number; restore_cap:number };
+} & (
   | {
       kind: "military_upkeep";
       priority: number;
@@ -80,7 +83,19 @@ export type BudgetLine =
       priority: number;
       monthly_cap: number;
       commitment_id: Id;
-    };
+    });
+
+export function closeBudgetMonth(world:WorldState) {
+  const month = economicTick(world);
+  for (const regime of orderedValues(world.state_economy ?? {})) {
+    for (const line of regime.budget?.lines ?? []) {
+      if (line.cap_term && line.cap_term.last_month <= month) {
+        line.monthly_cap = line.cap_term.restore_cap;
+        delete line.cap_term;
+      }
+    }
+  }
+}
 
 export interface StandingBudget {
   budget_id: Id;
@@ -436,16 +451,21 @@ function plannedBudgetFunding(world: WorldState, regime: CountryEconomicRegime, 
   }
   if (!isBudgetActive(world, regime.budget)) return total * bufferMonths;
   const planned = new Map<Id, number>();
+  let temporary = 0;
   for (const line of regime.budget.lines) {
+    const remainingMonths = line.cap_term ? Math.min(bufferMonths,Math.max(0,line.cap_term.last_month-month+1)) : bufferMonths;
+    const needed = Math.max(0,line.monthly_cap) * remainingMonths +
+      (bufferMonths-remainingMonths) * (line.cap_term?.restore_cap ?? 0);
     if (line.kind === "public_works" && line.application) {
       const balance = lookup(world.administration ?? {}, line.application.id);
       const remaining = balance ? balance.pending + balance.payable : line.application.amount;
       const key = "works/" + line.application.id;
-      planned.set(key, Math.min(remaining, (planned.get(key) ?? 0) + Math.max(0, line.monthly_cap) * bufferMonths));
+      planned.set(key, Math.min(remaining, (planned.get(key) ?? 0) + needed));
       continue;
     }
     if (line.kind !== "local_grant" || allocationVersion === 1) {
-      total += Math.max(0, line.monthly_cap);
+      if (line.cap_term) temporary += needed;
+      else total += Math.max(0, line.monthly_cap);
       continue;
     }
     const allocation = localAllocation(world, regime.budget.treasury_id,
@@ -455,7 +475,7 @@ function plannedBudgetFunding(world: WorldState, regime: CountryEconomicRegime, 
     planned.set(allocation.mandate, Math.min(allocation.remaining, prior + Math.max(0, line.monthly_cap) * bufferMonths));
   }
   // 目标周转金可以覆盖多个月，但不能把一次性拨款余额再乘以月数。
-  return total * bufferMonths + [...planned.values()].reduce((sum, amount) => sum + amount, 0);
+  return total * bufferMonths + [...planned.values()].reduce((sum, amount) => sum + amount, 0) + temporary;
 }
 
 export interface BudgetCoverage {
@@ -465,12 +485,15 @@ export interface BudgetCoverage {
   military_personnel_represented: number;
   relief_groups_paid: number;
   relief_population_represented: number;
+  budget_id?:Id;
+  lines?: { index:number; kind:BudgetLine["kind"]; cap:number; direct_paid:number; procurement_paid:number;
+    last_month?:number; restore_cap?:number }[];
 }
 
 /** Execute pre-market standing budget cash outlays and return market procurement bids. */
 export function executeStandingBudgets(
   world: WorldState, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal, coverage?: BudgetCoverage[],
-  allocationVersion: 1 | 2 = 2, settlementDate?: string,
+  allocationVersion: 1 | 2 = 2, settlementDate?: string, termsVersion: 1 | 2 = 2,
 ): FreightBid[] {
   const regimes = world.state_economy;
   if (!regimes || world.economy_month === undefined) return [];
@@ -499,8 +522,12 @@ export function executeStandingBudgets(
 
     const indexedLines = budget.lines.map((line, index) => ({ line, index }))
       .sort((a, b) => a.line.priority - b.line.priority || a.index - b.index);
+    const lines:BudgetCoverage["lines"] = coverage && termsVersion === 2
+      ? budget.lines.map((line,index) => ({index,kind:line.kind,cap:line.monthly_cap,direct_paid:0,procurement_paid:0,...line.cap_term}))
+      : undefined;
 
     for (const { line, index } of indexedLines) {
+      const execution = lines?.[index];
       let capLeft = Math.max(0, line.monthly_cap);
       if (capLeft <= QUANTITY_EPSILON) continue;
 
@@ -538,6 +565,7 @@ export function executeStandingBudgets(
             capLeft -= bidBudget;
           }
         }
+        if (execution) execution.direct_paid = paidTotal;
         if (tracker) {
           tracker.spend_military += paidTotal;
           tracker.fiscal_shortfall += Math.max(0, requested - paidTotal - (reservedForBids - (coverage ? priorReservation : 0)));
@@ -562,6 +590,7 @@ export function executeStandingBudgets(
           paidTotal += pay;
           capLeft -= pay;
         }
+        if (execution) execution.direct_paid = paidTotal;
         if (tracker) {
           tracker.spend_public_service += paidTotal;
           tracker.fiscal_shortfall += Math.max(0, requested - paidTotal);
@@ -583,6 +612,7 @@ export function executeStandingBudgets(
           if (pay > 0 && coverage) paidReliefGroups.set(pop.id, population(pop));
           capLeft -= pay;
         }
+        if (execution) execution.direct_paid = paidTotal;
         if (tracker) {
           tracker.spend_social_transfer += paidTotal;
           tracker.fiscal_shortfall += Math.max(0, requested - paidTotal);
@@ -606,6 +636,7 @@ export function executeStandingBudgets(
           payload: { matter_id: allocation.matter, revision: allocation.revision, commitment_id: commitment.id,
             month, recipient: recipient.id, target_id: treasury.id, requested_qty: due, applied_qty: pay },
         });
+        if (execution) execution.direct_paid = pay;
         if (tracker) {
           tracker.spend_local_grant += pay;
           tracker.fiscal_shortfall += Math.max(0, due - pay);
@@ -646,7 +677,9 @@ export function executeStandingBudgets(
           paidWorks += contractorPay;
         }
         review?.settle(paidWorks);
-        const totalExecuted = paidWorks + materialBudget;
+        if (execution) execution.direct_paid = paidWorks;
+        // 旧版把采购预留视为实付。新规则只在实际成交后确认材料对应的增量。
+        const totalExecuted = paidWorks + (termsVersion === 1 ? materialBudget : 0);
         if (line.target_link_id && (line.capacity_gain_per_unit ?? 0) > 0 && totalExecuted > QUANTITY_EPSILON) {
           const link = world.transport_links[line.target_link_id];
           if (link) link.phys_capacity += totalExecuted * line.capacity_gain_per_unit!;
@@ -673,7 +706,7 @@ export function executeStandingBudgets(
       }
     }
 
-    coverage?.push({ country_id: countryId, treasury_id: treasury.id, month,
+    coverage?.push({ country_id: countryId, treasury_id: treasury.id, month,...(lines && {budget_id:budget.budget_id,lines}),
       military_personnel_represented: [...paidForces.values()].reduce((total, headcount) => total + headcount, 0),
       relief_groups_paid: paidReliefGroups.size,
       relief_population_represented: [...paidReliefGroups.values()].reduce((total, headcount) => total + headcount, 0) });
@@ -1129,7 +1162,7 @@ function collectMarketTax(
 /** Collect market-stage sales/excise taxes and record actual market spending on standing budget procurements. */
 export function settleMarketFiscalEffects(
   world: WorldState, logistics: SeasonLogistics, trackers: Map<Id, CountryFiscalSnapshot>, journal: Journal,
-  marketTrackers?: Map<Id, MarketMonthlyReport>,
+  marketTrackers?: Map<Id, MarketMonthlyReport>, termsVersion:1|2 = 2, coverage?:BudgetCoverage[],
 ): void {
   if (world.economy_month === undefined) return;
   const regimes = world.state_economy ?? {};
@@ -1145,6 +1178,24 @@ export function settleMarketFiscalEffects(
   for (const fill of logistics.filledOrders) {
     const buyer = world.actors[fill.bid.buyer_id];
     if (buyer) {
+      if (termsVersion === 2 && fill.bid.purpose.startsWith("budget_")) {
+        const budget = regimes[buyer.country_id]?.budget, index = fill.bid.intent_seq;
+        const line = budget?.lines[index];
+        if (line && budget?.treasury_id === buyer.id) {
+          const suffix = budget.budget_id + "/" + index;
+          const matches = line.kind === "public_works" ? fill.bid.purpose === "budget_works/"+suffix && line.good_id === fill.bid.good_id :
+            line.kind === "procurement" ? fill.bid.purpose.startsWith("budget_procurement/"+suffix+"/") && line.good_id === fill.bid.good_id :
+            line.kind === "military_upkeep" && fill.bid.purpose === "budget_military/"+suffix+"/"+fill.bid.good_id;
+          if (matches) {
+            const account = coverage?.find(row => row.treasury_id === buyer.id && row.month === world.economy_month)?.lines?.[index];
+            if (account) account.procurement_paid += fill.paid;
+            if (line.kind === "public_works" && line.target_link_id && (line.capacity_gain_per_unit ?? 0) > 0) {
+              const link = lookup(world.transport_links,line.target_link_id);
+              if (link) link.phys_capacity += fill.paid * line.capacity_gain_per_unit!;
+            }
+          }
+        }
+      }
       const bTracker = trackers.get(buyer.country_id);
       if (bTracker) {
         if (fill.bid.purpose.startsWith("budget_procurement/")) bTracker.spend_procurement += fill.paid;

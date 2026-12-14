@@ -194,12 +194,18 @@ export function mountCountryLedger(root: HTMLElement, client: RuntimeClient, nav
         ]);
         content.append(section("财政与金融制度", policy));
         if (budget) content.append(section("常设预算 · 债务上限 " + display(budget.debt_ceiling, local), dataTable([
-          { label: "预算科目", value: row => budgetNames[row[0]] }, { label: "月度额度", value: row => row[1], numeric: true },
+          { label: "预算科目", value: row => budgetNames[row[0]] }, { label: "当前月度上限", value: row => row[1], numeric: true },
           { label: "最近月实支", value: row => indicator(fiscal?.[spendingKeys[row[0]]]), numeric: true },
         ], Object.entries(budget.lines.reduce((groups, line) => {
           groups[line.kind] = (groups[line.kind] ?? 0) + line.monthly_cap;
           return groups;
         }, {} as Partial<Record<keyof typeof budgetNames, number>>)) as [keyof typeof budgetNames, number][]).root));
+        if (budget?.lines.some(line => line.cap_term)) content.append(section("待恢复的预算上限",dataTable([
+          {label:"科目",value:row=>budgetNames[row.kind]},
+          {label:"临时额度",value:row=>row.monthly_cap,numeric:true},
+          {label:"最后适用经济月",value:row=>row.cap_term!.last_month,numeric:true},
+          {label:"期满额度",value:row=>row.cap_term!.restore_cap,numeric:true},
+        ],budget.lines.filter(line=>line.cap_term)).root));
         content.append(section("国债存量", dataTable([
           { label: "债券", value: row => row.bond_id }, { label: "币种", value: row => row.currency },
           { label: "本金", value: row => row.principal, numeric: true }, { label: "月票息", value: row => row.coupon_rate, numeric: true, format: rate },

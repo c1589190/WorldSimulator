@@ -25,6 +25,18 @@ export function validateOpening(world: WorldState): void {
     world.tick >= Number.MAX_SAFE_INTEGER) throw new Error("期初快照版本或期次无效");
   if (world.economy_month !== undefined && (!Number.isSafeInteger(world.economy_month) || world.economy_month < 0 ||
     world.economy_month >= Number.MAX_SAFE_INTEGER - 3)) throw new Error("期初经济月份无效");
+  for (const regime of Object.values(world.state_economy ?? {})) {
+    const budget = regime.budget;
+    if (!budget) continue;
+    for (const line of budget.lines) {
+      const term = line.cap_term;
+      if (term !== undefined && (!term || world.economy_month === undefined || !Number.isSafeInteger(term.last_month) ||
+          term.last_month <= world.economy_month || term.last_month < budget.effective_from_month ||
+          (budget.expires_after_month !== null && term.last_month > budget.expires_after_month) ||
+          !Number.isFinite(term.restore_cap) || term.restore_cap < 0))
+        throw new Error("临时预算上限的恢复条款或剩余期限无效");
+    }
+  }
   const tables: ReadonlyArray<readonly [string, Readonly<Record<Id, { readonly id: Id }>>]> = [
     ["节点", world.nodes], ["市场区", world.market_zones], ["通道", world.transport_links],
     ["商品", world.commodities], ["生产资料", world.funds], ["工艺", world.recipes], ["主体", world.actors],

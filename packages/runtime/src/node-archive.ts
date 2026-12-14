@@ -10,7 +10,7 @@ function fingerprint(bytes: string) {
 /** New trials use one ruleset. Replays retain the versions in their original inputs. */
 export const activeSettlementVersions = {
   transport_record_version: 2, fiscal_command_version: 2, fiscal_accounting_version: 2, allocation_version: 2,
-  pool_accounting_version: 2, sovereign_accounting_version: 3,
+  pool_accounting_version: 2, sovereign_accounting_version: 3, fiscal_terms_version: 2,
 } as const;
 
 // 审签外键始终指向同一张凭据。大字段只在待发布期间占用空间。

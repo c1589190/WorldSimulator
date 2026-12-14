@@ -930,3 +930,84 @@ test("逐券本金与直接发行在财政报告各计一次，回笼不得冲�
   assert.equal(redeemed.snapshot.actors.issuer.public_bonds.treasury, 20);
   await assert.rejects(run(next, "redeem", 15, "1936-02-01"), /本金/);
 });
+test("公共工程只能按现金及实际采购扩容，空标、部分成交与旧版预留分列", async () => {
+  const run = async (stock, version = 2) => {
+    const world = newWorld();
+    zone(world,"home","HOME","A",{steel:5});
+    zone(world,"port","HOME","A",{steel:5});
+    commodity(world,"steel",5,"industrial");
+    addMonetary(world);
+    organization(world,"treasury","home",100,{org_kind:"state"});
+    organization(world,"issuer","home",0,{org_kind:"issuer"});
+    organization(world,"builder","home",0,{inventory:{steel:stock},market_min_prices:{steel:5}});
+    organization(world,"carrier","home",0);
+    world.transport_links.link = {id:"link",from_zone_id:"home",to_zone_id:"port",carrier_org_id:"carrier",
+      customs_org_id:null,phys_capacity:20,unit_freight_cost:0.5,unit_tariff:0,transit_delay:0,in_transit:[],last_flow:{}};
+    mandate(world,"road","carrier","transit_pass","link");
+    world.state_economy = { HOME:defaultRegime("HOME","treasury","issuer",{budget:{
+      budget_id:"home/budget",enacted_case_id:null,effective_from_month:1,expires_after_month:null,
+      treasury_id:"treasury",debt_ceiling:0,lines:[
+        {kind:"public_service",priority:2,monthly_cap:0,recipient_unit_ids:[]},
+        {kind:"public_works",priority:1,monthly_cap:50,contractor_id:"builder",target_link_id:"link",
+          capacity_gain_per_unit:0.2,good_id:"steel",qty:10,max_price:5},
+      ]}}) };
+    const result = await simulateTurn(world,{economy_version:DYNAMIC,start_date:START_DATE,months:1,
+      fiscal_accounting_version:2,fiscal_terms_version:version});
+    assertCleanConservation(result);
+    const paid = result.snapshot.fiscal_reports[0].spend_public_works;
+    const line = result.budget_coverage[0].lines?.[1];
+    if (version === 2) {
+      assert.equal(line.direct_paid,0);
+      assert.equal(line.procurement_paid,paid);
+    } else assert.equal(line,undefined);
+    return {paid,capacity:result.snapshot.transport_links.link.phys_capacity};
+  };
+  assert.deepEqual(await run(0,1),{paid:0,capacity:30});
+  assert.deepEqual(await run(0),{paid:0,capacity:20});
+  const partial = await run(3);
+  assert.ok(partial.paid>0 && partial.paid<50);
+  assert.ok(Math.abs(partial.capacity-20-0.2*partial.paid)<1e-8);
+});
+
+test("临时预算按实际经济月恢复，不能指定空白工程、重叠期限或跟随修改其他参数",async ()=>{
+  const world = newWorld();
+  zone(world,"home","HOME","A",{steel:5});
+  commodity(world,"steel",5,"industrial");
+  addMonetary(world);
+  organization(world,"treasury","home",300,{org_kind:"state"});
+  organization(world,"issuer","home",0,{org_kind:"issuer"});
+  organization(world,"builder","home",0);
+  world.state_economy = { HOME:defaultRegime("HOME","treasury","issuer",{budget:{
+    budget_id:"home/budget",enacted_case_id:null,effective_from_month:1,expires_after_month:4,
+    treasury_id:"treasury",debt_ceiling:0,lines:[
+      {kind:"public_works",priority:1,monthly_cap:12,contractor_id:"builder"},
+    ]}}) };
+  mandate(world,"budget","treasury","update_budget_line","HOME");
+  const opts = {economy_version:DYNAMIC,start_date:START_DATE,months:3,
+    fiscal_command_version:2,fiscal_accounting_version:2,authority:{seats:{},host_operator_ids:["gm"]}};
+  const term = {cmd_id:"M2",source_ruling_id:"M2",source_type:"gm_override",op_type:"UpdateBudgetLine",
+    payload:{kind:"public_works",monthly_cap:25,duration_months:1},apply_phase:"pre_stage1",economic_substep:2,quantity_policy:"strict",
+    authority_claim:{seat_id:null,operator_id:"gm",principal_id:"treasury",actor_id:"treasury",effective_tick:1,
+      mandate_id:"budget",target_id:"HOME"}};
+  const result = await simulateTurn(world,{...opts,commands:[term]});
+  assertCleanConservation(result);
+  assert.deepEqual(result.snapshot.fiscal_reports.map(row=>row.spend_public_works),[12,25,12]);
+  assert.deepEqual(result.budget_coverage.map(row=>row.lines[0].direct_paid),[12,25,12]);
+  assert.equal(result.receipts[0].details.last_month,2);
+  assert.deepEqual(result.snapshot.state_economy.HOME.budget.lines,world.state_economy.HOME.budget.lines);
+  const longer = {...term,payload:{...term.payload,duration_months:2}};
+  const twoMonths = await simulateTurn(world,{...opts,months:2,commands:[longer]});
+  assert.deepEqual(twoMonths.snapshot.state_economy.HOME.budget.lines[0].cap_term,{last_month:3,restore_cap:12});
+  const next = await simulateTurn(twoMonths.snapshot,{...opts,start_date:"1936-03-01",months:2,commands:[]});
+  assert.deepEqual(next.snapshot.fiscal_reports.slice(-2).map(row=>row.spend_public_works),[25,12]);
+  assert.equal(next.snapshot.state_economy.HOME.budget.lines[0].cap_term,undefined);
+  for (const invalid of [{duration_months:0},{duration_months:1.5},{duration_months:9},{wage_share:0}])
+    await assert.rejects(simulateTurn(world,{...opts,commands:[{...term,payload:{...term.payload,...invalid}}]}),/临时/);
+  await assert.rejects(simulateTurn(world,{...opts,commands:[longer,{...term,cmd_id:"M3",economic_substep:3}]}),/已有临时/);
+  world.state_economy.HOME.budget.lines=[];
+  const empty = {...term,payload:{kind:"public_works",monthly_cap:25}};
+  await assert.rejects(simulateTurn(world,{...opts,commands:[empty]}),/承包方/);
+  await assert.rejects(simulateTurn(world,{...opts,commands:[{...empty,payload:{...empty.payload,contractor_id:"treasury"}}]}),/承包方/);
+  const old = await simulateTurn(world,{...opts,commands:[empty],fiscal_terms_version:1});
+  assert.equal(old.snapshot.state_economy.HOME.budget.lines[0].contractor_id,"treasury");
+});

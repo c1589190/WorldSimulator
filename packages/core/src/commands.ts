@@ -86,6 +86,8 @@ type Payloads = {
     readonly pay_per_personnel?: number;
     readonly wage_share?: number;
     readonly contractor_id?: Id;
+    /** Override only an existing line's ceiling, inclusive of the first effective month. */
+    readonly duration_months?: number;
   };
   InjectBankCapital: { readonly qty: number };
   SetMarketDecree: Partial<MarketDecree>;
@@ -290,7 +292,7 @@ function validatePayload(command: WorldCommand): void {
           }
           : command.op_type === "UpdateBudgetLine"
             ? { max_l1_satisfaction: "number", per_capita_amount: "number", good_id: "string", qty: "number", max_price: "number",
-              pay_per_personnel: "number", wage_share: "number", contractor_id: "string" }
+              pay_per_personnel: "number", wage_share: "number", contractor_id: "string", duration_months: "number" }
             : {};
   const values = data as Readonly<Record<Id, unknown>>;
   for (const key of Object.keys(values)) {
@@ -404,7 +406,7 @@ export class CommandGate {
 export function executeCommand(
   world: WorldState, command: WorldCommand, context: CommandContext, journal: Journal,
   substrate?: MapTopology, logistics?: SeasonLogistics, fxPressures?: FxPressure[], fiscalCommandVersion?: 2,
-  allocationVersion: 1 | 2 = 2,
+  allocationVersion: 1 | 2 = 2, fiscalTermsVersion: 1 | 2 = 2,
 ): CommandReceipt {
   const allocation = CommandGate.validate(world, command, context, allocationVersion);
   const target = command.authority_claim.target_id;
@@ -872,6 +874,7 @@ export function executeCommand(
       if (p.contractor_id) {
         const contractor = lookup(world.actors, p.contractor_id);
         if (!contractor || contractor.actor_type !== "organization" || contractor.country_id !== target ||
+          (fiscalTermsVersion === 2 && contractor.id === regime.budget.treasury_id) ||
           !sameCurrency(world, contractor, actor)) reject(command, "unauthorized", "承包方与预算国及币种不匹配");
       }
       const matched = regime.budget.lines.filter(line => line.kind === p.kind);
@@ -880,6 +883,29 @@ export function executeCommand(
         (p.kind === "public_works" && matched.length === 1 && !("good_id" in matched[0]!) ? matched[0] : undefined)
         : matched.length === 1 ? matched[0] : undefined;
       if (expanded && !p.good_id && matched.length > 1) reject(command, "invalid_input", "同类科目有多条，必须指定商品");
+      if (fiscalTermsVersion === 2 && p.good_id &&
+          matched.filter(line => "good_id" in line && line.good_id === p.good_id).length > 1)
+        reject(command, "invalid_input", "商品对应多条预算科目，请经预算修订程序明确行号");
+      if (existing?.cap_term) reject(command,"invalid_input","已有临时上限，重订前须核对原定恢复条款");
+      if (p.duration_months !== undefined) {
+        const month = world.economy_month;
+        if (!existing || !expanded || month === undefined || fiscalTermsVersion === 1 ||
+            !Number.isSafeInteger(p.duration_months) || p.duration_months < 1 || !Number.isSafeInteger(month+p.duration_months) ||
+            Object.keys(p).some(k => !["kind","monthly_cap","duration_months","good_id"].includes(k)) ||
+            (p.good_id !== undefined && (!("good_id" in existing) || existing.good_id !== p.good_id))) {
+          reject(command,"invalid_input","临时额度仅适用于有明确期限的现有预算行，不能同时改变其他条件");
+        }
+        const last = month + p.duration_months - 1;
+        if (month < regime.budget.effective_from_month ||
+            (regime.budget.expires_after_month !== null && last > regime.budget.expires_after_month))
+          reject(command,"invalid_input","临时上限超出预算有效期");
+        details.last_month = last;
+        details.restore_cap = existing.monthly_cap;
+        existing.cap_term = {last_month:last,restore_cap:existing.monthly_cap};
+      }
+      if (fiscalTermsVersion === 2 && p.kind === "public_works" && p.monthly_cap > 0 &&
+          !(p.contractor_id || (existing?.kind === "public_works" && existing.contractor_id !== regime.budget.treasury_id)))
+        reject(command,"invalid_input","公共工程须有明确的非国库承包方，不能将预备额度视为已批准工程");
       if (existing) {
         details.before_cap = existing.monthly_cap;
         existing.monthly_cap = p.monthly_cap;

@@ -27,7 +27,7 @@ import { runMarketRounds } from "./rounds.js";
 import { canonicalStateHash, hashCanonicalJson, type CanonicalWorldSnapshot, type JsonObject } from "./snapshot.js";
 import { resolveMarketDecree } from "./market-decree.js";
 import {
-  collectDirectStateTaxes, executeStandingBudgets, finalizeFiscalSnapshots, fundTreasuryDeficits, initFiscalTrackers,
+  collectDirectStateTaxes, executeStandingBudgets, closeBudgetMonth, finalizeFiscalSnapshots, fundTreasuryDeficits, initFiscalTrackers,
   initMarketTrackers, resolveDynamicPolicies, serviceLolrAdvances, serviceSovereignBonds, settleMarketFiscalEffects,
   updateBankInterestRates, type BudgetCoverage,
 } from "./state-economy.js";
@@ -59,6 +59,7 @@ export interface TurnOptions {
   readonly months?: 1 | 2 | 3;
   readonly trade_agreements?: readonly import("./trade-agreement.js").EffectiveTradeAgreement[];
   readonly fiscal_command_version?: 2;
+  readonly fiscal_terms_version?: 1 | 2;
   readonly allocation_version?: 1 | 2;
   readonly sovereign_accounting_version?: 1 | 2 | 3;
   readonly fiscal_accounting_version?: 2;
@@ -143,6 +144,7 @@ async function settlePeriods(base: CanonicalWorldSnapshot, options: TurnOptions)
     throw new Error("未知拨款或国债核算版本");
   }
   const version = options.transport_record_version;
+  if (![1,2].includes(options.fiscal_terms_version ?? 2)) throw new Error("未知预算期限版本");
   if (options.pool_accounting_version !== undefined && ![1, 2].includes(options.pool_accounting_version)) {
     throw new Error("未知银行记账版本");
   }
@@ -275,7 +277,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
           approved_qty: 0, applied_qty: 0, status: "no_effect", details: { reason: "dependency_not_fulfilled" } };
       } else {
         receipt = executeCommand(world, command, authority, journal, options.substrate, logistics, commandFxPressures,
-          options.fiscal_command_version, options.allocation_version);
+          options.fiscal_command_version, options.allocation_version,options.fiscal_terms_version);
       }
       executed.set(command.cmd_id, receipt);
       receipts.push(world.economy_month === undefined ? receipt : { ...receipt, economy_month: world.economy_month });
@@ -346,7 +348,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   }
   const budgetCoverage: BudgetCoverage[] | undefined = options.fiscal_accounting_version === 2 ? [] : undefined;
   const budgetBids = dynamic ? executeStandingBudgets(world, fiscalTrackers, journal, budgetCoverage, options.allocation_version,
-    new Date(Date.parse(options.next_date!) - 86_400_000).toISOString().slice(0, 10)) : [];
+    new Date(Date.parse(options.next_date!) - 86_400_000).toISOString().slice(0, 10), options.fiscal_terms_version) : [];
   allocateAndPayLabor(world, journal, effectivePolicies?.labor_market ?? (dynamic ? {} : undefined));
 
   const production = produce(world, journal, (unit, recipe, scale) => trainCohorts(world, unit, recipe, scale, journal),
@@ -393,7 +395,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
     logistics.result.transport_operations!.push(...berths.used);
     logistics.result.transport_commitments = [...transportCommitments(world, month), ...berths.committed];
   }
-  if (dynamic) settleMarketFiscalEffects(world, logistics, fiscalTrackers, journal, marketTrackers);
+  if (dynamic) settleMarketFiscalEffects(world, logistics, fiscalTrackers, journal, marketTrackers, options.fiscal_terms_version, budgetCoverage);
   for (const actor of orderedValues(world.actors)) {
     if (actor.actor_type !== "organization" || !actor.stock_spoilage_rates) continue;
     for (const good of orderedKeys(actor.stock_spoilage_rates)) {
@@ -461,6 +463,7 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
       if (tracker) tracker.spend_local_grant += executed.get(command.cmd_id)?.applied_qty ?? 0;
     }
     finalizeFiscalSnapshots(world, fiscalTrackers, journal, marketTrackers, debtVersion);
+    closeBudgetMonth(world);
   }
 
   auditCommitments(world);
