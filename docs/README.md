@@ -6,6 +6,7 @@
 
 - [产品目标与最终验收标准](./architecture/product-acceptance.md) 定义八个模块、人物权限和综合毕业验收。
 - [持续开发计划与交接入口](./reviews/continuous-development-plan.md) 记录下一项任务、依赖、验收证据和限制。
+- [A01 独立主持盲测](reviews/a01-blind.md) 汇总空目录阻断和已有世界的两组验证。
 
 ## 当前推荐使用指南
 
