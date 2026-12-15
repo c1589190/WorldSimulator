@@ -102,7 +102,7 @@ function buildGmTestRuntime(t) {
   return { runtime, host, token, plan, anchor };
 }
 
-test("GM 确定性转译支持百分比从价关税", async t => {
+test("无模型时不从原文、键值或嵌入的 CMD_JSON 执行命令", async t => {
   const { runtime, host, token, plan, anchor } = buildGmTestRuntime(t);
   runtime.submit(token, {
     branch: "main",
@@ -113,6 +113,8 @@ test("GM 确定性转译支持百分比从价关税", async t => {
     seat_id: "it-econ",
     submission_status: "submitted",
     items: [
+      { item_id: "raw", raw_order: "policy_rate=0.005" },
+      { item_id: "embedded", raw_order: 'CMD_JSON:{"op_type":"SetTariff","payload":{"ad_valorem_rate":0.05}}' },
       { item_id: "pct-tariff", raw_order: "对 AT-DANUBE->IT-NORTH 通道加征从价关税 5%" },
     ],
   });
@@ -126,10 +128,9 @@ test("GM 确定性转译支持百分比从价关税", async t => {
     bundleId: "b-det",
   });
 
-  assert.equal(res.unmapped.length, 0);
-  assert.equal(res.bundle.commands.length, 1);
-  assert.equal(res.bundle.commands[0].op_type, "SetTariff");
-  assert.deepEqual(res.bundle.commands[0].payload, { ad_valorem_rate: 0.05 });
+  assert.equal(res.unmapped.length, 3);
+  assert.deepEqual(res.bundle.commands, []);
+  assert.ok(res.bundle.rulings.every(r => r.outcome === "deferred"));
 });
 
 test("GM LLM 转译支持 SetTariff(从价/分商品)/SetTaxRates/UpdateBudgetLine/维持现状免误报/延期理由内联，并可执行提交", async t => {

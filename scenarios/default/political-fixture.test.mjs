@@ -92,7 +92,7 @@ for (const appoint of [false, true]) test(appoint ? "实发提名与独立签署
       reference: "before-appointment" });
     const order = attachGmSkills({ ...old, bundle_id: "outgoing", frozen_submission_hashes: [hash],
       commands: [], rules_version: "dynamic-market-v2", rulings: [{ ruling_id: "old", source_type: "seat_item",
-        source_seat_id: seat, source_ref: "old", outcome: "approved", authority_basis: "维持原状",
+        source_seat_id: seat, source_ref: "old", intent:{kind:"maintain",basis:"暂不调整税率"}, outcome: "approved", authority_basis: "维持原状",
         evidence: raw.items[0].raw_order, command_ids: [] }] }, initial.skill_uses, "human");
     const preview = await runtime.previewTurn(host, order);
     assert.equal(preview.kind, "valid", preview.message);

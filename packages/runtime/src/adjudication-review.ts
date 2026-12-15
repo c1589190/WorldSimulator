@@ -5,7 +5,7 @@ import { checklistSchema, confirmationSchema, reviewSchema } from "./adjudicatio
 import { AdjudicationDocket, summarizeConfig, type AdjudicationEvidence, type MatterSource } from "./adjudication-docket.js";
 import { CampaignStore, digest, type Row } from "./store.js";
 import { RuntimeError } from "./visibility.js";
-import { explicitRateHold } from "./decision-intent.js";
+
 
 export type PrepareChecklist = z.output<typeof checklistSchema>;
 export type ConfirmChecklist = z.output<typeof confirmationSchema>;
@@ -71,10 +71,7 @@ function inspectItem(intent: SubmissionItem, source: MatterSource, bundle: TurnB
       issues.push("裁定与原单意图冲突");
     }
     if (negative(kind)) {
-      // 旧版冻结记录可能把包含“利率”的维持请求标作执行。保留旧提示，重新核对原单和裁定的完整引文。
-      const verifiedHold = source.suggestion?.kind === "execute" && source.intent?.kind === "maintain" &&
-        kind === "maintain" && classification.basis === intent.raw_order.trim() && explicitRateHold(intent);
-      if (!intent.raw_order.includes(classification.basis) || (action(source.suggestion!.kind) && !verifiedHold)) {
+      if (!intent.raw_order.includes(classification.basis) || action(explicit) || intent.structured) {
         issues.push("缺少维持现状或立场的原文依据");
       }
       if (commands.length || disposition) issues.push("纯表态不得生成执行命令或冒用办理依据");
@@ -115,7 +112,7 @@ function inspectItem(intent: SubmissionItem, source: MatterSource, bundle: TurnB
       if (commands.some(command => !receipts.some(receipt => receipt.cmd_id === command.cmd_id))) issues.push("缺少执行回执");
     }
   }
-  if (commands.length && (negative(explicit) || negative(source.suggestion!.kind))) issues.push("不得将否决或维持原状转为执行");
+  if (commands.length && (negative(explicit) || negative(kind))) issues.push("不得将否决或维持原状转为执行");
   if (outcome === "approved_capped") {
     const unit = intent.structured?.unit ?? intent.structured?.currency;
     if (!quantity_cap || !requested_qty || requested_qty <= quantity_cap || !quantity_unit || (unit && quantity_unit !== unit) ||

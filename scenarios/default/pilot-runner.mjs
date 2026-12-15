@@ -53,7 +53,7 @@ const { values } = parseArgs({
     countries: { type: "string" },
     "llm-config": { type: "string" },
     profiles: { type: "string" },
-    "gm-mode": { type: "string", default: "hybrid" },
+    "gm-mode": { type: "string" },
     "gm-model": { type: "string" },
     "economy-version": { type: "string", default: "dynamic-market-v2" },
     "enable-search": { type: "boolean", default: false },
@@ -130,7 +130,7 @@ const mailTailMs = Number(values["mail-tail-ms"] ?? (values["mock-llm"] ? 0 : 30
 if (!Number.isSafeInteger(mailTailMs) || mailTailMs < 0 || mailTailMs > 300_000) throw new Error("--mail-tail-ms 须为 0..300000 整数");
 const inputProfile = values["decision-input"] ?? "compact";
 if (inputProfile !== "compact" && inputProfile !== "reference") throw new Error("--decision-input 须为 compact|reference");
-const gmMode = values["gm-mode"];
+const gmMode = values["gm-mode"] ?? (values["mock-llm"] ? "hybrid" : "llm");
 const economyVersion = values["economy-version"];
 const validApiFormats = new Set(apiFormats);
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 24) throw new Error("--rounds / --quarters 须为 1..24 整数");
@@ -390,6 +390,7 @@ function startMockLlmServer() {
       return;
     }
     const country = seatId.split(":")[1]?.split("/")[0] ?? "DE";
+    const rateGrant = userContext.briefing.views?.mandates?.find(m => m.value?.action === "set_policy_rate");
     const key = `${userContext.briefing.round_id ?? "r0"}:${seatId}`;
     const step = (seenSteps.get(key) ?? 0) + 1;
     seenSteps.set(key, step);
@@ -423,7 +424,11 @@ function startMockLlmServer() {
       content: JSON.stringify({
         submission_status: "submitted",
         items: [
-          { item_id: "rate-policy", raw_order: `将 ${country} 央行月政策利率调整至 policy_rate=0.005 以稳定信贷与物价` },
+          ...(rateGrant ? [{
+            item_id: "rate-policy",
+            structured: { op_type: "SetPolicyRate", target_id: rateGrant.value.target, mandate_id: rateGrant.id, payload: { policy_rate: 0.005 } },
+            raw_order: `将 ${country} 央行月政策利率调整至 policy_rate=0.005 以稳定信贷与物价`,
+          }] : []),
           { item_id: "fx-coop", raw_order: `倡议与主要贸易伙伴建立 ${country} 外汇平准互换机制` },
         ],
         rationale: "优先执行央行基准利率工具，同时提出跨国货币协调设想供 GM 评估能力边界。",
@@ -845,14 +850,14 @@ async function main() {
     if (metricsUnavailable) return;
     try {
       appendFileSync(metricFile, JSON.stringify({ run_id: runId, input_profile: inputProfile, ...metric,
-        ...((policy.regions || policy.personnel || policy.scenario) && { turn: metricTurn, ...(metric.kind === "model" && { request_id: randomUUID() }) }) }) + "\n", { mode: 0o600 });
+        turn: metricTurn, ...(metric.kind === "model" && { request_id: randomUUID() }) }) + "\n", { mode: 0o600 });
     } catch {
       metricsUnavailable = true;
       process.stderr.write("[pilot] 席位请求计量无法写入，本次推演继续。\n");
     }
   };
-  const observeGm = phase => policy.regions || policy.personnel || policy.scenario ? observation =>
-    recordMetric({ role: "gm", seat: "GM", phase, kind: "model", ...observation }) : undefined;
+  const observeGm = phase => observation =>
+    recordMetric({ role: "gm", seat: "GM", phase, kind: "model", ...observation });
   await publishHostRun(directory, hostRun, { status: "running" });
   process.stderr.write(`[pilot] run_id=${runId}\n`);
 
@@ -1432,45 +1437,9 @@ async function main() {
 
       if (checklist) bundle = desk.attach(bundle, checklist);
       let preview = prior ? { kind: "valid", ...prior } : await gm.call("simulate_turn", { bundle }, undefined, engineTimeoutMs);
-      while (preview.kind === "validation" && preview.command_id) {
-        const badCmdId = preview.command_id;
-        const badCmd = bundle.commands.find(c => c.cmd_id === badCmdId);
-        // 独立事件可能是其他裁定的证据，不能只删去事件继续批准关联付款。
-        if (!badCmd || badCmd.source_type === "scenario_event") break;
-        const omitted = new Set([badCmdId]);
-        let expanded;
-        do {
-          expanded = false;
-          for (const command of bundle.commands) {
-            if (!omitted.has(command.cmd_id) && command.requires_commands?.some(id => omitted.has(id))) {
-              omitted.add(command.cmd_id);
-              expanded = true;
-            }
-          }
-        } while (expanded);
-        const commands = bundle.commands.filter(c => !omitted.has(c.cmd_id));
-        const rulings = bundle.rulings.map(r => {
-          if (!r.command_ids.some(id => omitted.has(id))) return r;
-          const remaining = r.command_ids.filter(id => !omitted.has(id));
-          const omittedIds = r.command_ids.filter(id => omitted.has(id));
-          const reason = `剔除命令 ${omittedIds.join("、")}。校验未通过 ${badCmdId} (${preview.code}) ${preview.message}`;
-          if (remaining.length) return { ...r, command_ids: remaining, authority_basis: r.authority_basis + "。" + reason };
-          const { quantity_cap, requested_qty, quantity_unit, ...deferred } = r;
-          return { ...deferred, outcome: "deferred", authority_basis: reason, command_ids: [] };
-        });
-        unmappedStore.append({
-          round_id: plan.round_id,
-          turn: frozenInput.anchor.turn,
-          sim_date: headNode.sim_date,
-          seat_id: badCmd.authority_claim.seat_id ?? "unknown",
-          item_id: badCmd.source_ruling_id,
-          raw_order: JSON.stringify(badCmd.payload),
-          reason: `引擎命令校验拒收: ${preview.code} (${preview.message})`,
-          created_at: new Date().toISOString(),
-        });
-        process.stderr.write(`[pilot] R${q} 校验退回 ${omitted.size} 条关联命令\n`);
-        bundle = { ...bundle, commands, rulings };
-        preview = await gm.call("simulate_turn", { bundle }, undefined, engineTimeoutMs);
+      // 不删命令或替主持改判。保留冻结原单，由主持修正后重新试算。
+      if (preview.kind === "validation") {
+        process.stderr.write(`[pilot] R${q} 试算退回 ${preview.code}，未发布，原单仍冻结\n`);
       }
       if (preview.kind !== "valid") {
         throw new Error(`第 ${q} 回合试跑失败 (${preview.kind}): ${preview.message}`);

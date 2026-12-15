@@ -56,7 +56,7 @@ async function prepared(t,items,allowRead=true) {
 }
 
 test("A05 明示维持与零值冲突时三个模式暂缓，直接绕过转译也无法下调",async t=>{
-  const {rt,host,params}=await prepared(t,holds);
+  const {rt,host,params}=await prepared(t,holds.map(item=>({...item,intent:{kind:"maintain",basis:item.raw_order}})));
   for (const mode of ["hybrid","deterministic","llm"]) {
     for(const politicalAdjudication of [true,false]){
       const {bundle}=await adjudicateFrozenRound({...params,mode,politicalAdjudication,
@@ -93,7 +93,7 @@ test("有意归零可执行，不能因未实发账目而从预检探知原税�
   assert.equal(regime.central_bank.policy_rate,0);
   assert.equal(regime.tax_code.corporate_profit_tax,0);
   assert.equal(policyHold({...explicit[0],raw_order:"维持税率不变，同时下调政策利率至零"}),false);
-  assert.equal(policyHold({...explicit[1],raw_order:"下调政策利率，所得税率保持不变"}),true);
+  assert.equal(policyHold({...explicit[1],raw_order:"下调政策利率，所得税率保持不变"}),false);
 });
 
 const budget = {
@@ -120,15 +120,11 @@ test("A05 春汛月提高上限不提高人均标准，三月实付 2400，四�
 
 test("A05 临时上限不能变成常设或延长期限，原单核对不依赖转译器",async t=>{
   for (const duration of [undefined,2]) {
-    const item=structuredClone(budget);
+    const {rt,host,params}=await prepared(t,[budget],false);
+    const copy=structuredClone(params);
+    const item=copy.input.submissions[0].decision.items[0];
     if (duration) item.structured.payload.duration_months=duration;
     else delete item.structured.payload.duration_months;
-    const {rt,host,params}=await prepared(t,[item],false);
-    const {bundle}=await adjudicateFrozenRound({...params,mode:"hybrid"});
-    assert.deepEqual(bundle.commands,[]);
-    assert.equal(bundle.rulings[0].outcome,"deferred");
-    const copy=structuredClone(params);
-    copy.input.submissions[0].decision.items[0].raw_order="提高社会转移支付上限到 3600。";
     const {bundle:bad}=await adjudicateFrozenRound({...copy,mode:"deterministic"});
     assert.equal(bad.commands.length,1);
     const rejected=await rt.previewTurn(host,bad);
@@ -171,11 +167,58 @@ test("独立节点只带剩余恢复义务，两个月临时额度在不同操�
   assert.equal(await advance(rt,host,token,"operator"),await advance(other,gm,successor,"new-operator"));
 });
 test("立场原单中解释动机的 basis 保持不变，主持依据逐字引用立场", async t=>{
-  const {params}=await prepared(t,holds);
+  const {params}=await prepared(t,holds.map(item=>({...item,intent:{kind:"maintain",basis:item.raw_order}})));
   const item={item_id:"opinion",raw_order:"不否决该项安排，待补齐凭据。",intent:{kind:"stance",basis:"前期已有磋商"}};
   params.input.submissions[0].decision.items=[item];
   const {bundle}=await adjudicateFrozenRound({...params,mode:"deterministic",politicalAdjudication:true});
   assert.equal(item.intent.basis,"前期已有磋商");
   assert.equal(bundle.rulings[0].intent.basis,item.raw_order);
   assert.deepEqual(bundle.commands,[]);
+});
+
+test("德国原单回归，其他税率不变不会阻止公司利润税调整，原文不决定生效月",async t=>{
+  const tax={...explicit[1],raw_order:"自1936年1月起，将德国公司利润税率由8%调整为10%；其他税率不变。",
+    structured:{...explicit[1].structured,payload:{corporate_profit_tax:0.1}}};
+  delete tax.effective_month;
+  const {rt,host,params}=await prepared(t,[explicit[0],tax]);
+  const {bundle}=await adjudicateFrozenRound({...params,mode:"hybrid",politicalAdjudication:true});
+  assert.equal(bundle.rulings[1].outcome,"approved");
+  assert.deepEqual(bundle.commands[1].payload,tax.structured.payload);
+  assert.equal((await rt.previewTurn(host,bundle)).kind,"valid");
+});
+
+test("模型主持逐项复核结构化命令，拒绝、重复和替换都不能执行，日志区分试算与发布",async t=>{
+  const {rt,host,params}=await prepared(t,explicit);
+  const approved={item_id:explicit[1].item_id,mapped:true,outcome:"approved",authority_basis:"批准原参数"};
+  const deferred={item_id:explicit[0].item_id,mapped:false,outcome:"deferred",unmapped_reason:"退回核对"};
+  const review=translations=>adjudicateFrozenRound({...params,mode:"llm",llm:{
+    baseUrl:"https://fixture.invalid",apiKey:"fixture",model:"fixture",stream:false,
+    fetchImpl:async (_url,init)=>{
+      const {items}=JSON.parse(JSON.parse(init.body).messages.at(-1).content);
+      assert.deepEqual(items,explicit);
+      return Response.json({choices:[{message:{content:JSON.stringify({translations})}}]});
+    }
+  }});
+  for(const rows of [[],[approved,approved],[{...approved,command:{op_type:"SetTaxRates",payload:{corporate_profit_tax:0.6}}}]]) {
+    assert.deepEqual((await review(rows)).bundle.commands,[]);
+  }
+  const {bundle}=await review([deferred,approved]);
+  assert.deepEqual(bundle.rulings.map(r=>r.outcome),["deferred","approved"]);
+  assert.equal(bundle.rulings[1].authority_basis,"批准原参数");
+  assert.deepEqual(bundle.commands.map(c=>c.payload),[explicit[1].structured.payload]);
+  const trial=await rt.previewTurn(host,bundle);
+  assert.equal(trial.kind,"valid");
+  const before=rt.executionLog(host,0,20,trial.bundle_digest);
+  assert.deepEqual(before.map(r=>[r.phase,r.outcome]),[["preview","deferred"],["preview","approved"]]);
+  assert.throws(()=>rt.commitTurn(host,"main","sha256:"+"0".repeat(64)));
+  assert.deepEqual(rt.executionLog(host,0,20),before);
+  const node=rt.commitTurn(host,"main",trial.bundle_digest);
+  const after=rt.executionLog(host,before.at(-1).sequence,20);
+  assert.deepEqual(after.map(r=>r.phase),["commit","commit"]);
+  assert.equal(after[1].node_hash,node.node_hash);
+  assert.equal(after[1].operation,"SetTaxRates");
+  assert.equal(after[1].status,"applied");
+  assert.equal(after[1].command_digest,before[1].command_digest);
+  assert.throws(()=>rt.executionLog(rt.grantSpectator(host),0,10));
+  assert.doesNotMatch(JSON.stringify(after),/批准原参数|退回核对|tax-hold|corporate_profit_tax/);
 });

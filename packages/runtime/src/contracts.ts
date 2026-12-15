@@ -306,6 +306,8 @@ export interface SubmissionItem {
   readonly directive?: import("./directive-schema.js").Directive | undefined;
   readonly item_id: Id;
   readonly raw_order: string;
+  /** 尚待本人寄发的照会，不能当成投递凭据。 */
+  readonly pending_letter?: true | undefined;
   /** 已送达的本人照会。仅记录发信，无执行内容。 */
   readonly sent_letter_id?: Id | undefined;
   readonly intent?: DecisionIntent | undefined;

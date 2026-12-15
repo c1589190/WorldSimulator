@@ -139,6 +139,11 @@ test("Scheme A runs one two-month mock round with mixed models and supports wait
   assert.equal(summary.quarters[0].submitted_seats, 2);
   assert.equal(summary.quarters[0].translated_commands, 2);
   assert.equal(summary.quarters[0].unmapped_orders, 2);
+  const gmMetrics = readFileSync(join(dir, "seat-request-metrics.jsonl"), "utf8")
+    .trim().split("\n").map(JSON.parse).filter(row => row.role === "gm" && row.phase === "translation");
+  assert.equal(gmMetrics.length, 2);
+  assert.ok(gmMetrics.every(row => row.turn === 1 && row.outcome === "completed" && row.request_id));
+  assert.doesNotMatch(JSON.stringify(gmMetrics), /raw_order|api_key|content|base_url/);
   assert.ok(existsSync(join(dir, "pilot-report.md")));
   assert.ok(readFileSync(join(dir, "pilot-report.md"), "utf8").includes("1936 默认世界多代理实跑报告"));
 

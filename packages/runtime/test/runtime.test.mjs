@@ -1085,11 +1085,11 @@ test("主持确认锁定参演与代管范围，合案保留原文、受众和�
 
 test("审批拒绝空转、错案、过期转询和规程不符，改判后须重签，限批支付据实重放", async t => {
   const items = [
-    { item_id: "nomination", raw_order: "将财政继任者提名提交讨论" },
-    { item_id: "report", raw_order: "要求补报干部缺额" },
+    { item_id: "nomination", raw_order: "将财政继任者提名提交讨论", intent:{kind:"case",basis:"将财政继任者提名提交讨论"} },
+    { item_id: "report", raw_order: "要求补报干部缺额", intent:{kind:"report",basis:"要求补报干部缺额"} },
     { item_id: "pay", raw_order: "拨款 10", structured: { op_type: "TransferMoney", target_id: "marshal",
       currency: "RUB", payload: { recipient: "carrier", qty: 10 } } },
-    { item_id: "veto", raw_order: "否决加税" }, { item_id: "maintain", raw_order: "维持现行利率" },
+    { item_id: "veto", raw_order: "否决加税", intent:{kind:"stance",basis:"否决加税"} }, { item_id: "maintain", raw_order: "维持现行利率", intent:{kind:"maintain",basis:"维持现行利率"} },
   ];
   const { runtime, host, candidate, decision, branch, input, prepare, path, tokens } = strictRound(t, items);
   const state = () => runtime.adjudicationStatus(host, branch);
@@ -1190,7 +1190,7 @@ test("试算复核展示剔除命令、依赖和冻结条件，依据变更使�
   const conditionalRuling = ruling("conditional", "seat_item", "conditional", [], {
     outcome: "deferred", condition_resolution: resolveCondition(conditional, "war", input.briefings.find(row => row.seat_id === "war"), [], []),
   });
-  const other = ruling("other", "seat_item", "other", ["other"]);
+  const other = ruling("other", "seat_item", "other", ["other"], { intent: { kind: "execute", basis: "支付 2" } });
   const rejected = candidate([ruling("pay", "seat_item", "pay", ["pay"]), ruling("remainder", "seat_item", "remainder", ["remainder"]),
     conditionalRuling, other], [payment("pay", 20), payment("remainder", 1, { requires_commands: ["pay"] }), payment("other", 2)]);
   const result = await runtime.previewTurn(host, rejected);

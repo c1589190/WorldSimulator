@@ -13,9 +13,9 @@ import { adjudicateFrozenRound } from "../dist/gm-translator.js";
 
 const suSeat = "government:SU/SU/premier";
 const suOrders = [
-  { item_id: "nomination", raw_order: "请将财政继任提名提交党内讨论。" },
-  { item_id: "vacancies", raw_order: "要求国防机关报送干部缺额与任职资料。" },
-  { item_id: "rate-policy", raw_order: "将 SU 央行月政策利率调整至 policy_rate=0.005 以稳定信贷与物价" },
+  { item_id: "nomination", intent:{kind:"case",basis:"原单声明"}, raw_order: "请将财政继任提名提交党内讨论。" },
+  { item_id: "vacancies", intent:{kind:"report",basis:"原单声明"}, raw_order: "要求国防机关报送干部缺额与任职资料。" },
+  { item_id: "rate-policy", structured:{op_type:"SetPolicyRate",target_id:"SU",mandate_id:"econ/SU/policy_rate",payload:{policy_rate:0.005}}, raw_order: "将 SU 央行月政策利率调整至 policy_rate=0.005 以稳定信贷与物价" },
 ];
 
 function offlineTranslator(translations, inspect) {
@@ -101,9 +101,9 @@ function scopedFixture(items) {
 
 test("政治审签保留否决、维持现状和未满足的前提，冲突建议不改写原单或产生反向执行", async () => {
   const fixture = scopedFixture([
-    { item_id: "no", raw_order: "否决将利率提高到 policy_rate=0.05 的提案" },
-    { item_id: "hold", raw_order: "维持现行政策利率 policy_rate=0.005 不变" },
-    { item_id: "conditional", raw_order: "条件成立时调整利率 policy_rate=0.002", conditional: {
+    { item_id: "no", intent:{kind:"stance",basis:"原单声明"}, raw_order: "否决将利率提高到 policy_rate=0.05 的提案" },
+    { item_id: "hold", intent:{kind:"maintain",basis:"原单声明"}, raw_order: "维持现行政策利率 policy_rate=0.005 不变" },
+    { item_id: "conditional", intent:{kind:"execute",basis:"原单声明"}, raw_order: "条件成立时调整利率 policy_rate=0.002", conditional: {
       trigger_basis: "formal_response", condition_target: "pact/accepted", eval_point: "on_freeze", default_if_unresolved: "hold",
     } },
     { item_id: "pay", raw_order: "向地方拨款 10", intent: { kind: "execute", basis: "拨款 10" } },
@@ -136,7 +136,7 @@ test("政治审签保留否决、维持现状和未满足的前提，冲突建�
 test("申请 10、限批 5 时保留上限、单位与证据，实付 5。缺上限、单位、证据或命令超量须复核", async () => {
   const fixture = scopedFixture([{ item_id: "pay", raw_order: "向地方拨款 10" }]);
   const translation = {
-    item_id: "pay", mapped: true, outcome: "approved_capped", requested_qty: 10, quantity_cap: 5, quantity_unit: "b",
+    item_id: "pay", intent:{kind:"execute",basis:"向地方拨款 10"}, mapped: true, outcome: "approved_capped", requested_qty: 10, quantity_cap: 5, quantity_unit: "b",
     evidence: "只能拨 5", command: { op_type: "TransferMoney", mandate_id: "pay", payload: { recipient: "city", qty: 5 } },
   };
   const translate = override => adjudicateFrozenRound({ ...fixture, mode: "llm", llm: offlineTranslator([{ ...translation, ...override }]) });
@@ -331,7 +331,7 @@ test("人事试局中按原文确认维持月利率，保留席位另写的理�
   assert.equal(result.kind,"valid");
   assert.deepEqual(result.issues,[]);
   for (const text of ["将月政策利率上调到0.004", "维持 SU 月度政策利率 0.003 不变，并转账100元", "先提高利率后保持不动"]) {
-    assert.equal(suggestDecisionIntent({...order,raw_order:text}).kind,"execute");
+    assert.equal(suggestDecisionIntent({...order,raw_order:text}).kind,"maintain");
   }
   assert.equal(suggestDecisionIntent({...order,structured:{op_type:"SetPolicyRate"}}).kind,"execute");
 });

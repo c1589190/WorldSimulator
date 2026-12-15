@@ -186,7 +186,7 @@ export function validateBundle(
         (intent && command.authority_claim.seat_id !== intent.seat)) throw new RuntimeError("ERR_INVALID_INPUT");
       // 即使没有开启额外审签，也不能将出资原单换成普通转账，或给口头表态补写授权。
       const original = intent?.intent.structured;
-      if (intent && policyHold(intent.intent,command.op_type))
+      if (intent && policyHold(intent.intent))
         throw new RuntimeError("ERR_WORKFLOW","原单指明维持或不调整该政策，不能附带改写数值的命令");
       if (intent && command.op_type === "UpdateBudgetLine") {
         const conflict = budgetTermConflict(intent.intent,command.payload);

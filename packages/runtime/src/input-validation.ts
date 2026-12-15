@@ -199,9 +199,12 @@ function validateDecision(decision: DecisionSubmission): void {
             "carried_from",
             "intent",
             "directive",
+            "pending_letter",
             "sent_letter_id",
           ].includes(key),
       ) ||
+      (item.pending_letter !== undefined && (item.pending_letter !== true || item.sent_letter_id !== undefined ||
+        item.structured || item.directive || item.conditional || item.execution || item.depends_on)) ||
       (item.sent_letter_id !== undefined &&
         (typeof item.sent_letter_id !== "string" ||
           !/^sha256:[0-9a-f]{64}$/u.test(item.sent_letter_id) ||

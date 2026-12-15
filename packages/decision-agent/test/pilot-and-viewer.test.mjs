@@ -107,7 +107,7 @@ test("adjudicateFrozenRound translates deterministic & hybrid GM commands, logs 
     seat_id: "A-exec",
     submission_status: "submitted",
     items: [
-      { item_id: "i-rate", raw_order: "调整政策利率 policy_rate=0.045 以抑制通胀" },
+      { item_id: "i-rate", structured:{op_type:"SetPolicyRate",mandate_id:"m-rate",target_id:"A",payload:{policy_rate:0.045}}, raw_order: "调整政策利率 policy_rate=0.045 以抑制通胀" },
       { item_id: "i-cap", raw_order: "向商业银行紧急注入资本 25 单位" },
       { item_id: "i-unmapped", raw_order: "签署多边非战公约" },
     ],
@@ -386,6 +386,8 @@ test("adjudicateFrozenRound supports TransferMoney target/alias normalization, a
           message: {
             content: JSON.stringify({
               translations: [{
+                item_id:"a-rate",mapped:true,command:{op_type:"SetPolicyRate",mandate_id:"m-rate-a",target_id:"A",payload:{policy_rate:0.005}}
+              },{
                 item_id: "a-split",
                 mapped: true,
                 outcome: "approved",

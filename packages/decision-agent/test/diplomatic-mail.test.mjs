@@ -54,11 +54,11 @@ test("两轮工具实发照会和回信，原单仅引用本席已发事实，�
   assert.equal((await a("seat_list_letters")).length,1);
 });
 
-test("无投递凭据的纯文字回函留为待办，拒绝空批准，下一轮本人核对后才寄发",async t=>{
+test("显式待寄且无投递凭据的回函留为待办，拒绝空批准，下一轮本人核对后才寄发",async t=>{
   const {gm,publish,start,seats:{a,b},submit} = await diplomacySession(t,{options:{payment:false}});
   await start();
-  await submit("a",[{item_id:"send",raw_order:"向对方正式回复，建议推迟还款。"}]);
-  await submit("b",[{item_id:"send",raw_order:"请就贷款向山地政府发函。"}]);
+  await submit("a",[{item_id:"send",pending_letter:true,raw_order:"向对方正式回复，建议推迟还款。"}]);
+  await submit("b",[{item_id:"send",pending_letter:true,raw_order:"请就贷款向山地政府发函。"}]);
   await submit("c");
   await gm("freeze_round");
   const input = await gm("get_frozen_submissions");
@@ -89,12 +89,13 @@ test("无投递凭据的纯文字回函留为待办，拒绝空批准，下一�
   assert.equal((await b("seat_list_letters")).length,1);
 });
 
-test("纯文字只识别发信待办，不把来信、等待和明确拒绝当成要求发信",async ()=>{
+test("待寄状态只取显式字段，原文不触发投递",async ()=>{
   const {pendingLetter} = await import("@worldsim/runtime/decision-intent");
   for (const raw_order of ["等待河口政府正式回复","收到对方回函","请勿致电政府","暂不主动回复","未获书面答复","Do not reply to this letter"]) {
     assert.equal(pendingLetter({item_id:"x",raw_order}),false,raw_order);
   }
   for (const raw_order of ["请向河口首相回函","收到来信，向对方正式答复","致电对方确认意向","Send a letter to the premier"]) {
-    assert.equal(pendingLetter({item_id:"x",raw_order}),true,raw_order);
+    assert.equal(pendingLetter({item_id:"x",raw_order}),false,raw_order);
+    assert.equal(pendingLetter({item_id:"x",raw_order,pending_letter:true}),true,raw_order);
   }
 });
