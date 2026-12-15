@@ -2,6 +2,8 @@
 
 本指南介绍如何通过 **方案 A（[scenarios/default/pilot-runner.mjs](../scenarios/default/pilot-runner.mjs) / `npm run scenario:default:pilot`）** 在 `default`（1936 年 16 国）剧本上启动、监控、续跑与复盘多 Agent 推演。本指南同时适用于人类操作者与调度子任务的 AI Agent。
 
+历史时点、首府、实控、多方签署和回执核对见[主持操作示例](reviews/chronology.md)。
+
 ---
 
 从零建局、重新编辑已发布资料、查看地图图片或从自建剧本开局，请先读 [GM 建局指南](scenario-authoring.md)。同一套方案 A 负责启动、恢复与交班。

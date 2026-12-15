@@ -1,5 +1,7 @@
 # WorldSimulator 地区占领、市场法令与空间物流架构设计
 
+> [后续裁定](world-facts-and-events.md)采用首府归集，GM 自定例外。下文的自动分拆、按地形分配和随格强制切区属于旧设计，不再作为实施要求。
+
 更新于 2026-12-06。本文承接[探索记录 · 州住户、占领市场与经济法令裁定](../archive/exploration-notes.md#州住户占领市场与经济法令裁定)、[政府与市场关系架构设计](./government-market-architecture.md)与[模块设计总纲](./module-design-index.md)，建立 WorldSimulator 在**地区占领、市场拆合、多币种市场法令、撕裂州动态资源划分、铁路补给枢纽覆盖及跨战线金融产权隔离**上的统一底层架构。
 
 ---

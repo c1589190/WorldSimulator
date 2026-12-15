@@ -20,6 +20,7 @@
 
 | 模块与状态 | 设计目标与权威数据 | 入口、边界及证据 |
 | --- | --- | --- |
+| 世界事实与事件 · 提案 | 按首府归集经济资料，大区代表地方，GM 自定节点时间。取消双国单案与真实版图的唯一法定归属 | [七项裁定与粒度](world-facts-and-events.md) · [精简提案](../../openspec/changes/simplify-world-history/proposal.md) |
 | 跨月裁定与财政结算 | 冻结经济窗口，按月和阶段核查事件证据。财政和项目绩效共用拨款实付。按自然季累计央行购债，并对银行现金和权益分别补偿舍入误差 | [核算设计](../../openspec/changes/repair-monthly-political-settlement/design.md) · [跨年验收](../reviews/monthly-political-settlement-acceptance.md) |
 | 政治支持、出资与动员 · 可选 | 经济主体按议题承诺资源，按原币实付和实际送达核算。保留 DM 原单、GM 裁定、履行证据、复查与版本化重放 | [回合与写入规则](./political-state-transitions.md) · [核算规则](./political-support-ledger.md) · [两回合验收](../reviews/political-support-acceptance.md) · [开发修正计划](../reviews/political-state-development-plan.md) |
 | 1936 年大区代表与按需参演 · 待实施 | 省州保留经济底账与辖权。大区共用 3+2 名册，GM 按争议和未结义务确认参演者，按主体追溯授权与交接 | 方案 A 可选配置。见[分区与名册](./1936-regional-political-simulation.md)、[增量规范](../../openspec/changes/schedule-regional-decision-seats/specs/workflow/default-multi-agent-pilot/spec.md)、[验收任务](../../openspec/changes/schedule-regional-decision-seats/tasks.md) |

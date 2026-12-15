@@ -85,3 +85,7 @@ WORLDSIM_RUNTIME_URL=http://127.0.0.1:4140 WORLDSIM_MAP_DIR=local_maps/compiled/
 2. [geography.json](./geography.json)：追加该国底图省份及其所属市场区，按底板重算 `neighbors`。
 3. [calibration.mjs](./calibration.mjs)：在 `zoneCalibration`、`capitals`、`hubs`、`ports`、`currencyNames`、`stateEconomyCalibration` 登记市场区与政经制度参数。
 4. [politics.mjs](./politics.mjs) 与 [scenario.mjs](./scenario.mjs)：登记宪制机关/政党/地方政府与对外交通走廊。
+
+## 区域编制和争端
+
+1936 新局将 16 国的军役人力分列到 37 个区域编组。人口份额用于估算分布，末区承接舍入差，人员仍由原征集账户登记。每区实编分直属和所属两组，直属占约一成。区域锚点作为示意位置，未确定的保留空值。空库存只表示开局未登记通用物资。该假设不能用于推断史实装备、驻地或战力。行政首脑按剧本假设获得各自根节点的指挥权和按编组限定的移动授权。

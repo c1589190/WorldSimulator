@@ -2,6 +2,8 @@
 
 2026-12-13 · [方案 A 已通过两区离线验收](../reviews/regional-scheduling-acceptance.md)。下列全国分区仍为剧本草案。[方案 A 增量提案](../../openspec/changes/schedule-regional-decision-seats/proposal.md) · [开发计划](../reviews/agent-workflow-and-institutional-capacity-plan.md) · [政治经济基础复核](../reviews/1936-political-foundations.md)
 
+[更新裁定](world-facts-and-events.md)明确大区只代表地方政治利益。以下 3+2 是剧本名册示例，目标模型不以固定名额或当前议题为建区条件。
+
 **省级经济模拟，大区级政治模拟，国家级战略决策，全球级 GM 统筹。** 一个大区保留 **3 名常驻代表和 2 个备用名额**。平稳时可以没有地方 DM 参演。企业照常经营，住户照常领取工资，已经生效的政策和合同继续执行。
 
 ## GM 怎样准备开局

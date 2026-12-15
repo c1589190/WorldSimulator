@@ -30,7 +30,7 @@ valley_editor --image-out .local/valley-states.png gm_scenario_map '{"map":"grid
 
 `status` 返回版本、底图内容摘要、缺项、最近批次依据和下一步。`guide` 包含可直接使用的最小示例及经济假设。`--list` 列全套工具，`--describe` 查单项字段。`grid` 是随仓库提供的 6×4 架空底图，三个州各八块陆地。装有欧洲底图时还可选 `europe`。自备的已编译底图通过 `WORLDSIM_MAP_SUBSTRATE` 装载。底图只提供几何、邻接和地名，不带有预填的 1936 年世界。
 
-用 `search`、`state_ids`、`province_ids`、`bounds`、`country`、`zone` 或 `unassigned` 筛选，`view` 支持 `states`、`provinces` 和 `railways`。传入下一页的 `offset=next_offset` 继续，每页最多 100 行。地图 `layer` 可选 `states`、`owners`、`controllers`、`zones`、`districts`。`bounds` 用原图像素的 [左, 上, 右, 下]，可取地块的返回范围。MCP 直接给出 PNG，CLI 返回工作目录下的文件名和图例。
+用 `search`、`state_ids`、`province_ids`、`bounds`、`country`、`zone` 或 `unassigned` 筛选，`view` 支持 `states`、`provinces` 和 `railways`。传入下一页的 `offset=next_offset` 继续，每页最多 100 行。地图 `layer` 可选 `states`、`controllers`、`zones`、`districts`。`bounds` 用原图像素的 [左, 上, 右, 下]，可取地块的返回范围。MCP 直接给出 PNG，CLI 返回工作目录下的文件名和图例。
 
 ## 2　从空白版本录入
 
@@ -54,7 +54,7 @@ valley_editor gm_scenario_preview '{
 把工具实际返回的 `preview` 填入下列命令，保留 `sha256:` 前缀。出现 `committable:false` 或参数错误时，按返回的表和行改正本批重试。
 
 ```bash
-valley_editor gm_scenario_map '{"preview":"<preview>","layer":"owners"}'
+valley_editor gm_scenario_map '{"preview":"<preview>","layer":"controllers"}'
 valley_editor gm_scenario_audit '{"preview":"<preview>"}'
 valley_editor gm_scenario_commit '{"preview":"<preview>"}'
 valley_editor gm_scenario_status
@@ -67,7 +67,7 @@ valley_editor gm_scenario_records '{"table":"zones"}'
 | --- | --- |
 | `countries` | 国家编号用大写字母开头。`exchange_rate` 为每单位本币折合的共同记账单位。`system` 可选 `executive`、`parliament`、`council`，后两种要给 `chamber_size`。可在 `fiscal` 写国库余额、常设预算、税率、债务上限、银行资本与月利率等 |
 | `zones` | 一行一区。州与地块选择取并集，可用 `exclude_provinces` 排除。`anchor` 定位经济节点。`population` 按人，`industries` 按商品和月满产量。可录单位、用途、单价、时薪和单位原料消耗。原料也必须有商品登记。显式空数组表示无产业。缺失人口和产业只能保存待补版本 |
-| `districts`、`controls` | 行政区按国家和地块单列。法定归属、实际控制默认同市场区所属国，例外以 `owner`、`controller` 单独覆盖。行政区须与法定归属一致。未划入市场区的地块留空 |
+| `districts`、`controls` | 行政区按国家和地块单列。初始实控默认同市场区所属国，例外用 `controller`。宣称另记。未划入市场区的地块留空 |
 | `links` | `from`、`to` 为两个区的编号，单向连接。`capacity` 按月，`freight`、`tariff` 按单位，`delay` 按月。可提供连续 `path` 以及 `land`、`rail`、`mixed`、`maritime` 等方式。缺省在已分区陆地上寻路 |
 | `offices` | 一行一职，`person` 必填。`person_id` 标识兼任的同一人。只为关键人物设 `mode:"ai_agent"`，代管职位用 `rule`。`authority` 仅勾选授权的 `fiscal`、`trade`，缺省不授权。`until` 约束任期。人事提案须设 `proposer`，审批票数取 `approval_weight`，有提案人时须配足法定多数。`objective` 和 `model` 可选，后者只放本地可解析的模型名。不要在任何字段中粘贴连接配置或凭证 |
 | `parties`、`agreements` | 党派名称和议席数按国家登记，党派不会自动取得行政命令权。开局贸易协定填 `countries` 两国、`corridors` 的线路编号及从 1 起算的 `from_month`、`through_month` |

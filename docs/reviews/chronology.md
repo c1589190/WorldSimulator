@@ -1,0 +1,63 @@
+# 按需推进与交接
+
+| 时钟 | 决定什么 |
+|---|---|
+| 剧本时刻 | 事实、关系、通知可见、政治身份和付款到期。同刻按确认顺序，先结清上一期 |
+| 经济日历 | 从节点的 period_start 和 calendar_day 算下一个期界，完整月各调用一次动态内核。财政、汇率按月，年度人口结转按年界。月报没有小时精度 |
+| 经济 tick | 在自由推进中仅随完整经济期变化，既有按 tick 授权和延迟渠道继续按该计数判断 |
+| 方案 A 正式轮 | 交单、审签、履职回执按实际发起的轮次。既有批量月数选项仍可用 |
+| 存档 | 不自行创造经济期、授权、交单或消息 |
+
+对照从 1 月 1 日起，用同日两次交接、迟到报告和到期款推进至 3 月 7 日。分别跨月不停、月中导出、月界重新导入，比对状态和逐月结果。原实现的 turn.ts 在 first 执行财政和汇率、末月执行人口，不能用任意存档切分作为 first 的依据。
+
+## 首府与地方
+
+通过 gm_preview_history 对当前 branch、base 提交 until 和有序 events。每件给 id、at、title、description、participants、locations、changes。capital 指定 region、tile、basis，allocate 指定 region、metric、total 和 exceptions（按国家指定数量），余数随州首府。control 每格给 tile、from、to，无主用 uncontrolled，未知用 unknown。claim 给 country、tile、active。变更实控不会移动资产。用 gm_commit_history 提交相同输入及 digest。gm_read_history 的 at 和可选 country 用来核查历史可见性。
+
+大区可用空 slots 与 tasks 登记，也可只有一个席位。正式代表仍须按任务授予权限。地方意见单独办理，中央无须代签。
+
+## GM 办理与核验
+
+方案 A 启动见[多 Agent 指南](../multi-agent-guide.md)。运行中用同一主持连接操作。公开发布前，先在冻结轮用 `get_frozen_submissions` 取得原单的 content_hash。按常规流程完成该轮，再用 `round_status` 取当前 node_hash 作 base。没有决策轮也能直接记事。
+
+1. 用 `gm_preview_history` 提交下例。替换 base、时刻和现场 ID。orders 可引用已发布祖先节点的冻结原单，主持自行裁定的事实可以省略。多件按时间先后排列，同刻按数组顺序。changes 为空即可只存文字。
+2. 核对 results、months、payments。确认地点、原控制人、产权、第三方在途货物和通行变化，以及付款有无 blocked。改判须重新预览。签署文件发生任何修改须重签。
+3. 用 `gm_commit_history` 在原参数顶层加入返回的 digest。回传 node_hash 后用 `read_chronicle` 核对 history、actual、receipts。整次发布原子写入。未变更输入和摘要可安全重试，分支头漂移则重新预览。
+4. 用 `gm_history_at` 查询 `{"branch":"main","at":"1936-01-09T10:00","tile":420}`。controller 为 null 表示未覆盖。首府汇总、宣称和实际控制可分开读取。用 `gm_read_history` 加 country 查询当时可见事件。席位通过 `seat_read_events` 读取回执，未指定 delivery 的事件按公开处理。指定空数组仅保留主持记录，付款双方另有其本身的履约凭据。
+5. 恢复同一局用原目录和 `--resume`。空库接续用新目录和 `--from-node`。独立节点带当前状态、待付款与定向通知。过去原单、旧节点间的历史查询仍需原库，早于导入点的查询拒绝。
+
+```json
+{
+  "branch":"main",
+  "base":"替换为当前节点摘要",
+  "until":"1936-01-09T12:00",
+  "events":[
+    {"id":"handover-1","at":"1936-01-09T09:00","title":"临时交接","description":"主持现场裁定",
+     "participants":["PL","DE"],"locations":[420],
+     "changes":[{"kind":"control","tile":420,"from":"PL","to":"DE"}]},
+    {"id":"handover-2","at":"1936-01-09T11:00","title":"交还","description":"恢复此前管理",
+     "participants":["PL","DE"],"locations":[420],
+     "changes":[{"kind":"control","tile":420,"from":"DE","to":"PL"}]}
+  ]
+}
+```
+
+## 文件及实绩
+
+以一次多方文件为例，将下列事件交给三个有权席位。各席通过 `sign_history` 签同一份事件，或由模型用 `world_sign_document` 提交 body 中的 JSON 字符串。第一名签署者创建该版本。其余各席用 `seat_list_documents` 查阅原文，可拒签。GM 从 `gm_list_documents` 取 missing 为空的版本，核对正文后直接把 event 用作 events 元素。不得用书信、理由中的意向或另一版签名代替。选择生效时间时预留正式轮的结算时间。
+
+```json
+{
+  "id":"terms-1","agreement":"第一版","at":"1936-03-01","title":"分项停火",
+  "description":"德波停火，法方见证。既有德法关系维持，赔款另期办理。",
+  "participants":["DE","PL","FR"],"locations":[],
+  "changes":[
+    {"kind":"relation","a":"DE","b":"PL","type":"truce","directional":false,"active":true},
+    {"kind":"payment","from":"DE","to":"PL","currency":"RM","amount":1000,"due":"1936-04-01"}
+  ]
+}
+```
+
+交战、停火、和平分别为 war、truce、peace，使用对称关系。承认可用单向 recognize。国家终止需明确 terminate 且先清理实控地块。签署只确认文件，国库付款按经办机关当前任职和授权复核。缺权、余额不足或缺报价时保留应付并排下次复核。通用支付、条约专用拨款各自使用其原授权。
+
+单场战斗用一个事件保存地点、参与方、经过和裁定。damage 按 fund、amount 减设施容量，stock_loss 按 account、good、amount 核减现场登记库存，withdraw 按 force、count 把离队人员转回原人口账户待业栏。离队人数不能用于表示死亡。超额、人地不符或库存不足会拒绝整批。控制变动另列 control。宣称用 claim，实际迁移用地图草稿的实体重定位和通道重绑。三者互不推定。第三方账户、线路及货权由当前状态计算，不能在叙事中另报一个余额。
