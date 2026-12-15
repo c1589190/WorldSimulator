@@ -6,6 +6,7 @@
 
 - [世界事实、行政主体与事件](./architecture/world-facts-and-events.md) 记录七项裁定、数据粒度表和三格州示例，附[精简提案](../openspec/changes/simplify-world-history/proposal.md)。
 - [产品目标与最终验收标准](./architecture/product-acceptance.md) 定义八个模块、人物权限和综合毕业验收。
+- [后端模块拆分与推演验收](./reviews/backend-refactor.md) 记录 S01～S11 的模块边界和验收顺序。
 - [持续开发计划与交接入口](./reviews/continuous-development-plan.md) 记录下一项任务、依赖、验收证据和限制。
 - [A01 独立主持盲测](reviews/a01-blind.md) 汇总空目录阻断和已有世界的两组验证。
 - [A02 至 A04 地图与建局验收](reviews/a02-a04-authoring.md) 记录空白建局到交单、发布、移交和两份未映射回函。
