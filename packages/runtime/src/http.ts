@@ -5,7 +5,8 @@ import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { createMcpServer } from "./mcp.js";
 import type { AgentContextProvider } from "./contracts.js";
-import { invokeOperation } from "./operations.js";
+import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { invokeOperation, operations } from "./operations.js";
 import type { CampaignRuntime } from "./service.js";
 import { ErrorProjector, RuntimeError, type ErrorCode } from "./visibility.js";
 
@@ -68,15 +69,27 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 async function serveMcp(runtime: CampaignRuntime, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const token = bearer(request);
   const role = runtime.credentialRole(token);
-  return serveTransport(createMcpServer(runtime, { role, token }), request, response);
+  return serveTransport(createMcpServer(runtime, { role, token }), request, response, body => {
+    // The SDK rejects malformed tool arguments before the registered handler runs.
+    const parsed = CallToolRequestSchema.safeParse(body);
+    if (!parsed.success) return;
+    const { name, arguments: args = {} } = parsed.data.params;
+    const tool = Object.hasOwn(operations, name) ? operations[name] : undefined;
+    if (!tool?.roles.includes(role) || tool.schema.safeParse(args).success) return;
+    runtime.auditOperation(token, name, args, () => ({ kind: "invalid" }));
+  });
 }
 
-async function serveTransport(server:ReturnType<typeof createMcpServer>, request:IncomingMessage, response:ServerResponse) {
+async function serveTransport(server:ReturnType<typeof createMcpServer>, request:IncomingMessage, response:ServerResponse,
+  beforeDispatch?: (body: unknown) => void) {
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   response.once("close", () => { void server.close(); });
   await server.connect(transport);
-  if (request.method === "POST") await transport.handleRequest(request, response, await readJson(request));
-  else await transport.handleRequest(request, response);
+  if (request.method === "POST") {
+    const body = await readJson(request);
+    beforeDispatch?.(body);
+    await transport.handleRequest(request, response, body);
+  } else await transport.handleRequest(request, response);
 }
 
 /** Stateless pre-campaign endpoint. No seat login, observer, REST or file routes. */

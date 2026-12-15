@@ -218,6 +218,16 @@ test("MCP 与 CLI wait-trigger 端到端测试（decision 与 pilot-complete 模
     assert.equal(forbiddenRes.status, 403);
     const forbiddenJson = await forbiddenRes.json();
     assert.equal(forbiddenJson.code, "ERR_SCOPE");
+    await assert.rejects(seatClient.call("seat_read_events", { private_note: "席位私信" }));
+    const rejected = await gmClient.call("gm_operation_log", { after: 0 });
+    const invalid = rejected.filter(row => row.operation === "seat_read_events");
+    assert.equal(invalid.length, 1);
+    assert.equal(invalid[0].status, "invalid");
+    assert.equal(invalid[0].role, "seat");
+    assert.equal(invalid[0].seat, "war");
+    assert.equal(invalid[0].branch, "main");
+    assert.ok(!JSON.stringify(rejected).includes(tokens.war));
+    assert.ok(!JSON.stringify(rejected).includes("席位私信"));
 
     const actRound = runtime.openActivityRound(host, "main", { deadline: cutoff, seat_ids: ["war", "treasury"] });
     const mcpActPromise = gmClient.call("gm_wait_for_activity_round", {

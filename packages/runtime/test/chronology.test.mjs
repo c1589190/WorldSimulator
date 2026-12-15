@@ -207,6 +207,17 @@ test("MCP 改判、同刻排序、分支、拒绝伪造原单及独立节点迟�
   assert.equal(JSON.stringify(log).includes(h),false);
   assert.deepEqual((await gm.call("gm_operation_log",{after:2,limit:1}))[0],log[2]);
   assert.throws(()=>rt.operationLog(rt.grantSpectator(h),0,5));
+  const after = log.at(-1).sequence;
+  await gm.call("gm_read_history", { branch: "main", at: date });
+  await assert.rejects(gm.call("gm_read_history", { branch: "main", at: "私有日期" }));
+  await assert.rejects(gm.call("gm_wait_for_round", { branch: "missing-private-branch", timeout_ms: 0 }));
+  const failures = await gm.call("gm_operation_log", { after });
+  assert.deepEqual(failures.map(row => row.operation), ["gm_read_history", "gm_wait_for_round"]);
+  assert.equal(failures[0].status, "invalid");
+  assert.equal(failures[0].branch, "main");
+  assert.equal(failures[1].status, "ERR_SCOPE");
+  assert.equal(failures[1].branch, null);
+  assert.doesNotMatch(JSON.stringify(failures), /私有日期|missing-private-branch/);
   assert.equal(rt.chronicle(h, saved.node_hash).actual.results.length, 3);
   assert.deepEqual(
     (await gm.call("gm_read_history", { branch: "main", at: date })).map((x) => x.id),

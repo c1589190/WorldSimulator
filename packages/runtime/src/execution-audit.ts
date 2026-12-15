@@ -1,3 +1,4 @@
+import { executionSpan, migrateTraceColumns } from "./audit/trace.js";
 import type { TurnPreview } from "@worldsim/core";
 import type { TurnBundle } from "./contracts.js";
 import { digest, type CampaignStore } from "./store.js";
@@ -9,6 +10,7 @@ export function initializeExecutionAudit(store: CampaignStore) {
     turn INTEGER NOT NULL, phase TEXT NOT NULL, bundle_digest TEXT NOT NULL,
     node_hash TEXT, ruling_digest TEXT NOT NULL, outcome TEXT NOT NULL,
     command_digest TEXT, operation TEXT, status TEXT)`);
+  migrateTraceColumns(store, "execution_audit");
   for (const action of ["UPDATE", "DELETE"])
     store.run(`CREATE TRIGGER IF NOT EXISTS execution_audit_no_${action}
     BEFORE ${action} ON execution_audit BEGIN SELECT RAISE(ABORT,'immutable execution log'); END`);
@@ -28,8 +30,8 @@ export function logExecution(
     const ids = ruling.command_ids.length ? ruling.command_ids : [null];
     for (const id of ids)
       store.run(
-        `INSERT INTO execution_audit(at,branch,turn,phase,bundle_digest,node_hash,ruling_digest,outcome,command_digest,operation,status)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO execution_audit(at,branch,turn,phase,bundle_digest,node_hash,ruling_digest,outcome,command_digest,operation,status,span_id)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
         at,
         bundle.branch,
         bundle.turn,
@@ -41,6 +43,7 @@ export function logExecution(
         id ? digest(id) : null,
         id ? (commands.get(id) ?? null) : null,
         id ? (receipts.get(id) ?? "no_receipt") : null,
+        executionSpan(),
       );
   }
 }

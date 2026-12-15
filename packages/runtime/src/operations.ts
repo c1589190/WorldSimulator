@@ -535,7 +535,6 @@ export function invokeOperation(
     if(!op.roles.includes(role))throw new RuntimeError("ERR_SCOPE");
     return op.invoke(runtime,token,input,context);
   };
-  if(!op.readOnly || !op.roles.includes(role) || name.startsWith("gm_preview_") ||
-      name==="simulate_turn" || name==="verify_replay") return runtime.auditOperation(token,name,input,run);
-  return run();
+  const fullAudit = !op.readOnly || name.startsWith("gm_preview_") || name === "simulate_turn" || name === "verify_replay";
+  return runtime.auditOperation(token, name, input, run, fullAudit ? "all" : "failures");
 }
