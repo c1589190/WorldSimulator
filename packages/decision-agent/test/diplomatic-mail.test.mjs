@@ -9,7 +9,8 @@ test("两轮工具实发照会和回信，原单仅引用本席已发事实，�
   async function send(call, key, phase, mode, input) {
     const toolkit = new AgentToolkit({branch:"main",seatId:offices[key],roundId:phase,mode,mailEnabled:true,dryRun:false,callMcp:call});
     await toolkit.refreshCapabilities(call);
-    assert.ok(toolkit.definitions().some(t=>t.function.name==="world_send_letter"));
+    const sendTool = toolkit.definitions().find(t => t.function.name === "world_send_letter");
+    assert.ok(sendTool.function.description.includes(input.recipient));
     const result = await toolkit.execute("world_send_letter",JSON.stringify(input));
     assert.ok(result.ok,result.output);
     return JSON.parse(result.output).result;
