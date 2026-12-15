@@ -31,7 +31,7 @@ const zone = z.strictObject({
   industries:z.array(industrySchema).max(128).optional().describe("月产量清单，明确无产业时可填空数组"),
 });
 const district = z.strictObject({ ...meta, name, country:code, ...selector });
-const control = z.strictObject({ ...meta, ...selector, owner:code.optional(), controller:code.optional() });
+const control = z.strictObject({ ...meta, ...selector, controller:code });
 const link = z.strictObject({ ...meta, from:id, to:id, capacity:rate, freight:amount,
   tariff:amount.default(0), delay:z.int().min(0).max(120).default(0),
   path:z.array(province).min(2).max(10000).optional().describe("连续地块链，缺省在已分区陆地上寻路"),

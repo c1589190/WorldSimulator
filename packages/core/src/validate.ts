@@ -23,6 +23,8 @@ function fraction(value: number, label: string): void {
 }
 
 export function validateOpening(world: WorldState): void {
+  if(Object.hasOwn(world,"conflicts"))throw new Error("旧案件存档不受支持");
+  for(const region of Object.values(world.overlay?.stat_regions??{}))if(region.capital!==undefined&&(!region.province_ids.includes(region.capital)||!world.overlay?.province_controls[region.capital]))throw new Error("无效州首府");
   if (world.schema_version !== 1 || !Number.isSafeInteger(world.tick) || world.tick < 0 ||
     world.tick >= Number.MAX_SAFE_INTEGER) throw new Error("期初快照版本或期次无效");
   if (world.economy_month !== undefined && (!Number.isSafeInteger(world.economy_month) || world.economy_month < 0 ||

@@ -199,7 +199,7 @@ test("五要素拒错权和严格不足，尽力命令按物流时滞保留具�
   near(second.snapshot.actors.steel.inventory.ore, 8.98);
 });
 
-test("占领枢纽立刻切断轨道并切换居民市场区，原法定归属与在途货权留存", async () => {
+test("占领枢纽立刻切断轨道并切换居民市场区，在途货权留存", async () => {
   const w = coalSteel("cash_prepaid", true, 40, 5);
   w.market_zones.BE = zone("BE");
   w.market_zones.NL = zone("NL");
@@ -214,7 +214,7 @@ test("占领枢纽立刻切断轨道并切换居民市场区，原法定归属�
   w.mandates.control = mandate("control", "71", "set_controller", "steel");
   w.overlay = {
     substrate_id: "test", stat_regions: {}, province_controls: { "71": {
-      owner_id: "BE", controller_id: "BE", market_zone_id: "BE", stat_region_id: null,
+      controller_id: "BE", market_zone_id: "BE", stat_region_id: null,
     } }, transport_link_bindings: { rail: {
       railway_ids: [], province_chain: [71], through_province_ids: [71], mandate_id: "pass",
     } },
@@ -223,7 +223,6 @@ test("占领枢纽立刻切断轨道并切换居民市场区，原法定归属�
     command("SetController", "71", "control", { controller: "NL", market_zone_id: "NL" }),
   ] });
   verifyAudit(result);
-  assert.equal(result.snapshot.overlay.province_controls["71"].owner_id, "BE");
   assert.equal(result.snapshot.overlay.province_controls["71"].controller_id, "NL");
   assert.equal(result.snapshot.actors.resident.market_zone_id, "NL");
   assert.equal(result.snapshot.transport_links.rail.in_transit[0].status, "stranded");
@@ -274,9 +273,9 @@ test("行军须相邻，凭占领授权也须有在场编制", async () => {
   opening.mandates.move = mandate("move", "garrison", "move_force", "steel");
   opening.mandates.occupy = mandate("occupy", "8", "occupy_province", "steel");
   opening.overlay = { substrate_id: "fixture", stat_regions: {}, transport_link_bindings: {}, province_controls: {
-    "7": { owner_id: "FR", controller_id: "FR", market_zone_id: "FR", stat_region_id: null },
-    "8": { owner_id: "BE", controller_id: "BE", market_zone_id: "BE", stat_region_id: null },
-    "9": { owner_id: "BE", controller_id: "BE", market_zone_id: "BE", stat_region_id: null },
+    "7": { controller_id: "FR", market_zone_id: "FR", stat_region_id: null },
+    "8": { controller_id: "BE", market_zone_id: "BE", stat_region_id: null },
+    "9": { controller_id: "BE", market_zone_id: "BE", stat_region_id: null },
   } };
   const substrate = { provinces: [{ id: 7, kind: "land", neighbor_ids: [8] }, { id: 8, kind: "land", neighbor_ids: [7, 9] },
     { id: 9, kind: "land", neighbor_ids: [8] }], railways: [] };
@@ -291,7 +290,7 @@ test("行军须相邻，凭占领授权也须有在场编制", async () => {
   const preview = await simulateTurn(opening, { authority, substrate, commands: [move, attack] });
   assert.equal(preview.snapshot.military_forces.garrison.province_id, 8);
   assert.deepEqual(preview.snapshot.overlay.province_controls["8"],
-    { owner_id: "BE", controller_id: "FR", market_zone_id: "FR", stat_region_id: null });
+    { controller_id: "FR", market_zone_id: "FR", stat_region_id: null });
   assert.equal(opening.military_forces.garrison.province_id, 7);
   verifyAudit(preview);
 });

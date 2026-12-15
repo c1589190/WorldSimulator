@@ -1,3 +1,4 @@
+import { openFormations } from "./formation-opening.mjs";
 import { newClaim } from "@worldsim/core";
 import { goods, historicalGoods, stateEconomyCalibration, strata } from "./calibration.mjs";
 
@@ -385,6 +386,7 @@ export function openEconomy(world, country, zones, capital) {
     };
     mandates.push(id);
   };
+  addExecMandate("agreement", "ratify_trade_agreement", treasury.id, treasury.id, country.id);
   addExecMandate("transfer_money", "transfer_money", treasury.id, treasury.id, treasury.id);
   addExecMandate("policy_rate", "set_policy_rate", issuer.id, treasury.id, country.id);
   addExecMandate("tax_rates", "set_tax_rates", treasury.id, treasury.id, country.id);
@@ -395,5 +397,6 @@ export function openEconomy(world, country, zones, capital) {
     addExecMandate(`market_decree/${zone.id}`, "set_market_decree", treasury.id, treasury.id, zone.id);
   }
 
+  openFormations(world,country,zones,mandates);
   return { treasury: treasury.id, issuer: issuer.id, reserve: reserve.id, service: service.id, bank: bank.id, mandates };
 }

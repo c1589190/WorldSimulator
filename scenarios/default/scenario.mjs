@@ -26,7 +26,7 @@ function openGeography(world) {
       id: region, name: tile.name, province_ids: [], evidence_level: "estimated", source: regionSources.get(region) ?? geography.source,
     };
     overlay.stat_regions[region].province_ids.push(tile.id);
-    overlay.province_controls[tile.id] = { owner_id: country, controller_id: country, market_zone_id: tile.zone, stat_region_id: region };
+    overlay.province_controls[tile.id] = { controller_id: country, market_zone_id: tile.zone, stat_region_id: region };
   }
   for (const zone of zones.values()) {
     if (zone.anchor !== null) {

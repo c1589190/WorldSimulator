@@ -93,7 +93,7 @@ export function neighboringAssignment(world: CanonicalWorldSnapshot, index: MapI
   const groups = new Map<string, { control: Readonly<ProvinceControl>; count: number }>();
   for (const { control } of neighborControls(world, index, province)) {
     if (!control || !accept(control)) continue;
-    const key = JSON.stringify([control.owner_id, control.controller_id, control.market_zone_id]);
+    const key = JSON.stringify([control.controller_id, control.market_zone_id]);
     const group = groups.get(key);
     if (group) group.count++;
     else groups.set(key, { control, count: 1 });
@@ -265,7 +265,7 @@ export interface MapAuditOptions {
 }
 
 function countryIds(control: Readonly<ProvinceControl> | undefined): Id[] {
-  return control ? [...new Set([control.owner_id, control.controller_id])] : [];
+  return control ? [...new Set([control.controller_id])] : [];
 }
 
 function provincesFinding(kind: MapDefectKind, key: string, reason: string, province_ids: number[],
@@ -320,7 +320,7 @@ export function auditMapTopology(world: CanonicalWorldSnapshot, index: MapIndex,
         finding.ratio = ratio;
         const target = neighboringAssignment(world, index, id, () => true);
         if (target) finding.suggested_ops.push({ kind: "assign_provinces", selector: { kind: "provinces", province_ids: [id] },
-          owner_id: target.owner_id, controller_id: target.controller_id, market_zone_id: target.market_zone_id });
+          controller_id: target.controller_id, market_zone_id: target.market_zone_id });
         findings.push(finding);
       }
     } else if (control && includes("border_protrusions")) {

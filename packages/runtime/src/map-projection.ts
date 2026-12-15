@@ -99,7 +99,7 @@ export function createMapProjection(
   const regionIds = new Set(Object.values(provinces).map(province => province.stat_region_id));
   const regions = Object.fromEntries(Object.values(world.overlay?.stat_regions ?? {}).flatMap(region =>
     !seat || regionIds.has(region.id)
-      ? [[region.id, { id: region.id, name: region.name, evidence_level: region.evidence_level, source: region.source }]] : []));
+      ? [[region.id, { id: region.id, name: region.name, ...(region.capital && (!seat || provinces[region.capital]) && {capital:region.capital,...(!seat&&{capital_basis:region.capital_basis,aggregates:region.aggregates})}), evidence_level: region.evidence_level, source: region.source }]] : []));
   const provinceMarkets = new Set(Object.values(provinces).map(province => province.market_zone_id));
   const goods = new Set<Id>();
   const markets = Object.fromEntries(Object.values(world.market_zones).flatMap(zone => {
@@ -120,6 +120,7 @@ export function createMapProjection(
     ...(world.monetary && !seat ? { monetary: currenciesAt(world)! } : {}),
     audience, sim_date: node.sim_date, as_of_turn: world.tick, substrate_id: world.overlay?.substrate_id ?? null,
     provinces, regions, markets, forces, links,
+    ...(audience==="host" && world.chronology && {relations:world.chronology.relations}),
     ...(visibleRivers ? { rivers: visibleRivers } : {}),
     goods: Object.fromEntries([...goods].sort().map(id => [id, world.commodities[id]?.name ?? id])),
   };

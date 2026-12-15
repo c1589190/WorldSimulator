@@ -273,6 +273,10 @@ export function openPolitics(world, date, country, fiscalCountry, profiles) {
     ...(spec.colonies && government.colonies_minister ? [["colonies", spec.colonies, government.colonies_minister, "executive"]] : []),
   ];
   const execKey = spec.premier ? "premier" : "head";
+  for (const force of Object.values(world.military_forces).filter(f => f.country_id === country.id)) {
+    operations.push({kind:"put_power",power:{id:id("command/"+force.id),node:id(execKey),role:"command",
+      subject:force.id,formation:{node_id:"root"},evidence:{status:"estimated",source:"剧本假设，行政首脑代行本国区域编组总指挥权"}}});
+  }
   const execActorIds = Object.values(world.actors)
     .filter(actor => actor.country_id === country.id && !(actor.actor_type === "organization" && actor.org_kind === "fx_reserve"))
     .map(actor => actor.id)

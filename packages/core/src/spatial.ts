@@ -68,6 +68,9 @@ export interface MapTopology {
 }
 
 export interface StatRegion {
+  capital?: number;
+  capital_basis?: string;
+  aggregates?: Record<string,{total:number; exceptions:Record<string,number>}>;
   id: string;
   name: string;
   province_ids: number[];
@@ -76,7 +79,6 @@ export interface StatRegion {
 }
 
 export interface ProvinceControl {
-  owner_id: string;
   controller_id: string;
   market_zone_id: string;
   stat_region_id: string | null;

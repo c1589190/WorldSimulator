@@ -38,11 +38,11 @@ const voyageExpenses = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("crew"), recipient_id: id, qty: z.number().nonnegative(), crew_hours: z.number().positive() }),
 ]);
 const operation = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("assign_provinces"), ...selection, owner_id: id.optional(), controller_id: id.optional(),
+  z.strictObject({ kind: z.literal("assign_provinces"), ...selection, controller_id: id.optional(),
     market_zone_id: id.optional(), stat_region_id: id.nullable().optional(), infer_from_neighbors: z.boolean().optional(),
     entity_policy: entityPolicy.optional() }),
   z.strictObject({ kind: z.literal("unassign_provinces"), ...selection, anchor_guard: z.enum(["reject", "relocate"]).optional() }),
-  z.strictObject({ kind: z.literal("reassign_zone"), ...selection, market_zone_id: id, owner_id: id.optional(), controller_id: id.optional(),
+  z.strictObject({ kind: z.literal("reassign_zone"), ...selection, market_zone_id: id, controller_id: id.optional(),
     entity_policy: entityPolicy.optional() }),
   z.strictObject({ kind: z.literal("upsert_market_zone"), market_zone_id: id, name: id, country_id: id, currency: id,
     exchange_rate: z.number().positive().optional(), prices: z.record(id, z.number().positive()).optional() }),

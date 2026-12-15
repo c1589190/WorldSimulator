@@ -91,7 +91,7 @@ test("地图 MCP 假定最小披露，草稿审签原子写入，陆海拓扑按
     assert.equal(blocked.blockers[0].code, "ERR_MAP_ENTITY_ANCHORED");
     assert.equal(blocked.blockers[0].op_index, 0);
     const edits = [
-      { kind: "assign_provinces", selector: selected(4), owner_id: "A", market_zone_id: "A-West" },
+      { kind: "assign_provinces", selector: selected(4), market_zone_id: "A-West" },
       { kind: "bind_transport_link", link_id: "route", auto_route: { mode: "maritime" } },
     ];
     const saved = await gm.call("gm_save_map_draft", { reason, evidence, operations: edits, previous: refs(first) });
@@ -127,7 +127,7 @@ test("地图 MCP 假定最小披露，草稿审签原子写入，陆海拓扑按
       assert.equal(committed.tick, 0);
       const main = await gm.call("gm_export_map_overlay", {});
       const sibling = await gm.call("gm_export_map_overlay", { branch: "sibling" });
-      assert.equal(main.province_controls["4"].owner_id, "A");
+      assert.equal(main.province_controls["4"].controller_id, "A");
       assert.deepEqual(main.topology.provinces.find(row => row.id === 10).neighbor_ids, [1, 3]);
       assert.ok(!sibling.topology.provinces.some(row => row.id === 10 || row.id === 4));
       assert.equal(sibling.province_controls["4"], undefined);
@@ -207,7 +207,7 @@ test("地图审计按途经国和市场区查到通道缺陷，修复后仍可�
   assert.deepEqual(runtime.findMapPath(host, { ...at, from: { province_id: 1 }, to: { province_id: 2 },
     mode: "land", prefer_rail: false, controlled_land_only: false }).province_chain, [1, 4, 3, 2]);
   const draft = runtime.saveMapDraft(host, at, { reason, evidence, operations: [
-    { kind: "assign_provinces", selector: selected(4), owner_id: "C", controller_id: "A", market_zone_id: "A-East" },
+    { kind: "assign_provinces", selector: selected(4), controller_id: "A", market_zone_id: "A-East" },
     { kind: "bind_transport_link", link_id: "route", province_chain: [1, 4, 3, 2] },
   ] });
   const preview = runtime.previewMapChange(host, refs(draft));
@@ -218,7 +218,7 @@ test("地图审计按途经国和市场区查到通道缺陷，修复后仍可�
   runtime.commitMapChange(host, refs(draft), preview.digest);
   assert.equal(audit({ country_ids: ["C"] }).total, 0);
   const overlay = runtime.exportMapOverlay(host, at);
-  assert.deepEqual(overlay.province_controls[4], { owner_id: "C", controller_id: "A", market_zone_id: "A-East", stat_region_id: null });
+  assert.deepEqual(overlay.province_controls[4], { controller_id: "A", market_zone_id: "A-East", stat_region_id: null });
   assert.deepEqual(overlay.transport_link_bindings.route.province_chain, [1, 4, 3, 2]);
 });
 
@@ -250,8 +250,8 @@ test("跨国改划须显式迁移锚点并重绑线路，提交后可重开、�
     const spectator = runtime.grantSpectator(host);
     assert.throws(() => runtime.worldView(spectator, "main"), { code: "ERR_SCOPE" });
     assert.ok(runtime.mapView(spectator, "main").forces.some(force => force.id === "guard" && !("formation" in force)));
-    const assign = { kind: "assign_provinces", selector: selected(4), owner_id: "A", market_zone_id: "A-West" };
-    const transfer = { kind: "reassign_zone", selector: selected(1), owner_id: "C", controller_id: "C", market_zone_id: "C" };
+    const assign = { kind: "assign_provinces", selector: selected(4), market_zone_id: "A-West" };
+    const transfer = { kind: "reassign_zone", selector: selected(1), controller_id: "C", market_zone_id: "C" };
     assert.throws(() => runtime.saveMapDraft(spectator, at, { reason, evidence, operations: [transfer] }), { code: "ERR_AUTHENTICATION" });
     const first = runtime.saveMapDraft(host, at, { reason, evidence, operations: [assign, transfer] });
     assert.equal(runtime.previewMapChange(host, refs(first)).blockers[0].code, "ERR_MAP_ENTITY_ANCHORED");
@@ -282,7 +282,7 @@ test("跨国改划须显式迁移锚点并重绑线路，提交后可重开、�
       assert.deepEqual(transfer.province_controls, exported.province_controls);
       assert.deepEqual(isolated.exportNode(gm, "main").settings.topology, saved.settings.topology);
     } finally { isolated.close(); }
-    assert.deepEqual(exported.province_controls[1], { owner_id: "C", controller_id: "C", market_zone_id: "C", stat_region_id: null });
+    assert.deepEqual(exported.province_controls[1], { controller_id: "C", market_zone_id: "C", stat_region_id: null });
   } finally { runtime.close(); }
 
   const reopened = new CampaignRuntime(filename, undefined, undefined, mount(substrate));

@@ -36,9 +36,19 @@ test("单省可单独登记，跨州共用 3+2，挂接名册不改账簿、选�
   assert.equal(snapshot.claims["US-due"].last_paid,1);
 });
 
+test("无办理事项时可用零席或单席代表地方意见",()=>{
+ for(const count of [0,1]){
+  const {settings,world,date}=regionalFixture();
+  for(const r of settings.regions){r.tasks=[];r.slots=r.slots.slice(0,count);}
+  const rt=new CampaignRuntime(":memory:");
+  try{const h=rt.initialize(settings,world,date);assert.deepEqual(rt.worldView(h,"main").snapshot,world);}
+  finally{rt.close();}
+ }
+});
+
 test("大区拒绝失效引用、越区委托、重复事项和缺少无人应答安排的按需席",()=>{
   for(const mutate of [
-    r=>r.areas.push("Urals"),r=>r.areas.push("unknown"),r=>r.slots.pop(),r=>r.slots[4].rank="standing",
+    r=>r.areas.push("Urals"),r=>r.areas.push("unknown"),r=>r.slots.pop(),r=>r.slots[4].rank="illegal",
     r=>delete r.slots[1].offline_behavior,r=>delete r.slots[0].wake,r=>r.tasks[0].subject="ghost",
     r=>r.tasks[0].mandate_ids=["state-OH/election"],r=>r.tasks[1].mandate_ids=["Ford/contract"],
     r=>r.tasks[1].eligible=["regional:SU/1"],r=>r.tasks.push(r.tasks[0]),

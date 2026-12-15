@@ -25,6 +25,14 @@ export interface StateOp {
 }
 
 export interface WorldState {
+  chronology?: {
+    at:string;
+    ids:string[];
+    notices?:{country:string;at:string;event:string;body:string}[];
+    pending:{office?:string;retry?:string;id:string;due:string;from:string;to:string;amount:number;currency:string}[];
+    relations:{a:string;b:string;type:string;directional:boolean;source:string;visible?:Record<string,string>}[];
+    extinct:string[];
+    claims:{country:string;tile:number}[] };
   schema_version: 1;
   tick: number;
   economy_month?: number;

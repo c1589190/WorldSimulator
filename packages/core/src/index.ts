@@ -61,3 +61,8 @@ export { importMilitaryFormation, inspectMilitaryFormation, formationTotals, for
 export type { MilitaryFormation, FormationTree, FormationNode, FormationImportOptions, FormationImportResult, FormationTotals } from "./military-formation.js";
 export { compactWorld, effectiveFiscalMonth, type PeriodBalances } from "./period-state.js";
 export { validateOpening } from "./validate.js";
+export {nextMonth} from "./turn.js";
+export { settleScheduled, type ScheduledReceipt } from "./scheduled-payments.js";
+export {adjustForcePersonnel} from "./military-formation.js";
+export {registeredService} from "./personnel-reform.js";
+export type {Journal} from "./ledger.js";

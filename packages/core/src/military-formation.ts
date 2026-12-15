@@ -42,6 +42,7 @@ export interface FormationTree {
 }
 
 export interface MilitaryFormation {
+  personnel_only?: true;
   import_digest: string;
   actual: FormationTree;
   ideal: FormationTree | null;
@@ -294,7 +295,9 @@ export function validateMilitaryFormations(world: CanonicalWorldSnapshot): void 
     if (documents.has(id)) throw new Error(`实编文档重复挂载 ${id}`);
     documents.add(id);
     const totals = formationTotals(formation.actual);
-    if (!totals.personnel_complete || !totals.equipment_complete || !Number.isFinite(totals.personnel) ||
+    const personnelOnly = formation.personnel_only && !Object.keys(force.equipment_stock).length &&
+      Object.values(formation.actual.nodes).every(row => row.equipment_coverage === "unknown" && !row.equipment.length);
+    if (!totals.personnel_complete || (formation.personnel_only ? !personnelOnly : !totals.equipment_complete) || !Number.isFinite(totals.personnel) ||
       Math.abs(totals.personnel - force.headcount) > QUANTITY_EPSILON ||
       stockDifferences(force.equipment_stock, totals.equipment).length) {
       throw new Error(`编制明细与汇总账不符 ${force.id}`);

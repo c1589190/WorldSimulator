@@ -1,3 +1,4 @@
+import { settleScheduled } from "./scheduled-payments.js";
 import { recordAccounts } from "./accounts.js";
 import { auditTreaties, settleTreaties } from "./treaty-payments.js";
 import { reviewEstimates, type EstimateReview, pruneSupportReviews, resolveSupportReviews, type SupportReviewDecision } from "./political-support.js";
@@ -68,6 +69,7 @@ export interface TurnOptions {
 }
 
 export interface TurnPreview {
+  readonly scheduled_payments?: ReturnType<typeof settleScheduled>;
   /** 同期较早各月的核算结果。末月数据直接引用节点。 */
   readonly period_reports?: Pick<CanonicalWorldSnapshot, "sna_actor_logs" | "sna_unit_logs" |
     "l1_breakdown_logs" | "fiscal_reports" | "market_reports" | "sam_snapshots"> & { rate_history: Amounts[] };
@@ -89,7 +91,7 @@ export interface TurnPreview {
   };
 }
 
-function nextMonth(date: string, months: number, calendarDay?: number): string {
+export function nextMonth(date: string, months: number, calendarDay?: number): string {
   const value = new Date(date);
   const day = calendarDay ?? value.getUTCDate();
   value.setUTCMonth(value.getUTCMonth() + months, 1);
@@ -231,9 +233,10 @@ async function settlePeriods(base: CanonicalWorldSnapshot, options: TurnOptions)
     ...(options.unit_supply ? { unit_supply: periods.flatMap(period => period.logistics.unit_supply ?? []) } : {}),
     ...(base.monetary && { settlements: periods.flatMap(period => period.logistics.settlements ?? []) }),
   };
+  const scheduled = periods.flatMap(p=>p.scheduled_payments??[]);
   const preview_digest = await hashCanonicalJson({ months, periods: periods.map(period => period.preview_digest) });
   return {
-    ...last, preview_digest, months, conservation, logistics, receipts: periods.flatMap(period => period.receipts),
+    ...last,...(scheduled.length&&{scheduled_payments:scheduled}), preview_digest, months, conservation, logistics, receipts: periods.flatMap(period => period.receipts),
     journal: periods.flatMap(period => period.journal.map(entry => ({ ...entry, month: period.snapshot.economy_month! }))),
     ...(options.fiscal_accounting_version === 2 && {
       budget_coverage: periods.flatMap(period => period.budget_coverage ?? []),
@@ -482,6 +485,11 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   }
 
   auditCommitments(world);
+  let payments:ReturnType<typeof settleScheduled>=[];
+  if(world.chronology && options.next_date){
+    const end=options.next_date+"T00:00:00.000";
+    if(world.chronology.at<end){payments=settleScheduled(world,end,journal);world.chronology.at=end;}
+  }
   const conservation = verifyTurn(world, baseline, journal);
   for (const [id, ratio] of priorReserveRatios) {
     const pool = world.actors[id];
@@ -499,9 +507,9 @@ async function simulatePeriod(base: CanonicalWorldSnapshot, options: TurnOptions
   const snapshot: CanonicalWorldSnapshot = world;
   const state_hash = await canonicalStateHash(snapshot);
   const preview_digest = await hashCanonicalJson({
-    state_hash, commands, receipts, conservation, markets, logistics: logistics.result, accounts,
+    ...(payments.length&&{scheduled_payments:payments}),state_hash, commands, receipts, conservation, markets, logistics: logistics.result, accounts,
     demographics: options.demographics ?? false, policies: options.policies ?? null, logistics_policy: options.logisticsPolicy ?? "net_margin",
   });
-  return { snapshot, state_hash, preview_digest, receipts, journal, conservation, markets, logistics: logistics.result, accounts,
+  return { snapshot, state_hash, preview_digest,...(payments.length&&{scheduled_payments:payments}), receipts, journal, conservation, markets, logistics: logistics.result, accounts,
     ...(budgetCoverage ? { budget_coverage: budgetCoverage } : {}) };
 }

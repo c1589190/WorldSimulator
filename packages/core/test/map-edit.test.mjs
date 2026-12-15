@@ -78,16 +78,16 @@ test("锚点保护、库存迁移、统计区双向引用和合并都保持账�
   assert.throws(() => previewMapEdit(world, [{ kind: "unassign_provinces", selector: selected(1) }], index, topology),
     catches("ERR_MAP_ENTITY_ANCHORED", 0));
   assert.throws(() => previewMapEdit(world, [reassign(1)], index, topology), catches("ERR_MAP_ENTITY_ANCHORED", 0));
-  assert.throws(() => previewMapEdit(world, [{ kind: "assign_provinces", selector: selected(10), owner_id: "A",
+  assert.throws(() => previewMapEdit(world, [{ kind: "assign_provinces", selector: selected(10),
     market_zone_id: "A-West" }], index, topology), catches("ERR_MAP_WATER_PROVINCE", 0));
   assert.throws(() => previewMapEdit(world, [{ kind: "assign_provinces", selector: { kind: "states", state_ids: [1],
-    include_unassigned: true }, max_provinces: 1, owner_id: "A", market_zone_id: "A-West" }], index, topology),
+    include_unassigned: true }, max_provinces: 1, market_zone_id: "A-West" }], index, topology),
   catches("ERR_MAP_CAP_EXCEEDED", 0));
   assert.throws(() => previewMapEdit(world, [{ kind: "merge_market_zones", source_zone_id: "A-West", target_zone_id: "B" }], index, topology),
     catches("ERR_MAP_ZONE_COUNTRY_MISMATCH", 0));
   const edits = [
     { kind: "upsert_market_zone", market_zone_id: "A-New", country_id: "A", currency: "b", name: "新区", prices: { steel: 1 } },
-    { kind: "assign_provinces", selector: selected(4), owner_id: "A", market_zone_id: "A-New" },
+    { kind: "assign_provinces", selector: selected(4), market_zone_id: "A-New" },
     { kind: "upsert_stat_region", stat_region_id: "stats", name: "统计区", evidence_level: "verified", source: "测试依据", selector: selected(1, 4) },
     { kind: "merge_market_zones", source_zone_id: "A-West", target_zone_id: "A-East" },
     { kind: "bind_transport_link", link_id: "route", province_chain: [1, 4, 3, 2], railway_ids: ["main-rail"] },
@@ -113,7 +113,7 @@ test("声明重定位与重新绑定后才可撤销原锚点归属", () => {
   const { world, substrate, topology } = mapFixture();
   const index = createMapIndex(topology, substrate);
   const result = previewMapEdit(world, [
-    { kind: "assign_provinces", selector: selected(4), owner_id: "A", market_zone_id: "A-West" },
+    { kind: "assign_provinces", selector: selected(4), market_zone_id: "A-West" },
     { kind: "unassign_provinces", selector: selected(1), anchor_guard: "relocate" },
     { kind: "relocate_anchor", entity_type: "node", entity_id: "A-West", province_id: 4 },
     { kind: "bind_transport_link", link_id: "route", province_chain: [4, 3, 2] },

@@ -277,6 +277,7 @@ export interface MapForce {
 }
 
 export interface WorkbenchMap {
+  readonly relations?: NonNullable<CanonicalWorldSnapshot["chronology"]>["relations"];
   readonly monetary?: WorkbenchCurrency;
   readonly audience: "host" | "spectator" | "seat";
   readonly sim_date: string;

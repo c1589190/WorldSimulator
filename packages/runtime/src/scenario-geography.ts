@@ -62,7 +62,7 @@ export function assembleGeography(data:ScenarioData, atlas:ScenarioAtlas) {
       province_id:anchor, urban_rural:"mixed",climate_factor:1 };
     for (const p of ids) {
       if (controls[p]) throw new Error("地块 " + p + " 重复划给 " + controls[p]!.market_zone_id + " 和 " + row.id);
-      controls[p] = { owner_id:row.country,controller_id:row.country,market_zone_id:row.id,stat_region_id:null };
+      controls[p] = { controller_id:row.country,market_zone_id:row.id,stat_region_id:null };
     }
     if (row.population === undefined) missing.push(row.id + " 缺人口 population");
     if (row.industries === undefined) missing.push(row.id + " 缺产业清单 industries");
@@ -80,20 +80,16 @@ export function assembleGeography(data:ScenarioData, atlas:ScenarioAtlas) {
   }
   const changed = new Set<number>();
   for (const row of data.controls) {
-    if (!row.owner && !row.controller) throw new Error(row.id + " 需要法定归属或实际控制国");
-    if (row.owner) country(row.owner,row.id);
+    if (!row.controller) throw new Error(row.id + " 需要实际控制国");
+
     if (row.controller) country(row.controller,row.id);
     for (const p of selectLand(atlas,row)) {
       const cell = controls[p];
       if (!cell || changed.has(p)) throw new Error(row.id + " 控制关系地块未分区或重复 " + p);
       changed.add(p);
-      if (row.owner) cell.owner_id = row.owner;
+
       if (row.controller) cell.controller_id = row.controller;
     }
-  }
-  for (const district of data.districts) for (const p of regions[district.id]!.province_ids) {
-    if (controls[p]!.owner_id !== district.country)
-      throw new Error(district.id + " 地块 " + p + " 的法定归属与行政辖区不符");
   }
   const routes = new Set(Object.keys(controls).map(Number));
   const rails = new Set<string>();

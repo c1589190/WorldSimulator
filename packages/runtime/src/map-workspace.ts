@@ -138,7 +138,7 @@ export class MapWorkspace {
       (!position.country_ids?.length || position.country_ids.includes(zone.country_id)) &&
       (!position.market_zone_ids?.length || position.market_zone_ids.includes(zone.id)));
     const countryIds = [...new Set([...Object.values(world.market_zones).map(zone => zone.country_id),
-      ...all.flatMap(([, control]) => [control.owner_id, control.controller_id])])].sort(compareIds);
+      ...all.flatMap(([, control]) => [control.controller_id])])].sort(compareIds);
     function recordFor(ids: number[], marketIds: Set<Id>, country?: Id) {
       return { provinces: ids.length, components: index.hasTopology ? connectedProvinces(index, ids).length : null,
         nodes: Object.values(world.nodes).filter(item => marketIds.has(item.market_zone_id) || (country && item.country_id === country)).length,
@@ -151,7 +151,7 @@ export class MapWorkspace {
       province_count: all.length, defects: counts(findings),
       countries: countryIds.filter(country => (!position.country_ids?.length || position.country_ids.includes(country)) &&
         (!position.market_zone_ids?.length || markets.some(market => market.country_id === country))).map(country => {
-        const owned = all.filter(([, row]) => row.owner_id === country).map(([id]) => Number(id));
+        const owned = all.filter(([, row]) => row.controller_id === country).map(([id]) => Number(id));
         const controlled = all.filter(([, row]) => row.controller_id === country).length;
         const local = new Set(markets.filter(market => market.country_id === country).map(market => market.id));
         return { id: country, ...recordFor(owned, local, country), controlled, markets: local.size,
@@ -176,7 +176,7 @@ export class MapWorkspace {
     const world = node.snapshot;
     const belongs = (id: number) => {
       const control = controlAt(world, id);
-      return (!position.country_id || control?.owner_id === position.country_id || control?.controller_id === position.country_id) &&
+      return (!position.country_id || control?.controller_id === position.country_id) &&
         (!position.market_zone_id || control?.market_zone_id === position.market_zone_id);
     };
     const nearby = new Map<number, number>();
@@ -209,9 +209,9 @@ export class MapWorkspace {
     return { node_hash: node.node_hash, substrate_id: overlay.substrate_id, total: ids.length,
       next_cursor: eligible.length > page.length ? page.at(-1) : null, provinces: page.map(id => {
         const shape = index.provinces.get(id);
-        const groups = new Map<string, { owner_id: Id | null; controller_id: Id | null; market_zone_id: Id | null; count: number }>();
+        const groups = new Map<string, { controller_id: Id | null; market_zone_id: Id | null; count: number }>();
         for (const { control } of neighborControls(world, index, id)) {
-          const group = { owner_id: control?.owner_id ?? null, controller_id: control?.controller_id ?? null,
+          const group = { controller_id: control?.controller_id ?? null,
             market_zone_id: control?.market_zone_id ?? null };
           const key = JSON.stringify(group);
           const row = groups.get(key);
@@ -369,7 +369,7 @@ export class MapWorkspace {
     const { node, index, overlay, topology } = this.#context(position);
     if (digest(node.snapshot) !== node.state_hash) throw new Error("地图导出快照摘要不一致");
     const selected = Object.entries(overlay.province_controls).filter(([, control]) => !position.country_ids?.length ||
-      position.country_ids.includes(control.owner_id) || position.country_ids.includes(control.controller_id));
+      position.country_ids.includes(control.controller_id));
     const provinceIds = new Set(selected.map(([id]) => Number(id)));
     const covered = new Set(Object.keys(overlay.province_controls).map(Number));
     const markets = new Set(selected.map(([, control]) => control.market_zone_id));
@@ -386,7 +386,7 @@ export class MapWorkspace {
       const id = Number(key);
       const shape = index.provinces.get(id);
       return { id, name: shape?.name ?? null, state: shape?.state_id ?? null, zone: control.market_zone_id,
-        owner_id: control.owner_id, controller_id: control.controller_id, stat_region_id: control.stat_region_id,
+        controller_id: control.controller_id, stat_region_id: control.stat_region_id,
         neighbors: (shape?.neighbor_ids ?? []).filter(neighbor => covered.has(neighbor)) };
     });
     const infrastructure = overlay.infrastructure;

@@ -31,11 +31,11 @@ export type ProvinceSelector =
 type ProvinceOperation = { selector: ProvinceSelector; max_provinces?: number | undefined };
 type EntityPolicy = "reject" | "cascade_with_transfer";
 export type MapEditOperation =
-  | (ProvinceOperation & { kind: "assign_provinces"; owner_id?: Id | undefined; controller_id?: Id | undefined;
+  | (ProvinceOperation & { kind: "assign_provinces"; controller_id?: Id | undefined;
     market_zone_id?: Id | undefined; stat_region_id?: Id | null | undefined; infer_from_neighbors?: boolean | undefined;
     entity_policy?: EntityPolicy | undefined })
   | (ProvinceOperation & { kind: "unassign_provinces"; anchor_guard?: "reject" | "relocate" | undefined })
-  | (ProvinceOperation & { kind: "reassign_zone"; market_zone_id: Id; owner_id?: Id | undefined; controller_id?: Id | undefined;
+  | (ProvinceOperation & { kind: "reassign_zone"; market_zone_id: Id; controller_id?: Id | undefined;
     entity_policy?: EntityPolicy | undefined })
   | { kind: "upsert_market_zone"; market_zone_id: Id; name: string; country_id: Id; currency: Id;
     exchange_rate?: number | undefined; prices?: Amounts | undefined }
@@ -176,7 +176,7 @@ export function selectMapProvinces(world: CanonicalWorldSnapshot, index: MapInde
         selector.include_unassigned || controlAt(world, id)));
     }
     case "zone": return sortedProvinces(controls.flatMap(([id, control]) => control.market_zone_id === selector.market_zone_id ? [Number(id)] : []));
-    case "country": return sortedProvinces(controls.flatMap(([id, control]) => control.owner_id === selector.country_id ? [Number(id)] : []));
+    case "country": return sortedProvinces(controls.flatMap(([id, control]) => control.controller_id === selector.country_id ? [Number(id)] : []));
     case "bbox": {
       requireSubstrate(index, op);
       if (selector.bounds[0] > selector.bounds[2] || selector.bounds[1] > selector.bounds[3]) {
@@ -184,7 +184,7 @@ export function selectMapProvinces(world: CanonicalWorldSnapshot, index: MapInde
       }
       return sortedProvinces([...index.provinces.values()].flatMap(shape =>
         shape.kind === "land" && shape.bounds && intersectsBounds(shape.bounds, selector.bounds) &&
-        (!selector.country_id || controlAt(world, shape.id)?.owner_id === selector.country_id) ? [shape.id] : []));
+        (!selector.country_id || controlAt(world, shape.id)?.controller_id === selector.country_id) ? [shape.id] : []));
     }
     case "enclosed_holes":
       requireSubstrate(index, op);
@@ -442,7 +442,7 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
   const infrastructureProvinces = new Set<number>();
   const explicitlyRemoved = new Map<number, number>();
   const countries = new Set([...Object.values(draft.market_zones).map(zone => zone.country_id),
-    ...Object.values(overlay.province_controls).flatMap(control => [control.owner_id, control.controller_id])]);
+    ...Object.values(overlay.province_controls).flatMap(control => [control.controller_id])]);
   function land(id: number, op: number) {
     if (!Number.isSafeInteger(id) || id < 0) fail("ERR_MAP_VALIDATION", "无效省份编号", "提供非负整数省份编号。", op);
     const province = index.provinces.get(id);
@@ -479,16 +479,16 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
   }
 
   function changeControl(id: number, control: ProvinceControl, op: number, policy?: EntityPolicy) {
-    if (!countries.has(control.owner_id) || !countries.has(control.controller_id) ||
-      zone(control.market_zone_id, op).country_id !== control.controller_id) {
-      fail("ERR_MAP_ZONE_COUNTRY_MISMATCH", "市场区须属于实控方，法定归属和实控方须已登记",
-        "核对 owner_id、controller_id 和 market_zone_id。", op, withProvinces([id]));
+    zone(control.market_zone_id,op);
+    if (!countries.has(control.controller_id)&&!["unknown","uncontrolled"].includes(control.controller_id)) {
+      fail("ERR_MAP_ZONE_COUNTRY_MISMATCH", "实控方须已登记",
+        "核对 controller_id 和 market_zone_id。", op, withProvinces([id]));
     }
     if (control.stat_region_id !== null && !lookup(overlay!.stat_regions, control.stat_region_id)) {
       fail("ERR_MAP_UNKNOWN_REFERENCE", "未知统计区 " + control.stat_region_id, "先新增统计区或将 stat_region_id 设为 null。", op);
     }
     const before = controlAt(draft, id);
-    if (before && (before.market_zone_id !== control.market_zone_id || before.owner_id !== control.owner_id ||
+    if (before && (before.market_zone_id !== control.market_zone_id ||
       before.controller_id !== control.controller_id)) {
       pending.set(id, { index: op, allowTransfer: policy === "cascade_with_transfer", allowRelocate: true });
     }
@@ -562,12 +562,11 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
         const assignments = selected.map(id => {
           const existing = controlAt(draft, id);
           const inferred = operation.infer_from_neighbors ? neighboringAssignment(draft, index, id,
-            control => !operation.owner_id || control.owner_id === operation.owner_id) : undefined;
+            () => true) : undefined;
           const market = operation.market_zone_id ?? inferred?.market_zone_id ?? existing?.market_zone_id;
-          const owner = operation.owner_id ?? inferred?.owner_id ?? existing?.owner_id;
-          if (!market || !owner) fail("ERR_MAP_UNKNOWN_REFERENCE", "缺少法定归属或市场区，邻接归属无唯一多数",
-            "显式指定 owner_id 和 market_zone_id，或缩小推断范围。", i, withProvinces([id]));
-          return { owner_id: owner, market_zone_id: market,
+          if (!market) fail("ERR_MAP_UNKNOWN_REFERENCE", "缺少市场区，邻接归属无唯一多数",
+            "显式指定 market_zone_id，或缩小推断范围。", i, withProvinces([id]));
+          return { market_zone_id: market,
             controller_id: operation.controller_id ?? inferred?.controller_id ?? zone(market, i).country_id,
             stat_region_id: operation.stat_region_id === undefined ? existing?.stat_region_id ?? null : operation.stat_region_id };
         });
@@ -592,7 +591,7 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
         for (const id of select(operation, i)) {
           const control = controlAt(draft, id);
           if (!control) fail("ERR_MAP_UNKNOWN_REFERENCE", "待改划省份未登记归属 " + id, "先执行 assign_provinces。", i, withProvinces([id]));
-          changeControl(id, { ...control, owner_id: operation.owner_id ?? control.owner_id,
+          changeControl(id, { ...control,
             controller_id: operation.controller_id ?? zone(operation.market_zone_id, i).country_id,
             market_zone_id: operation.market_zone_id }, i, operation.entity_policy);
         }
@@ -767,9 +766,8 @@ export function previewMapEdit(snapshot: CanonicalWorldSnapshot, operations: rea
     if (moved === undefined && !last) continue;
     const previous = original == null ? undefined : controlAt(snapshot, original);
     const control = province === null ? undefined : controlAt(draft, province);
-    const legalChange = previous && control && previous.owner_id !== control.owner_id;
     if (!control || (last && moved !== undefined && !last.allowRelocate) ||
-      (last && moved === undefined && (legalChange || (type === "military_force" && previous?.controller_id !== control.controller_id) ||
+      (last && moved === undefined && ((type === "military_force" && previous?.controller_id !== control.controller_id) ||
         (zone && zone !== control.market_zone_id && !last.allowTransfer)))) {
       fail("ERR_MAP_ENTITY_ANCHORED", "地图改划仍影响锚定实体 " + id,
         "显式重定位实体。节点同国跨区可选择 cascade_with_transfer；撤销归属需声明 anchor_guard: relocate。", last?.index ?? moved ?? null,

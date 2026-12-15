@@ -246,10 +246,10 @@ test("地图投影只向席位发放已归档的省份、部队和延迟通行�
   opening.overlay = {
     substrate_id: "synthetic",
     province_controls: {
-      "7": { owner_id: "B", controller_id: "A", market_zone_id: "A", stat_region_id: "river" },
-      "8": { owner_id: "A", controller_id: "A", market_zone_id: "A", stat_region_id: "river" },
-      "10": { owner_id: "B", controller_id: "B", market_zone_id: "B", stat_region_id: null },
-      "14": { owner_id: "C", controller_id: "C", market_zone_id: "C", stat_region_id: "秘密沿岸" },
+      "7": { controller_id: "A", market_zone_id: "A", stat_region_id: "river" },
+      "8": { controller_id: "A", market_zone_id: "A", stat_region_id: "river" },
+      "10": { controller_id: "B", market_zone_id: "B", stat_region_id: null },
+      "14": { controller_id: "C", market_zone_id: "C", stat_region_id: "秘密沿岸" },
     },
     stat_regions: {
       river: { id: "river", name: "河谷", province_ids: [7, 8], evidence_level: "stylized", source: "合成地图" },
@@ -273,7 +273,7 @@ test("地图投影只向席位发放已归档的省份、部队和延迟通行�
   assert.deepEqual(Object.keys(original.provinces), ["7"]);
   assert.deepEqual(Object.keys(original.markets), ["A"]);
   assert.deepEqual(original.forces.map(force => force.id), ["visible"]);
-  assert.equal(original.provinces["7"].owner_id, "B");
+  assert.equal(Object.hasOwn(original.provinces["7"],"owner_id"),false);
   assert.equal(original.provinces["7"].controller_id, "A");
   assert.deepEqual(original.links, []);
   assert.equal(original.regions.river.province_ids, undefined);

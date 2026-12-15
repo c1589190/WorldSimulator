@@ -50,6 +50,11 @@ for (const [country, row] of Object.entries(evidence.countries)) {
     country + " 人口对账失败",
   );
   const forces = Object.values(world.military_forces).filter(force => force.country_id === country);
+  for (const force of forces) {
+    assert.ok(force.formation?.actual,force.id+" 缺实编");
+    assert.ok(Object.values(world.government.countries[country].powers).some(p => p.role==="command" && p.subject===force.id));
+    assert.equal(world.mandates["service/move/"+force.id].target_ref,force.id);
+  }
   assert.equal(total(forces, force => force.headcount), row.defense.personnel.value, country + " 兵力对账失败");
   assert.equal(total(pops, pop => pop.alloc_military.T0), row.defense.personnel.value, country + " 军役人口划拨对账失败");
   const production = Object.values(world.units).filter(unit => unit.country_id === country);

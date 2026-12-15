@@ -46,7 +46,7 @@ export const atlasQuery = z.strictObject({
   country: z.string().optional(), zone: z.string().optional(), unassigned: z.boolean().optional(),
 });
 export const imageQuery = z.strictObject({ selection: landSelection.optional(), map: z.string().optional(), bounds: bounds.optional(),
-  layer: z.enum(["states","zones","owners","controllers","districts"]).default("owners"),
+  layer: z.enum(["states","zones","controllers","districts"]).default("controllers"),
   labels: z.enum(["auto","provinces","none"]).default("auto"), width: z.int().min(300).max(1600).default(960) });
 
 export function pageOf<T>(rows: readonly T[], { offset, limit }: { offset: number; limit: number }) {
@@ -64,7 +64,7 @@ export function queryGeography(atlas: ScenarioAtlas, query: z.output<typeof atla
   const selected = map.provinces.filter(p => {
     const c = overlay?.province_controls[p.id];
     return (!land || land.has(p.id)) && (!query.province_ids || provinces.has(p.id)) && (!query.state_ids || p.state_id !== null && states.has(p.state_id)) &&
-      (!query.bounds || intersectsBounds(p.bounds, query.bounds)) && (!query.country || c?.owner_id === query.country) &&
+      (!query.bounds || intersectsBounds(p.bounds, query.bounds)) && (!query.country || c?.controller_id === query.country) &&
       (!query.zone || c?.market_zone_id === query.zone) &&
       (query.unassigned === undefined || p.kind === "land" && query.unassigned === !c);
   });
@@ -148,7 +148,7 @@ export async function scenarioImage(map: MapSubstrate, overlay: Pick<ScenarioOve
     if(land && !land.has(p.id)) return undefined;
     const c = overlay?.province_controls[p.id];
     return query.layer === "states" ? p.state_id?.toString() : query.layer === "controllers" ? c?.controller_id :
-      query.layer === "districts" ? c?.stat_region_id : query.layer === "zones" ? c?.market_zone_id : c?.owner_id;
+      query.layer === "districts" ? c?.stat_region_id : query.layer === "zones" ? c?.market_zone_id : c?.controller_id;
   });
   for (const p of map.provinces) {
     if (p.kind !== "land" || !intersectsBounds(p.bounds,box)) continue;

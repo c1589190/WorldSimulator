@@ -19,7 +19,7 @@ export function governmentSeatId(country: Id, office: Id): Id { return `governme
 
 export function politicalSeats(node?: TimelineNode, strict = node?.snapshot.government?.identity_policy === "person"): PoliticalSeat[] {
   if (!node) return [];
-  return Object.values(node.snapshot.government?.countries ?? {}).flatMap(government =>
+  return Object.values(node.snapshot.government?.countries ?? {}).flatMap(government => node.snapshot.chronology?.extinct.includes(government.country)?[]:
     Object.values(government.nodes).flatMap(office => {
       const access = office.access;
       if (!office.operational || office.retired || !access || access.mode === "rule") return [];

@@ -54,7 +54,7 @@ test("基础地理可独立查询，缺数草稿不能发布，整批失败不�
   assert.throws(() => attempt({zones:[{...fixed,state_ids:[1,2]}]}),/重复划给/);
   assert.throws(() => attempt({links:[{...init.upsert.links[0],path:[3,5]}]}),/通道|路径|地块|连续/);
   assert.throws(() => attempt({zones:[{...fixed,anchor:9}]}),/经济节点/);
-  assert.throws(() => attempt({districts:[{...init.upsert.districts[0],country:"XB"}]}),/法定归属/);
+  assert.doesNotThrow(() => attempt({districts:[{...init.upsert.districts[0],country:"XB"}]}));
   assert.throws(() => attempt({agreements:[{...init.upsert.agreements[0],corridors:["missing"]}]}),/通道/);
   assert.throws(() => attempt({parties:[{...init.upsert.parties[0],seats:6}]}),/议事机关容量/);
   assert.throws(() => attempt({offices:[{...init.upsert.offices[0],approval_weight:2}]}),/权重/);
@@ -158,12 +158,12 @@ test("真实 HTTP MCP 拒绝外部令牌，分页、图像、预览和发布可�
   assert.equal(failure.committable,false);
   assert.equal((await call("status")).version,0);
   const {preview} = await call("preview",setup());
-  const map = await call("map",{preview,layer:"owners"});
+  const map = await call("map",{preview,layer:"controllers"});
   assert.equal(map.categories,2);
   assert.deepEqual(Buffer.from(map.png_base64,"base64"),saved.get(map.file));
   const hues = Object.values(map.legend).map(hsl => Number(hsl.match(/^hsl\((\d+),/)[1]));
   assert.equal(Math.abs(hues[0]-hues[1]),180);
-  const crop = await call("map",{preview,layer:"owners",bounds:[0,0,128,128]});
+  const crop = await call("map",{preview,layer:"controllers",bounds:[0,0,128,128]});
   for (const [id,value] of Object.entries(crop.legend)) assert.equal(value,map.legend[id]);
   assert.ok(saved.get(map.file).subarray(1,4).equals(Buffer.from("PNG")));
   const rows = await call("geography",{preview,view:"provinces",province_ids:[1]});
@@ -171,7 +171,7 @@ test("真实 HTTP MCP 拒绝外部令牌，分页、图像、预览和发布可�
   assert.equal((await call("records",{preview,table:"offices"})).total,2);
   assert.equal((await call("status")).version,0);
   await call("commit",{preview});
-  assert.equal((await call("map",{layer:"owners"})).file,map.file);
+  assert.equal((await call("map",{layer:"controllers"})).file,map.file);
   const {validation} = await call("validate",{version:1});
   assert.match((await call("launch",{validation,use_models:false})).error,/先发布/);
   const publication = await call("publish",{validation});

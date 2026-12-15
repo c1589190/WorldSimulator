@@ -202,7 +202,7 @@ export const scenarioGuide = {
     "gm_scenario_validate","gm_scenario_publish","gm_scenario_launch"],
   skills:{dm:["decision-seat-play"],gm:["gm-turn-adjudication","gm-economy-audit"],political_review:"gm-politics-diplomacy"},
   batch:"同表 id 唯一，upsert 按完整行替换。每批要有 evidence，行内可覆盖。跨表引用须在同一批或之前存在。先提交不完整版本再补人口、产业及任职。撤销用 restore_version 预览历史版本，再确认生成新版。",
-  map:"市场区 zones 是经济区，必选不重复的陆地。state_ids、province_ids、areas 取并集，依次排除 exclude_areas、exclude_states、exclude_provinces。areas 为多个 [左,上,右,下] 底图坐标框，地块标注点 label_point 在框内时选中，左上含右下不含。先将这些字段放在 gm_scenario_geography 的 selection 内配 view=provinces 核对数量和地块，gm_scenario_map 同参数高亮。录入时把 selection 内的字段放到 zones、districts、controls 行上。bounds 仅用于视窗相交检索。法定归属和实控默认同经济区国家，例外用 controls。行政区 districts 单独登记。每区一个经济节点，anchor 默认编号最小的地块。",
+  map:"市场区 zones 是经济区，必选不重复的陆地。state_ids、province_ids、areas 取并集，依次排除 exclude_areas、exclude_states、exclude_provinces。areas 为多个 [左,上,右,下] 底图坐标框，地块标注点 label_point 在框内时选中，左上含右下不含。先将这些字段放在 gm_scenario_geography 的 selection 内配 view=provinces 核对数量和地块，gm_scenario_map 同参数高亮。录入时把 selection 内的字段放到 zones、districts、controls 行上。bounds 仅用于视窗相交检索。实控默认同经济区国家，例外用 controls。行政区 districts 单独登记。每区一个经济节点，anchor 默认编号最小的地块。",
   offices:"每个 office 需明确人物。ai_agent 为方案 A 的行政席，rule 由规则或主持代管。默认无财政权，authority 的 fiscal 授予税率、预算和利率调节，trade 可签署双边协议。国库援助和贷款的付款国还需在签署职务授予 treaty_payment，贷款双方都要有。model 可引用本地模型编号，连接只从本机解析。各席共用 decision-seat-play 及本地主持规程。",
   government:"executive 最多一名人事审批者，parliament 或 council 需 chamber_size。人事变更的提案人须显式设置 proposer。参与审批的职位填写 approval_weight，集体制按法定过半。parties 为议会构成，席额按匿名任期登记，不直接开放组织席。",
   trade:"links 是单向，反向另填，capacity 为每月运输量，freight 为单位本币运费，tariff 为目的地本币单位关税，delay 为月份。agreements 引用连接两国的路线与从 1 开始的经济月序。",

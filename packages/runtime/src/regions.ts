@@ -17,7 +17,7 @@ const task = z.strictObject({
   independent: z.boolean().optional(), pending: ids.optional(),
 });
 export const regionalRosterSchema = z.array(z.strictObject({
-  id, name: text, country: id, areas: ids, slots: z.array(slot).length(5), tasks: z.array(task).min(1),
+  id, name: text, country: id, areas: ids, slots: z.array(slot), tasks: z.array(task),
 })).min(1);
 export type RegionalRoster = z.output<typeof regionalRosterSchema>;
 export type RegionalTask = RegionalRoster[number]["tasks"][number];
@@ -38,19 +38,19 @@ export function registerRegions(config: CampaignSettings, world: CanonicalWorldS
   const responsibilities = new Set<string>();
   const grants = new Map<string,string>();
   for (const r of regions) {
-    valid(!regionsSeen.has(r.id) && r.areas.length && r.slots.filter(s => s.rank === "standing").length === 3,
-      "大区重复、地域为空或未按 3+2 登记名额");
+    valid(!regionsSeen.has(r.id) && r.areas.length,
+      "大区重复或地域为空");
     regionsSeen.add(r.id);
     for (const area of r.areas) {
       const key = JSON.stringify([r.country, area]);
       const jurisdiction = world.politics?.jurisdictions[area];
-      valid(!areas.has(key) && (jurisdiction ? jurisdiction.country === r.country : world.nodes[area]?.country_id === r.country),
+      valid(!areas.has(key) && (jurisdiction ? jurisdiction.country === r.country : world.nodes[area]?.country_id === r.country || !!world.overlay?.stat_regions[area]?.province_ids.some(tile=>world.overlay?.province_controls[tile]?.controller_id===r.country)),
         "省州或地区节点重复、越境或不存在 " + area);
       areas.add(key);
     }
     for (const s of r.slots) {
       valid(!s.seat_id.startsWith("actor:") && !s.seat_id.startsWith("government:") &&
-        !seats.some(x => x.seat_id === s.seat_id) && r.tasks.some(t => t.eligible.includes(s.seat_id)),
+        !seats.some(x => x.seat_id === s.seat_id) && (!r.tasks.length || r.tasks.some(t => t.eligible.includes(s.seat_id))),
         "重名、占用法定席位或无代表范围 " + s.seat_id);
       seats.push({ seat_id: s.seat_id, tier: 1, actor_ids: [], mandate_ids: [], offline_behavior: s.offline_behavior });
       scopes.push({ seat_id: s.seat_id, scope_id: s.seat_id, owned_actor_ids: [], intel_channels: [],

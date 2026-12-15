@@ -26,7 +26,7 @@ export function mapFixture() {
   for (const [id, country, province] of [["A-West", "A", 1], ["A-East", "A", 5], ["B", "B", 2], ["C", "C", 3]]) {
     world.market_zones[id] = zone(id, { steel: 1 }, country);
     world.nodes[id] = { ...node(id, id, country), province_id: province };
-    world.overlay.province_controls[province] = { owner_id: country, controller_id: country, market_zone_id: id, stat_region_id: null };
+    world.overlay.province_controls[province] = { controller_id: country, market_zone_id: id, stat_region_id: null };
   }
   world.actors.carrier = actor("carrier", "A-West", { country_id: "A", cash: 50,
     inventory: { steel: 3 }, trading_inventory: { steel: 2 }, isolated_reserves: { steel: 1 } });
