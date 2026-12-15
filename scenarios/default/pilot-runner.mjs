@@ -1154,7 +1154,7 @@ async function main() {
         code: "ERR_STALE_ROUND",
       });
       const pending = round.states.filter(s => s.status === "pending");
-      if (!round.frozen && !values["allow-offline-defaults"] && pending.length >= Math.min(2, round.states.length) && pending.length) {
+      if (!round.frozen && !values["allow-offline-defaults"] && pending.length >= (world.chronology ? 1 : Math.min(2, round.states.length)) && pending.length) {
         await publishTerminalState("pilot_paused");
         throw new Error(`正式收单暂停冻结：${pending.length}/${round.states.length} 席未交单。可在截止前续跑未交单席，或由主持确认按缺省结算。`);
       }
@@ -1166,7 +1166,17 @@ async function main() {
       return personnelNotes(head.snapshot,head.sim_date,runtime.worksPayments(host,"main"));
     }
     const mailRoster = allActivitySeats;
+    const originalGoals=new Map(mailRoster.map(s=>[s.id,s.objective]));
     async function runTurn(q) {
+      const current=runtime.worldView(host,"main").snapshot.chronology;
+      if(current){
+        for(const seat of new Set([...mailRoster,...capacitySeats])){
+          const relations=current.relations.filter(r=>[r.a,r.b].includes(seat.country)&&(!r.visible||r.visible[seat.country]<=current.at));
+          seat.objective=originalGoals.get(seat.id)??"";
+          if(relations.length)seat.objective+=" 本席相关关系（剧本设定）"+JSON.stringify(relations.map(({a,b,type,directional})=>({a,b,type,directional})))+
+            "。请独立决定财政措施，并在理由中表明是否愿意停火、是否提出或接受赔偿与领土安排。可明确拒绝，未签署的表态不会自动生效。";
+        }
+      }
       const allocation = await desk.schedule();
       const participating = seat => !regionalIds.has(seat.id) || allocation?.active.includes(seat.id);
       const agentSeats = capacitySeats.filter(participating);
@@ -1381,6 +1391,7 @@ async function main() {
         `[pilot] R${q}/${startingTick + rounds}: decision round done (submitted=${submittedCount}/${agentSeats.length}, failed=${failedAfterRetryCount})\n`,
       );
 
+      if(!roundFrozen)policy.interrupt("before-freeze");
       if (!roundFrozen) await gm.call("freeze_round", { branch: "main", close_deferred: true, close_absent: true });
       const frozenInput = await gm.call("get_frozen_submissions", { branch: "main" });
       const headNode = await gm.call("query_world_slice", { branch: "main" });

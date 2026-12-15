@@ -1,5 +1,10 @@
-import { agreementEntry, checkAgreement, enactedAgreements, partyEntry, sameAuthority, treatyAuthority, treatyView } from "./diplomacy.js";
-import { agreementTermsSchema } from "./trade-agreement-schema.js";
+import {historyAt} from "./history/lookup.js";
+import {dispatch,publishDispatches,readDispatches} from "./history/receipts.js";
+import {HistoryWorkspace} from "./history/workspace.js";
+import {advance} from "./history/advance.js";
+import type {Plan,RecordInput} from "./history/schema.js";
+import {enactedAgreements} from "./diplomacy.js";
+import {TradeWorkspace} from "./trade-workspace.js";
 import { readHandover, retainHandover, sealNode, verifyNode, observe, type Handover, type IndependentNode } from "./independent-node.js";
 import { activeSettlementVersions, archiveResult, clearTrials, loadTrial, matchesArchivedResult, stageTrial, nodePeriod, savePeriod } from "./node-archive.js";
 import { statSync } from "node:fs";
@@ -118,10 +123,6 @@ function decisionItems(decision: DecisionSubmission, archive: ArchivedDecisions,
       }));
     return { intent, ruling: safeRuling, facts: results };
   });
-}
-
-function nextEconomicMonth(world: Pick<CanonicalWorldSnapshot, "tick" | "economy_month">) {
-  return (world.economy_month ?? world.tick * 3) + 1;
 }
 
 function intersectVisibility(issued: VisibilityScope, current: VisibilityScope): VisibilityScope {
@@ -333,6 +334,8 @@ function validateDecision(decision: DecisionSubmission): void {
 
 export class CampaignRuntime {
   readonly #store: CampaignStore;
+  readonly #trade: TradeWorkspace;
+  readonly #events: HistoryWorkspace;
   readonly #clock: () => Date;
   readonly #communication: Communications;
   readonly #government: GovernmentWorkspace;
@@ -350,6 +353,24 @@ export class CampaignRuntime {
     private readonly mapSubstrate?: MountedMapSubstrate, options: { separateSessions?: boolean } = {}) {
     validateMeasurements(legacyMeasurements);
     this.#store = new CampaignStore(path, options.separateSessions);
+    this.#trade = new TradeWorkspace(this.#store, {
+      mustHead: branch => this.#mustHead(branch),
+      publishedNode: audience => this.#publishedNode(audience),
+      economicWindow: node => this.#economicWindow(node),
+      binding: (branch, seat) => this.#communication.binding(branch, seat),
+      liveBinding: binding => this.#liveBinding(binding),
+      mailWindow: branch => this.#mailWindow(branch),
+      politicalWindow: branch => this.#politicalWindow(branch),
+      now: () => this.#now(),
+    });
+    this.#events = new HistoryWorkspace(this.#store, {
+      mustHead: branch => this.#mustHead(branch),
+      readAncestor: (branch,key) => this.#readAncestor(branch,key),
+      plan: branch => this.#plan(branch),
+      economicWindow: base => this.#economicWindow(base),
+      carry: (base,branch,key,world) => this.#carry(base,branch,key,undefined,undefined,world),
+      now: () => this.#now(),
+    });
     if (path === ":memory:") this.#saveIdentity = newToken();
     else {
       const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
@@ -468,9 +489,9 @@ export class CampaignRuntime {
       .map(row => ({ seat: String(row.seat), scope: String(row.scope_json) }));
   }
 
-  #carry(base: TimelineNode, branch: Id, key: string, result?: TurnPreview, delta?: import("@worldsim/core").TopologyDelta) {
+  #carry(base: TimelineNode, branch: Id, key: string, result?: TurnPreview, delta?: import("@worldsim/core").TopologyDelta, historical?:TimelineNode["snapshot"]) {
     this.#store.carryMap(base.node_hash, key, delta);
-    const settled = result?.snapshot;
+    const settled = result?.snapshot??historical;
     const previous = this.#handover(base, branch);
     const settings = this.#store.settings();
     const agreements = settled ? [...settled.trade_agreements ?? []] : this.#effectiveTradeAgreements(base, branch);
@@ -604,7 +625,7 @@ export class CampaignRuntime {
     return this.#store.transaction(() => {
       const role = this.#authenticateRoot(token, ["host", "spectator"]);
       const node = this.#mustHead(branch);
-      if (role === "spectator" && (!this.#store.settings().spectators_enabled || node.snapshot.support || node.snapshot.monetary || node.snapshot.waterborne ||
+      if (role === "spectator" && (!this.#store.settings().spectators_enabled || node.snapshot.chronology || node.snapshot.support || node.snapshot.monetary || node.snapshot.waterborne ||
         node.snapshot.trade_agreements?.length || Object.values(node.snapshot.government?.countries ?? {}).some(g => g.directives) ||
         Object.values(node.snapshot.military_forces).some(force => force.formation))) throw new RuntimeError("ERR_SCOPE");
       return node;
@@ -2220,61 +2241,10 @@ export class CampaignRuntime {
       return { window: this.#mailWindow(branch) ?? null, recipients };
   }
 
-  #agreementAuthority(node: TimelineNode, seat: Id, country: Id, terms?: TradeAgreementTerms) {
-    return treatyAuthority(node,this.#store.settings(node),seat,country,terms);
-  }
-
-  #checkAgreement(head: TimelineNode, branch: Id, parties: {seat:Id;country:Id}[], terms:TradeAgreementTerms) {
-    const previous = terms.replaces ? this.#effectiveTradeAgreements(head,branch).find(r=>r.agreement_id === terms.replaces) : undefined;
-    if (previous && (!previous.signatures?.length || !parties.every(p=>previous.signatures?.some(s=>
-        s.country === p.country && s.seat === p.seat)))) throw new RuntimeError("ERR_SCOPE");
-    const { first,months } = this.#economicWindow(head);
-    checkAgreement(head.snapshot,terms,nextEconomicMonth(head.snapshot)+(first ?? months+1)-1,previous);
-  }
-
   proposeTradeAgreement(token: string, requestId: Id, recipient: Id, terms: TradeAgreementTerms) {
     return this.#withSeat(token, binding => {
-      const proposer = bindingAudience(binding);
       requireId(requestId);
-      if (!agreementTermsSchema.safeParse(terms).success) throw new RuntimeError("ERR_INVALID_INPUT");
-      const other = this.#communication.binding(proposer.branch, recipient);
-      if (!other || !this.#liveBinding(other) || recipient === proposer.seat) throw new RuntimeError("ERR_SCOPE");
-      const head = this.#mustHead(proposer.branch);
-      const published = this.#publishedNode(proposer);
-      const [from,to] = terms.countries;
-      if (!published || !this.#agreementAuthority(published,proposer.seat,from,terms) ||
-        !this.#agreementAuthority(head,proposer.seat,from,terms) || !this.#agreementAuthority(head,recipient,to)) {
-        throw new RuntimeError("ERR_SCOPE");
-      }
-      const month = nextEconomicMonth(published.snapshot);
-      const agreementId = "agreement/" + digest([proposer.branch, proposer.participant, requestId]);
-      const parties = [
-        { seat: proposer.seat, participant: proposer.participant, country: from },
-        { seat: recipient, participant: bindingAudience(other).participant, country: to },
-      ];
-      const content = canonicalizeJson(terms);
-      const audience = canonicalizeJson(parties);
-      const existing = this.#store.row("SELECT * FROM trade_agreements WHERE agreement_id=?", agreementId);
-      if (existing) {
-        if (existing.terms !== content || existing.parties !== audience) throw new RuntimeError("ERR_WORKFLOW");
-        return partyEntry(agreementEntry(existing, month));
-      }
-      const phase = this.#mailWindow(proposer.branch);
-      if (!phase || phase.id.startsWith("consult/") || phase.base !== head.node_hash) throw new RuntimeError("ERR_STALE_ROUND");
-      this.#checkAgreement(head,proposer.branch,parties,terms);
-      this.#store.run("INSERT INTO trade_agreements VALUES(?,?,?,?,?,?,'[]',NULL)", agreementId, proposer.branch,
-        phase.id, phase.base, audience, content);
-      return partyEntry(agreementEntry(this.#store.row("SELECT * FROM trade_agreements WHERE agreement_id=?", agreementId)!, month));
-    });
-  }
-
-  #currentSignatures(head:TimelineNode, entry:ReturnType<typeof agreementEntry>) {
-    return entry.parties.flatMap(p=>{
-      const binding = this.#communication.binding(entry.branch,p.seat);
-      if (!binding || !this.#liveBinding(binding) || bindingAudience(binding).participant !== p.participant) return [];
-      const authority = this.#agreementAuthority(head,p.seat,p.country,entry.terms);
-      const signed = authority && entry.approvals.find(a=>sameAuthority(a,authority) && a.epoch === binding.session_epoch);
-      return signed ? [signed] : [];
+      return this.#trade.propose(binding, requestId, recipient, terms);
     });
   }
 
@@ -2284,85 +2254,18 @@ export class CampaignRuntime {
       const audience = role === "seat" ? bindingAudience(this.#branchBinding(token, branch)) : undefined;
       const head = this.#mustHead(branch);
       const node = hash ? this.#ledgerContext(token,branch,hash).node : audience ? this.#publishedNode(audience) : head;
-      if (!node) return [];
-      const current = node.node_hash === head.node_hash;
-      const month = nextEconomicMonth(node.snapshot);
-      const mayRead = (s:{seat:Id;country:Id;office?:Id}) => {
-        if (!audience || s.seat !== audience.seat) return false;
-        const now = this.#agreementAuthority(head,s.seat,s.country);
-        return !!now && (!s.office || s.office === now.office) && !!this.#agreementAuthority(node,s.seat,s.country);
-      };
-      const live = current ? enactedAgreements(this.#store,head,branch,true) :
-        readHandover(this.#store,node)?.agreements ?? node.snapshot.trade_agreements ?? [];
-      const entries = this.#store.rows("SELECT * FROM trade_agreements WHERE branch=? ORDER BY agreement_id",branch)
-        .map(row=>agreementEntry(row,month));
-      const written = new Map(entries.map(e=>[e.agreement_id,e]));
-      const settled = live.flatMap(row=>{
-        const signed = written.get(row.agreement_id);
-        const privileged = role === "host" || !!row.signatures?.some(mayRead) || (!row.signatures && !!signed &&
-          signed.parties.some(p=>p.participant === audience?.participant && mayRead(p)));
-        const view = treatyView(row,month,privileged);
-        return view ? [{...(role === "host" && signed),...view}] : [];
-      });
-      // 草案不随分叉或继任转交，不向第三席公布已签人数。
-      const drafts = current && role !== "spectator" ? entries.filter(e=>!e.signed_at && e.terms.through_month >= month &&
-        (e.terms.replaces ? live.some(r=>r.agreement_id === e.terms.replaces) : e.terms.from_month >= month) &&
-        this.#store.hasAncestor(head.node_hash,e.base_node_hash) &&
-        (role === "host" || e.parties.some(p=>p.participant === audience?.participant && mayRead(p))))
-        .map(e=>{
-          const approvals = this.#currentSignatures(head,e);
-          const current = {...e,approvals,status:approvals.length === 2 ? "awaiting_gm" : "awaiting_parties"};
-          if (role === "host") return current;
-          const party = e.parties.find(p=>p.seat === audience!.seat);
-          return {...partyEntry(current),can_sign:!!party && !approvals.some(s=>s.seat === party.seat) &&
-            !!this.#mailWindow(branch) && !this.#politicalWindow(branch) &&
-            !!this.#agreementAuthority(head,party.seat,party.country,e.terms)};
-        }) : [];
-      return [...settled,...drafts];
+      return this.#trade.list(role, audience, head, node, branch);
     });
   }
 
   signTradeAgreement(token: string, id: Id) {
-    return this.#withSeat(token, binding => {
-      const target = bindingAudience(binding);
-      const row = this.#store.row("SELECT * FROM trade_agreements WHERE agreement_id=? AND branch=?", id, target.branch);
-      if (!row) throw new RuntimeError("ERR_SCOPE");
-      const head = this.#mustHead(target.branch);
-      const published = this.#publishedNode(target);
-      const month = published && nextEconomicMonth(published.snapshot);
-      const entry = agreementEntry(row,month);
-      const party = entry.parties.find(p => p.seat === target.seat && p.participant === target.participant);
-      const signature = party && published && this.#agreementAuthority(published,party.seat,party.country,entry.terms);
-      const current = party && this.#agreementAuthority(head,party.seat,party.country,entry.terms);
-      if (!signature || !current || !sameAuthority(signature,current)) throw new RuntimeError("ERR_SCOPE");
-      if (!this.#store.hasAncestor(head.node_hash,entry.base_node_hash)) throw new RuntimeError("ERR_STALE_ROUND");
-      if (entry.signed_at || entry.approvals.some(a=>sameAuthority(a,current) && a.epoch === binding.session_epoch)) return partyEntry(entry);
-      if (this.#politicalWindow(target.branch) || !this.#mailWindow(target.branch)) throw new RuntimeError("ERR_STALE_ROUND");
-      this.#checkAgreement(head,target.branch,entry.parties,entry.terms);
-      const approvals = [...entry.approvals.filter(a=>a.country !== current.country),{
-        ...current, epoch:Number(binding.session_epoch),at:this.#now(),
-      }];
-      this.#store.run("UPDATE trade_agreements SET approvals=? WHERE agreement_id=?", canonicalizeJson(approvals), id);
-      return partyEntry(agreementEntry({ ...row, approvals: canonicalizeJson(approvals) }, month));
-    });
+    return this.#withSeat(token, binding => this.#trade.sign(binding, id));
   }
 
   approveTradeAgreement(host: string, id: Id) {
     return this.#store.transaction(() => {
       this.#host(host);
-      const row = this.#store.row("SELECT * FROM trade_agreements WHERE agreement_id=?", id);
-      if (!row) throw new RuntimeError("ERR_SCOPE");
-      const head = this.#mustHead(String(row.branch));
-      const month = nextEconomicMonth(head.snapshot);
-      const entry = agreementEntry(row, month);
-      if (entry.signed_at) return entry;
-      if (this.#store.currentRound(entry.branch)?.frozen_at || !this.#store.hasAncestor(head.node_hash,entry.base_node_hash) ||
-        this.#currentSignatures(head,entry).length !== 2) throw new RuntimeError("ERR_REVIEW_REQUIRED");
-      this.#checkAgreement(head,entry.branch,entry.parties,entry.terms);
-      const signed_at = this.#now();
-      this.#store.run("UPDATE trade_agreements SET signed_at=? WHERE agreement_id=?", signed_at, id);
-      this.#store.run("INSERT INTO trade_enactments VALUES(?,?)", id, head.node_hash);
-      return agreementEntry({ ...row, signed_at }, month);
+      return this.#trade.approve(id);
     });
   }
 
@@ -3984,6 +3887,8 @@ export class CampaignRuntime {
           review_digest: adjudication.review_digest, ruling, receipts });
       }
       this.#carry(head, branch, nodeHash, preview);
+      const settled = this.#store.lookupNode(nodeHash)!;
+      const issued = dispatch(head,settled,[],preview.scheduled_payments??[]);
       this.#store.run("INSERT INTO factual_receipts VALUES(?, 'host', ?)", nodeHash,
         canonicalizeJson({ node_hash: nodeHash, turn: bundle.turn, archive_version: 2 }));
       for (const submission of submissions) {
@@ -4001,12 +3906,14 @@ export class CampaignRuntime {
         const receipt: SeatReceipt = {
           ...(settlements.length ? { settlements } : {}),
           ...(failure ? { submission_failure: json<SeatAttemptFailure>(failure, "failure_json") } : {}),
+          ...issued.get(seat),
           node_hash: nodeHash, turn: bundle.turn, submission_status: submission.decision.submission_status,
           facts, decisions: decisionItems(submission.decision, { bundle, submissions }, preview.receipts, facts),
           period: { from: head.sim_date, through: endOfPeriod(simDate), published_at: simDate,
             months: (preview.months ?? []).map(row => endOfPeriod(row.date).slice(0, 7)) },
         };
         this.#store.run("INSERT INTO factual_receipts VALUES(?, ?, ?)", nodeHash, seatAudience(seat), canonicalizeJson(receipt));
+        issued.delete(seat);
         const binding = this.#communication.binding(branch, seat);
         const briefed = binding && this.#liveBinding(binding) ? this.#notice(binding, roundId) : undefined;
         const handover = binding && this.#liveBinding(binding) && this.#communication.inbox(bindingAudience(binding)).some(message =>
@@ -4020,6 +3927,7 @@ export class CampaignRuntime {
               packet: this.#packet(node, { branch, base_node_hash: nodeHash, turn: node.snapshot.tick }, seat) } });
         }
       }
+      publishDispatches(this.#store,settled,issued);
       if (this.#store.run("UPDATE branches SET head_hash=? WHERE branch=? AND head_hash=? AND epoch=?",
         nodeHash, branch, head.node_hash, Number(round.epoch)) !== 1) throw new RuntimeError("ERR_STALE_ROUND");
       this.#store.run("UPDATE round_preparations SET state='committed' WHERE round_id=?", roundId);
@@ -4270,6 +4178,48 @@ export class CampaignRuntime {
     });
   }
 
+  signHistory(token:string,event:Plan["events"][number]){
+    return this.#withSeat(token,b=>this.#events.documents.signHistory(b,event));
+  }
+
+  documents(host:string,branch:string){
+    this.#host(host);
+    return this.#events.documents.documents(branch);
+  }
+
+  seatDocuments(token:string){
+    return this.#withSeat(token,b=>this.#events.documents.seatDocuments(b));
+  }
+
+  seatEvents(token:string){
+    return this.#withSeat(token,b=>{
+      const head=this.#mustHead(String(b.branch));
+      const country=politicalSeats(head).find(s=>s.seat.seat_id===b.seat)?.country;
+      if(!country)throw new RuntimeError("ERR_SCOPE");
+      return readDispatches(this.#store,head,String(b.seat),country);
+    });
+  }
+
+  async previewHistory(host:string,plan:Plan){
+    this.#host(host);
+    return this.#events.previewHistory(plan);
+  }
+
+  async commitHistory(host:string,plan:Plan,approval:string){
+    this.#host(host);
+    return this.#events.commitHistory(plan,approval);
+  }
+
+  historyAt(host:string,branch:string,at:string,tile:number){
+    this.#host(host);
+    return historyAt(this.#store,this.#mustHead(branch),at,tile);
+  }
+
+  readHistory(host:string,branch:string,at:string,country?:string){
+    this.#host(host);
+    return this.#events.readHistory(branch,at,country);
+  }
+
   async replay(host: string, branch: Id): Promise<readonly { node_hash: string; state_hash: string }[]> {
     const { stages, baseTopology } = this.#store.transaction(() => {
       this.#host(host);
@@ -4317,6 +4267,13 @@ export class CampaignRuntime {
         result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
         continue;
       }
+      const trace=json<{history?:RecordInput}>(archived,"replay_input_json").history;
+      if(trace){
+        const t=await advance(snapshot,trace,topology);
+        if(t.summary.state!==node.state_hash||canonicalizeJson(t.archive)!==archived.preview_json||digest(node.snapshot)!==node.state_hash)
+          throw new Error("事件重放不符");
+        snapshot=t.world;result.push({node_hash:node.node_hash,state_hash:node.state_hash}); continue;
+      }
       const input = json<SettlementInput>(archived, "replay_input_json");
       if (mapDeltas.length && canonicalizeJson(input.substrate ?? null) !==
         canonicalizeJson(mapDeltas.reduce((value, delta) => mergeMapTopology(value, delta), input.substrate) ?? null)) {
@@ -4336,14 +4293,15 @@ export class CampaignRuntime {
   chronicle(host: string, nodeHash: string): unknown {
     return this.#store.transaction(() => {
       this.#host(host);
-      const node = this.#store.row("SELECT bundle_json,created_at FROM timeline_nodes WHERE node_hash=?", nodeHash);
+      const node = this.#store.row("SELECT bundle_json,replay_input_json,preview_json,created_at FROM timeline_nodes WHERE node_hash=?", nodeHash);
       if (!node) throw new RuntimeError("ERR_SCOPE");
       const facts = this.#store.rows("SELECT audience,receipt_json FROM factual_receipts WHERE node_hash=? ORDER BY audience", nodeHash);
       const government = this.#store.row(`SELECT d.change_json,d.draft_id,d.version,c.digest FROM government_changes c JOIN government_drafts d
         ON d.draft_id=c.draft_id AND d.version=c.version WHERE c.node_hash=?`, nodeHash);
       const amended = this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", nodeHash);
       const map = this.#mapWorkspace.change(nodeHash);
-      return { node_hash: nodeHash, ...(government ? { government_change: json(government, "change_json"),
+      const history=node.replay_input_json&&JSON.parse(String(node.replay_input_json)).history;
+      return { node_hash: nodeHash,...(history?{history,actual:json(node,"preview_json")}:{}), ...(government ? { government_change: json(government, "change_json"),
         government_approval: { draft_id: government.draft_id, version: government.version, digest: government.digest } } : {}),
         ...(map ? { map_change: map } : {}),
         ...(amended ? { amendment: json(amended, "amendment_json") } : {}), created_at: node.created_at, archive: node.bundle_json ? json(node, "bundle_json") : null,

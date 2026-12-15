@@ -44,7 +44,7 @@ export function pilotOptions(values) {
   const gmMode = offline ? "hybrid" : values.reviewer ?? "human";
   if (!["human", "llm", "hybrid"].includes(gmMode)) throw new Error("--reviewer 须为 human、llm 或 hybrid");
   const interruptAt = values["mock-interrupt"];
-  if (interruptAt && (!values["mock-llm"] || !["after-commit", "after-summary", "after-receipt",
+  if (interruptAt && (!values["mock-llm"] || !["before-freeze","after-commit", "after-summary", "after-receipt",
     "after-government", "before-review"].includes(interruptAt))) throw new Error("中断测试仅适用于离线替身及已知检查点");
   return { interruptReceipt: interruptAt === "after-receipt", enabled, fixture, support, regional, personnel, verifiedDeputy, pressure, office, roster, offline, gmMode, live: enabled && !offline, actor: offline ? "offline-fixture" : values["gm-actor"] ?? "GM",
     interrupt(at) {

@@ -41,6 +41,10 @@ export class CampaignStore {
     this.#session = attachSession(this.#db, filename, separate);
     this.#db.exec(`
       PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS event_documents(
+       branch TEXT,doc TEXT,body TEXT NOT NULL,PRIMARY KEY(branch,doc));
+      CREATE TABLE IF NOT EXISTS event_signatures(
+       branch TEXT, doc TEXT, country TEXT, signature TEXT NOT NULL, PRIMARY KEY(branch,doc,country));
       PRAGMA busy_timeout = 5000;
 
 

@@ -1,3 +1,4 @@
+import {eventSchema,historyPlan,instant} from "./history/schema.js";
 import { directiveQuery } from "./directive-schema.js";
 import { formationQuerySchema, formationExportSchema, formationChangeSchema, formationCommitSchema } from "./formation-schema.js";
 import { regionalPlanSchema } from "./regions.js";
@@ -104,6 +105,14 @@ const govPosition = z.strictObject({ branch, country: id.optional(), node_hash: 
 const govRef = z.strictObject({ draft_id: id, version: z.number().int().positive() });
 
 export const operations: Readonly<Record<string, Operation>> = {
+  gm_list_documents: operation(gm,"查询各版原文、有效签名及待签方",true,atBranch,(r,t,a)=>r.documents(t,a.branch)),
+  seat_list_documents: operation(seat,"查询本国参与的待审协议与缺签方",true,noArgs,(r,t)=>r.seatDocuments(t)),
+  seat_read_events: operation(seat,"读取本国已送达的事件通知",true,noArgs,(r,t)=>r.seatEvents(t)),
+  sign_history: operation(seat,"本人签署完整协议版本",false,eventSchema,(r,t,a)=>r.signHistory(t,a)),
+  gm_preview_history: operation(gm,"按时刻预览事件与到期结算，base 为分支头摘要",true,historyPlan,(r,t,a)=>r.previewHistory(t,a)),
+  gm_commit_history: operation(gm,"按预览摘要提交事件并保存当前时刻",false,historyPlan.extend({digest:hash}),(r,t,{digest,...a})=>r.commitHistory(t,a,digest)),
+  gm_history_at: operation(gm,"查指定时刻地块实控、州首府归集、行政主张、有效关系与待付款",true,z.strictObject({branch,at:instant,tile:z.int().positive()}),(r,t,a)=>r.historyAt(t,a.branch,a.at,a.tile)),
+  gm_read_history: operation(gm,"按时刻和获知方查询事件",true,z.strictObject({branch,at:instant,country:id.optional()}),(r,t,a)=>r.readHistory(t,a.branch,a.at,a.country)),
   round_status: operation(all, "读取当前分支和收单状态", true, atBranch, (r, t, a) => r.roundStatus(t, a.branch)),
   query_map: operation(all, "读取当前凭证获准的地图叠层、市场、通道和军力", true, atBranch, (r, t, a) => r.mapView(t, a.branch)),
   gm_map_summary: operation(gm, "汇总节点上的国家、市场区和地图缺陷", true, mapSummarySchema, (r, t, a) => r.mapSummary(t, a)),
