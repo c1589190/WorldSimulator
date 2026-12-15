@@ -198,6 +198,15 @@ test("MCP 改判、同刻排序、分支、拒绝伪造原单及独立节点迟�
   altered.events[2].title = "校订";
   await assert.rejects(gm.call("gm_commit_history", { ...altered, digest: trial.digest }));
   const saved = await gm.call("gm_commit_history", { ...plan, digest: trial.digest });
+  const log=await gm.call("gm_operation_log",{after:0});
+  assert.deepEqual(log.map(row=>row.status),["ERR_SCOPE","ok","ERR_STALE_DRAFT","ok"]);
+  assert.equal(log.at(-1).node_hash,saved.node_hash);
+  assert.equal(log[1].approval,trial.digest);
+  assert.equal(log.at(-1).approval,trial.digest);
+  assert.equal(JSON.stringify(log).includes("校订"),false);
+  assert.equal(JSON.stringify(log).includes(h),false);
+  assert.deepEqual((await gm.call("gm_operation_log",{after:2,limit:1}))[0],log[2]);
+  assert.throws(()=>rt.operationLog(rt.grantSpectator(h),0,5));
   assert.equal(rt.chronicle(h, saved.node_hash).actual.results.length, 3);
   assert.deepEqual(
     (await gm.call("gm_read_history", { branch: "main", at: date })).map((x) => x.id),

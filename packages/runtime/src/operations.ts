@@ -111,6 +111,9 @@ export const operations: Readonly<Record<string, Operation>> = {
   sign_history: operation(seat,"本人签署完整协议版本",false,eventSchema,(r,t,a)=>r.signHistory(t,a)),
   gm_preview_history: operation(gm,"按时刻预览事件与到期结算，base 为分支头摘要",true,historyPlan,(r,t,a)=>r.previewHistory(t,a)),
   gm_commit_history: operation(gm,"按预览摘要提交事件并保存当前时刻",false,historyPlan.extend({digest:hash}),(r,t,{digest,...a})=>r.commitHistory(t,a,digest)),
+  gm_operation_log: operation(gm,"按序号查询脱敏操作日志，包含预览、发布、授权失败、输入摘要和节点引用",true,
+    z.strictObject({after:z.int().nonnegative().default(0),limit:z.int().min(1).max(200).default(50)}),
+    (r,t,a)=>r.operationLog(t,a.after,a.limit)),
   gm_history_at: operation(gm,"查指定时刻地块实控、州首府归集、行政主张、有效关系与待付款",true,z.strictObject({branch,at:instant,tile:z.int().positive()}),(r,t,a)=>r.historyAt(t,a.branch,a.at,a.tile)),
   gm_read_history: operation(gm,"按时刻和获知方查询事件",true,z.strictObject({branch,at:instant,country:id.optional()}),(r,t,a)=>r.readHistory(t,a.branch,a.at,a.country)),
   round_status: operation(all, "读取当前分支和收单状态", true, atBranch, (r, t, a) => r.roundStatus(t, a.branch)),
@@ -524,6 +527,12 @@ export function invokeOperation(
 ): unknown {
   const role = runtime.credentialRole(token);
   const op = Object.hasOwn(operations, name) ? operations[name] : undefined;
-  if (!op?.roles.includes(role)) throw new RuntimeError("ERR_SCOPE");
-  return op.invoke(runtime, token, input, context);
+  if (!op) throw new RuntimeError("ERR_SCOPE");
+  const run=()=>{
+    if(!op.roles.includes(role))throw new RuntimeError("ERR_SCOPE");
+    return op.invoke(runtime,token,input,context);
+  };
+  if(!op.readOnly || !op.roles.includes(role) || name.startsWith("gm_preview_") ||
+      name==="simulate_turn" || name==="verify_replay") return runtime.auditOperation(token,name,input,run);
+  return run();
 }

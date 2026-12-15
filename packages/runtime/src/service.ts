@@ -1,3 +1,4 @@
+import {auditOperation,initializeAudit,queryAudit} from "./operation-audit.js";
 import {idPattern,validateMeasurements,requireId,uniqueIds,validateSettings,validateDecision} from "./input-validation.js";
 import {decisionItems,type ArchivedDecisions} from "./decision-projection.js";
 import {historyAt} from "./history/lookup.js";
@@ -162,6 +163,7 @@ export class CampaignRuntime {
     private readonly mapSubstrate?: MountedMapSubstrate, options: { separateSessions?: boolean } = {}) {
     validateMeasurements(legacyMeasurements);
     this.#store = new CampaignStore(path, options.separateSessions);
+    initializeAudit(this.#store);
     this.#trade = new TradeWorkspace(this.#store, {
       mustHead: branch => this.#mustHead(branch),
       publishedNode: audience => this.#publishedNode(audience),
@@ -439,6 +441,17 @@ export class CampaignRuntime {
         Object.values(node.snapshot.military_forces).some(force => force.formation))) throw new RuntimeError("ERR_SCOPE");
       return node;
     });
+  }
+
+  auditOperation(token:string,operation:string,input:unknown,run:()=>unknown) {
+    const role=this.credentialRole(token);
+    const binding=role==="seat"?this.#store.row("SELECT seat,branch FROM seat_operator_bindings WHERE token_hash=?",tokenHash(token)):undefined;
+    return auditOperation(this.#store,{role,...(binding&&{seat:String(binding.seat),branch:String(binding.branch)})},operation,input,run);
+  }
+
+  operationLog(host:string,after:number,limit:number) {
+    this.#host(host);
+    return queryAudit(this.#store,after,limit);
   }
 
   credentialRole(token: string): "host" | "spectator" | "seat" {
