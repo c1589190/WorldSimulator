@@ -38,3 +38,7 @@ service.ts 共 5,447 行。事件发布直接写 timeline_nodes，签署和签�
 ### 第一轮完整门禁
 
 typecheck、build、default verify、default baseline、OpenSpec 严格验证均通过，测试 429/429，十二个月 anomalies 为空，最大 SFC 误差 2.384185791015625e-7。付款待办现在保存签署机关，期中节点增加 22 字节，结清后终点大小不变。前端和正式剧本副本不扩充。保留前期默认基线、地图和 Agent 接口配套改动作为后端检查点。
+
+### 运行时整理
+
+检查点 7567af8 保存空间、编制、授权和结算底座，4d2e1df 保存历史、外交及工具，ad797d1 补旧记录和指南。继续将输入校验、裁定的分席展示和离线重放分别放入 input-validation.ts、decision-projection.ts、timeline-replay.ts。服务从 5,447 行减至 5,015 行，仍有多轮编排与通信等职责。迁移时漏导出活动校验共用的 idPattern 和计量校验，已修复。运行时、编制和外交测试 35 项通过，迁出重放入口后原试局副本 3 节点重放通过。

@@ -1,22 +1,23 @@
+import {idPattern,validateMeasurements,requireId,uniqueIds,validateSettings,validateDecision} from "./input-validation.js";
+import {decisionItems,type ArchivedDecisions} from "./decision-projection.js";
 import {historyAt} from "./history/lookup.js";
 import {dispatch,publishDispatches,readDispatches} from "./history/receipts.js";
 import {HistoryWorkspace} from "./history/workspace.js";
-import {advance} from "./history/advance.js";
-import type {Plan,RecordInput} from "./history/schema.js";
+import {replayTimeline} from "./timeline-replay.js";
+import type {Plan} from "./history/schema.js";
 import {enactedAgreements} from "./diplomacy.js";
 import {TradeWorkspace} from "./trade-workspace.js";
 import { readHandover, retainHandover, sealNode, verifyNode, observe, type Handover, type IndependentNode } from "./independent-node.js";
-import { activeSettlementVersions, archiveResult, clearTrials, loadTrial, matchesArchivedResult, stageTrial, nodePeriod, savePeriod } from "./node-archive.js";
+import { activeSettlementVersions, archiveResult, clearTrials, loadTrial, stageTrial, nodePeriod, savePeriod } from "./node-archive.js";
 import { statSync } from "node:fs";
 import {
   activeAppointment, applyGovernmentChange, applyOpeningAmendment, canonicalizeJson, CommandGate, CommandRejection, ConservationError, compactWorld, copyWorld,
-  mergeMapTopology, personnelHistory, politicalCaseStatus, staffingReport, simulateTurn, strategicCapacity,
+  personnelHistory, politicalCaseStatus, staffingReport, simulateTurn, strategicCapacity,
   type CanonicalWorldSnapshot, type GovernmentChange, type OpeningAmendment, type CapacityReport, type CommandContext, type CommandReceipt, type Id, type LogisticsResult, type MapEditChange, type TurnOptions, type TurnPreview, type WorldCommand,
   type EffectiveTradeAgreement, type TradeAgreementTerms,
-  DependencyError, dependencyOrder,
 } from "@worldsim/core";
 import type {
-  AdjudicationInput, AtlasDecisionItem, AtlasSeat, AtlasTimeline, AtlasView, BriefingPacket, CampaignSettings, DecisionSubmission, FrozenSubmission, OperatorType, QueryView,
+  AdjudicationInput, AtlasSeat, AtlasTimeline, AtlasView, BriefingPacket, CampaignSettings, DecisionSubmission, FrozenSubmission, OperatorType, QueryView,
   FormalOffer, NarrativeReport, RoundAnchor, RoundStatus, ScenarioEvent, SeatArchive, SeatOperatorBinding, SeatReceipt, TimelineNode, TimelineSummary,
   DeliveryDraft, GovernmentDisclosure, PoliticalIdentity, RoundPreparation, SeatMessage, TurnBundle, TurnPreviewResult, TurnRules, WorkbenchLedger, WorkbenchMap, WorkbenchMeasurements,
   SeatAttemptFailure, SeatCapabilities, SeatLetter, SeatMailSignal, SeatQuestion, SeatQuestionInput, SeatQuestionResolution,
@@ -30,7 +31,7 @@ import { validateBundle } from "./adjudication.js";
 import { priorAllocations, settlementBase, type SettlementInput } from "./allocation-history.js";
 import { AdjudicationDocket, summarizeConfig, type ConfigureAdjudication, type RouteCase } from "./adjudication-docket.js";
 import { AdjudicationReview, type PrepareChecklist, type ConfirmChecklist, type ReviewTurn } from "./adjudication-review.js";
-import { classificationSchema, decisionEffectiveMonth, decisionSubstep, pendingLetter } from "./decision-intent.js";
+import { decisionEffectiveMonth, decisionSubstep, pendingLetter } from "./decision-intent.js";
 import { decisionCommandSchema, structuredCommandAction, structuredFieldIssues, type StructuredDecisionCommand } from "./decision-preflight.js";
 import { createMapProjection, projectTransportLinks } from "./map-projection.js";
 import { freightPage, projectFreight, type FreightQuery } from "./freight-view.js";
@@ -42,7 +43,7 @@ import { directiveHostView, directiveRound, organizationalBriefing, validateDire
 import type { DirectiveQuery } from "./directive-schema.js";
 import { formationView, type FormationQuery } from "./formation-projection.js";
 import type { FormationChange, FormationExportQuery } from "./formation-schema.js";
-import { evaluateFormations, exportFormations, previousFormationReceipt, publishFormations, reviewFormations } from "./formation-workspace.js";
+import { exportFormations, previousFormationReceipt, publishFormations, reviewFormations } from "./formation-workspace.js";
 import { populationRows } from "./population.js";
 import { createBriefing, ErrorProjector, projectFacts, RuntimeError } from "./visibility.js";
 import { CampaignStore, digest, newToken, tokenHash, type Row } from "./store.js";
@@ -58,10 +59,7 @@ import { projectReceiptSummary } from "./receipt-summary.js";
 import { economyAccess, economyAccounts, economyBanks, economyGoods, economyPoint, economyUnits, fxReserve,
   marketLinks, marketPopulation, privateSettlementAccount } from "./economy-projection.js";
 import type { MountedMapSubstrate } from "./map-substrate.js";
-import { MapWorkspace, verifyMapChange, type MapApprovalContext, type MapDraftRef, type MapPosition } from "./map-workspace.js";
-
-const views: readonly QueryView[] = ["accounts", "forces", "logistics", "mandates", "intel", "sna", "map", "capacity"];
-const idPattern = /^[^\s\u0000-\u001f]{1,160}$/u;
+import { MapWorkspace, type MapApprovalContext, type MapDraftRef, type MapPosition } from "./map-workspace.js";
 
 function json<T>(row: Row, key: string): T { return JSON.parse(String(row[key])) as T; }
 function clone<T>(value: T): T {
@@ -79,50 +77,6 @@ function inheritedMaterial({ message }: { message: SeatMessage }) {
   if (!payload.packet?.pending_cases && !payload.packet?.organization) return { message_id, payload };
   const { pending_cases: _cases, organization: _organization, ...packet } = payload.packet;
   return { message_id, payload: { ...payload, packet } };
-}
-
-type ArchivedDecisions = { bundle: TurnBundle; submissions: FrozenSubmission[] };
-
-function publicRulingReason(ruling: ArchivedDecisions["bundle"]["rulings"][number], intent: DecisionSubmission["items"][number]) {
-  if (ruling.outcome === "rejected_unauthorized") return "条款未取得所需授权。";
-  if (ruling.outcome === "political_friction") return "条款因议事或协商条件未满足而未执行。";
-  if (ruling.outcome !== "deferred") return undefined;
-  if (pendingLetter(intent)) return "发信待办，尚无投递凭据。核对往来后用 seat_send_letter 寄发并引用本人已发编号。";
-  if (ruling.authority_basis.startsWith("计划生效月份 ")) {
-    const month = decisionEffectiveMonth(intent);
-    if (month) return `计划生效月份 ${month} 不在本次结算内，请在适用轮次重新确认。`;
-  }
-  if (ruling.authority_basis.startsWith("GM 转译判定当前条款尚无直接对应的引擎命令")) {
-    return "当前条款没有对应的引擎命令。立法事项可查看本席预算提案与议事权限。";
-  }
-  if (ruling.authority_basis.startsWith("一条指令同时生成拨款与采购科目")) {
-    return "条款同时涉及拨款和采购。请分别提交并明确资金来源及前置关系。";
-  }
-  if (intent.conditional) return "本轮未确认条款所需条件，请核对条件和实发资料。";
-  if (intent.depends_on?.length) return "本轮未完成条款所需前置行动。";
-  return "本轮未生成可执行命令，可向主持询问本席条款。";
-}
-
-function decisionItems(decision: DecisionSubmission, archive: ArchivedDecisions, facts: readonly CommandReceipt[],
-  scopedFacts?: SeatReceipt["facts"]): AtlasDecisionItem[] {
-  return decision.items.map(intent => {
-    const ruling = archive.bundle.rulings.find(item => item.source_type === "seat_item" && item.source_ref === intent.item_id &&
-      (item.source_seat_id === undefined || item.source_seat_id === decision.seat_id));
-    if (!ruling) return { intent, facts: [] };
-    const { outcome, quantity_cap, quantity_unit, requested_qty, authority_basis, evidence, condition_resolution } = ruling;
-    const reason = publicRulingReason(ruling, intent);
-    const safeRuling = { outcome, ...(reason ? { reason } : {}), ...(quantity_cap === undefined || scopedFacts && !quantity_unit ? {} : { quantity_cap }),
-      ...(quantity_unit && requested_qty !== undefined ? { requested_qty, quantity_unit } : {}),
-      ...(scopedFacts ? {} : { authority_basis, evidence, ...(condition_resolution ? { condition_resolution } : {}) }) };
-    const commandIds = new Set(ruling.command_ids);
-    const results = scopedFacts?.filter(fact => commandIds.has(fact.cmd_id)) ??
-      facts.filter(fact => commandIds.has(fact.cmd_id) && fact.source_ruling_id === ruling.ruling_id).map(fact => ({
-        cmd_id: fact.cmd_id, status: fact.status, applied_qty: fact.applied_qty, effective_tick: fact.effective_tick,
-        requested_qty: fact.requested_qty, approved_qty: fact.approved_qty,
-        ...(typeof fact.details.good === "string" ? { good_id: fact.details.good } : {}),
-      }));
-    return { intent, ruling: safeRuling, facts: results };
-  });
 }
 
 function intersectVisibility(issued: VisibilityScope, current: VisibilityScope): VisibilityScope {
@@ -182,154 +136,9 @@ function formalOffer(row: Row): FormalOffer {
     proposal: String(row.proposal), response: row.response as FormalOffer["response"] };
 }
 
-function requireId(id: unknown): asserts id is Id {
-  if (typeof id !== "string" || !idPattern.test(id)) throw new RuntimeError("ERR_INVALID_INPUT");
-}
-
-function uniqueIds(ids: readonly unknown[]): void {
-  for (const id of ids) requireId(id);
-  if (new Set(ids).size !== ids.length) throw new RuntimeError("ERR_INVALID_INPUT");
-}
-
-function validateMeasurements(measurements?: WorkbenchMeasurements) {
-  if (measurements === undefined) return;
-  if (!measurements || typeof measurements !== "object" || Array.isArray(measurements)) throw new RuntimeError("ERR_INVALID_INPUT");
-  const { good_units, account_currency, transport_load_unit } = measurements;
-  if (good_units !== undefined && (!good_units || typeof good_units !== "object" || Array.isArray(good_units))) {
-    throw new RuntimeError("ERR_INVALID_INPUT");
-  }
-  for (const unit of [account_currency, transport_load_unit, ...Object.values(good_units ?? {})]) {
-    if (unit === undefined) continue;
-    if (typeof unit !== "string" || !unit.trim() || unit.length > 60) throw new RuntimeError("ERR_INVALID_INPUT");
-  }
-}
-
-function validateSettings(settings: CampaignSettings, world: CanonicalWorldSnapshot): void {
-  if (settings.identity_policy !== undefined && settings.identity_policy !== "person") throw new RuntimeError("ERR_INVALID_INPUT");
-  validateMeasurements(settings.measurements);
-  if (settings.economy_rules_version !== undefined) {
-    requireId(settings.economy_rules_version);
-    if ((settings.economy_rules_version === "fixed-v1" && (settings.months_per_turn ?? 3) !== 3) ||
-        (world.economy_month !== undefined && settings.economy_rules_version !== "dynamic-market-v2")) {
-      throw new RuntimeError("ERR_INVALID_INPUT", "经济规则与月度经济设置冲突");
-    }
-  }
-  if (settings.months_per_turn !== undefined && ![1, 2, 3].includes(settings.months_per_turn)) {
-    throw new RuntimeError("ERR_INVALID_INPUT");
-  }
-  uniqueIds(settings.seats.map(seat => seat.seat_id));
-  uniqueIds(settings.scopes.map(scope => scope.scope_id));
-  uniqueIds(settings.scopes.map(scope => scope.seat_id));
-  if (typeof settings.spectators_enabled !== "boolean" || settings.seats.length !== settings.scopes.length) {
-    throw new RuntimeError("ERR_INVALID_INPUT");
-  }
-  for (const seat of settings.seats) {
-    uniqueIds(seat.actor_ids);
-    uniqueIds(seat.mandate_ids);
-    if (![0, 1, 2].includes(seat.tier) || (seat.offline_behavior !== undefined &&
-      !["hold", "caretaker", "defer"].includes(seat.offline_behavior))) throw new RuntimeError("ERR_INVALID_INPUT");
-    for (const actor of seat.actor_ids) {
-      if (!Object.hasOwn(world.actors, actor)) throw new RuntimeError("ERR_INVALID_INPUT");
-    }
-    for (const id of seat.mandate_ids) {
-      if (!Object.hasOwn(world.mandates, id) || !seat.actor_ids.includes(world.mandates[id]!.agent_id)) {
-        throw new RuntimeError("ERR_INVALID_INPUT");
-      }
-    }
-    const scope = settings.scopes.find(item => item.seat_id === seat.seat_id);
-    if (!scope) throw new RuntimeError("ERR_INVALID_INPUT");
-    uniqueIds(scope.owned_actor_ids);
-    uniqueIds(scope.intel_channels.map(channel => channel.channel_id));
-    uniqueIds(scope.allowed_query_views);
-    if (scope.allowed_query_views.some(view => !views.includes(view)) ||
-      scope.owned_actor_ids.some(id => !Object.hasOwn(world.actors, id)) ||
-      scope.visible_province_ids?.some(id => !Number.isSafeInteger(id) || id < 0)) throw new RuntimeError("ERR_INVALID_INPUT");
-    for (const channel of scope.intel_channels) {
-      if (!Number.isSafeInteger(channel.delay_turns) || channel.delay_turns < 0 ||
-        !channel.source.trim() || !Number.isFinite(channel.confidence) || channel.confidence < 0 || channel.confidence > 1 ||
-        !["exact", "bounded_band", "qualitative"].includes(channel.noise_model) ||
-        (channel.noise_model === "bounded_band" && (channel.target_scope.kind === "passage" ||
-          !Number.isFinite(channel.band_width) || channel.band_width! <= 0))) throw new RuntimeError("ERR_INVALID_INPUT");
-      const target = channel.target_scope;
-      if (target.kind === "inventory") {
-        if (!Object.hasOwn(world.actors, target.actor_id) || !Object.hasOwn(world.commodities, target.good_id)) {
-          throw new RuntimeError("ERR_INVALID_INPUT");
-        }
-      } else if (!Object.hasOwn(world.transport_links, target.link_id) ||
-        (target.kind !== "passage" && (target.kind !== "traffic" || !Object.hasOwn(world.commodities, target.good_id)))) {
-        throw new RuntimeError("ERR_INVALID_INPUT");
-      }
-    }
-  }
-}
-
 function anchor(row: Row): RoundAnchor {
   return { branch: String(row.branch), base_node_hash: String(row.base_hash), turn: Number(row.turn),
     ...(row.round_id === undefined ? {} : { round_id: String(row.round_id) }) };
-}
-
-function validateDecision(decision: DecisionSubmission): void {
-  if (!decision || typeof decision !== "object") throw new RuntimeError("ERR_INVALID_INPUT");
-  requireId(decision.seat_id);
-  requireId(decision.submission_id);
-  requireId(decision.branch);
-  if (!Array.isArray(decision.items) || decision.items.length > 200 || !Number.isSafeInteger(decision.turn) ||
-    typeof decision.base_node_hash !== "string" ||
-    (decision.submission_status !== "submitted" && decision.submission_status !== "abstained") ||
-    (decision.submission_status === "abstained") !== (decision.items.length === 0) ||
-    (decision.rationale !== undefined && (typeof decision.rationale !== "string" || decision.rationale.length > 8000)) ||
-    Object.keys(decision).some(key => !["seat_id", "submission_id", "branch", "turn", "base_node_hash",
-      "submission_status", "items", "rationale", "model_source", "round_id", "political_identity"].includes(key))) throw new RuntimeError("ERR_INVALID_INPUT");
-  const model = decision.model_source;
-  if (model !== undefined) {
-    if (!model || typeof model !== "object" ||
-      Object.keys(model).some(key => !["requested_model", "reported_model", "request_id", "message_ids", "memory_version", "prompt_version", "skill_uses"].includes(key))) {
-      throw new RuntimeError("ERR_INVALID_INPUT");
-    }
-    requireId(model.requested_model);
-    if (model.reported_model !== undefined) requireId(model.reported_model);
-    if (model.request_id !== undefined) requireId(model.request_id);
-    if (model.message_ids !== undefined) uniqueIds(model.message_ids);
-    if (model.memory_version !== undefined) requireId(model.memory_version);
-    if (model.prompt_version !== undefined) requireId(model.prompt_version);
-  }
-  uniqueIds(decision.items.map(item => item?.item_id));
-  for (const item of decision.items) {
-    if (typeof item.raw_order !== "string" || !item.raw_order.trim() || item.raw_order.length > 8000 ||
-      (item.mode_hint !== undefined && !["strict", "best_effort"].includes(item.mode_hint)) ||
-      Object.keys(item).some(key => !["item_id", "raw_order", "mode_hint", "conditional", "structured",
-        "effective_month", "depends_on", "execution", "carried_from", "intent", "directive", "sent_letter_id"].includes(key)) ||
-      (item.sent_letter_id !== undefined && (typeof item.sent_letter_id !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(item.sent_letter_id) ||
-        item.directive || item.conditional || item.structured || item.effective_month || item.depends_on || item.execution ||
-        (item.intent && (item.intent.kind !== "stance" || (item.intent.target_id && item.intent.target_id !== item.sent_letter_id))))) ||
-      (item.directive !== undefined && !item.directive) ||
-      (item.intent !== undefined && !classificationSchema.safeParse(item.intent).success) ||
-      (item.execution !== undefined && item.execution !== "independent" && item.execution !== "atomic") ||
-      (item.structured !== undefined && !decisionCommandSchema.safeParse(item.structured).success) ||
-      (item.effective_month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/u.test(item.effective_month)) ||
-      (item.depends_on !== undefined && (!Array.isArray(item.depends_on) || !item.depends_on.length ||
-        item.depends_on.length > 20 || new Set(item.depends_on).size !== item.depends_on.length ||
-        item.depends_on.some((id: Id) => !idPattern.test(id))))) {
-      throw new RuntimeError("ERR_INVALID_INPUT");
-    }
-    if (item.conditional === undefined) continue;
-    const condition = item.conditional;
-    if (!condition || typeof condition !== "object" ||
-      !["known_intel", "formal_response", "objective_event"].includes(condition.trigger_basis) ||
-      !["on_freeze", "pre_stage1", "post_stage4"].includes(condition.eval_point) ||
-      ["triggered", "accepted", "rejected"].includes(condition.default_if_unresolved) ||
-      Object.keys(condition).some(key => !["trigger_basis", "condition_target", "eval_point", "default_if_unresolved"].includes(key))) {
-      throw new RuntimeError("ERR_INVALID_INPUT");
-    }
-    requireId(condition.condition_target);
-    requireId(condition.default_if_unresolved);
-  }
-  try {
-    dependencyOrder(decision.items, item => item.item_id, item => item.depends_on);
-  } catch (error) {
-    if (error instanceof DependencyError) throw new RuntimeError("ERR_INVALID_INPUT", error.message);
-    throw error;
-  }
 }
 
 export class CampaignRuntime {
@@ -4221,73 +4030,8 @@ export class CampaignRuntime {
   }
 
   async replay(host: string, branch: Id): Promise<readonly { node_hash: string; state_hash: string }[]> {
-    const { stages, baseTopology } = this.#store.transaction(() => {
-      this.#host(host);
-      const stages = this.#store.ancestors(this.#mustHead(branch).node_hash).reverse().map(node => ({
-        node, archived: this.#store.row("SELECT replay_input_json,preview_json FROM timeline_nodes WHERE node_hash=?", node.node_hash)!,
-        amendment: this.#store.row("SELECT amendment_json FROM preparation_amendments WHERE node_hash=?", node.node_hash),
-        government: this.#store.row(`SELECT d.change_json,p.period_start FROM government_changes c JOIN government_drafts d
-          ON d.draft_id=c.draft_id AND d.version=c.version LEFT JOIN node_periods p ON p.node_hash=c.node_hash WHERE c.node_hash=?`, node.node_hash),
-        map: this.#mapWorkspace.change(node.node_hash),
-      }));
-      return { stages, baseTopology: this.#store.settings().topology };
-    });
-    const opening = stages[0]!.node;
-    let snapshot = opening.snapshot;
-    let topology = baseTopology;
-    const mapDeltas: NonNullable<(typeof stages)[number]["map"]>["topology_delta"][] = [];
-    if (digest(snapshot) !== opening.state_hash) throw new Error("期初快照摘要不一致");
-    const result = [{ node_hash: opening.node_hash, state_hash: opening.state_hash }];
-    for (const { node, archived, amendment, government, map } of stages.slice(1)) {
-      if (map) {
-        if (map.topology_delta.provinces.length || map.topology_delta.railways.length) {
-          topology = mergeMapTopology(topology, map.topology_delta);
-          mapDeltas.push(map.topology_delta);
-        }
-        snapshot = verifyMapChange(snapshot, node, map, topology);
-        result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
-        continue;
-      }
-      if (amendment || government) {
-        if (government) snapshot = applyGovernmentChange(snapshot, json(government, "change_json"),
-          government.period_start ? String(government.period_start) : null);
-        else {
-          const record = json<OpeningAmendment | { kind: "formation"; change: FormationChange }>(amendment!, "amendment_json");
-          if (record.kind === "formation") {
-            const result = evaluateFormations(snapshot, record.change, node.sim_date);
-            if (!result.snapshot || record.change.base_node_hash !== node.parent_node_hash || record.change.branch !== node.branch) {
-              throw new Error("编制修订重放失败 " + node.node_hash);
-            }
-            snapshot = result.snapshot;
-          } else snapshot = applyOpeningAmendment(snapshot, record);
-        }
-        if (digest(snapshot) !== node.state_hash || canonicalizeJson(snapshot) !== canonicalizeJson(node.snapshot)) {
-          throw new Error("期初修订重放摘要不一致 " + node.node_hash);
-        }
-        result.push({ node_hash: node.node_hash, state_hash: node.state_hash });
-        continue;
-      }
-      const trace=json<{history?:RecordInput}>(archived,"replay_input_json").history;
-      if(trace){
-        const t=await advance(snapshot,trace,topology);
-        if(t.summary.state!==node.state_hash||canonicalizeJson(t.archive)!==archived.preview_json||digest(node.snapshot)!==node.state_hash)
-          throw new Error("事件重放不符");
-        snapshot=t.world;result.push({node_hash:node.node_hash,state_hash:node.state_hash}); continue;
-      }
-      const input = json<SettlementInput>(archived, "replay_input_json");
-      if (mapDeltas.length && canonicalizeJson(input.substrate ?? null) !==
-        canonicalizeJson(mapDeltas.reduce((value, delta) => mergeMapTopology(value, delta), input.substrate) ?? null)) {
-        throw new Error("回合归档缺少祖先地图拓扑 " + node.node_hash);
-      }
-      // 未声明版本的旧档沿用原有口径，不能用今日规则重写历史节点。
-      const replayed = await simulateTurn(settlementBase(snapshot, input),
-        { allocation_version: 1, pool_accounting_version: 1, sovereign_accounting_version: 1, fiscal_terms_version: 1, ...input });
-      if (replayed.state_hash !== node.state_hash || !matchesArchivedResult(replayed, String(archived.preview_json)) ||
-        canonicalizeJson(replayed.snapshot) !== canonicalizeJson(node.snapshot)) throw new Error("离线重放与节点不一致 " + node.node_hash);
-      snapshot = replayed.snapshot;
-      result.push({ node_hash: node.node_hash, state_hash: replayed.state_hash });
-    }
-    return result;
+    this.#host(host);
+    return replayTimeline(this.#store,this.#mapWorkspace,this.#mustHead(branch).node_hash);
   }
 
   chronicle(host: string, nodeHash: string): unknown {
