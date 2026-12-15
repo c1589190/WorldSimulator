@@ -67,3 +67,10 @@
 GM 可用 `gm_operation_log` 查询本库操作，默认读取前 50 条。可用 `{"after":42,"limit":100}` 从序号 42 之后读取。approval 可关联签署文档、试算与发布摘要，node_hash 可关联发布节点或试算基点。失败用状态码和请求摘要定位，具体输入由操作者在原会话核实。普通只读查询不逐条记录。日志覆盖通过统一 HTTP/MCP 分发入口的写操作、预览和权限拒绝，内部直接调用由各领域凭据核查。无效令牌在鉴权入口即被拒绝。
 
 操作日志的 at 是机器时间，历史事件的 at 是剧本时间。日志未写入世界节点。出现 audit_write_failed 时先核对节点与实发回执，不能仅因缺日志再次付款。联机状态、模型超时和失败阶段另见试局私有目录中的 seat-attempts.jsonl 与 seat-request-metrics.jsonl。
+
+### 追溯一项决策
+
+1. 从主持的 `gm_operation_log` 找到 `simulate_turn` 的 `approval`。返回 `validation` 表示校验退回，`fault` 表示试算故障。两者均不能发布。无有效试算摘要时，从原请求与失败记录查错。
+2. 在 `gm_execution_log` 传入对应的 `bundle_digest`，默认每页 50 条，最大 200 条。用最后一条的 `sequence` 作为下一页的 `after`。核对 `ruling_digest`、`command_digest` 和 `phase`。无命令的条款保留裁定结果，命令与回执字段为空。状态 `no_receipt` 表示缺少回执，不能推定已办。每次成功试算均留记录，不能把多次试算累加为实付。
+3. 只统计 `commit`，按 `node_hash` 用 `read_chronicle` 回查实际命令、原单和结算回执。执行日志与试算、发布各自使用同一事务。原数据库仍保留已有档案，独立节点不携带旧局操作日志。历史事件单独按前文的 `gm_read_history` 和 `read_chronicle` 查询。
+4. 新试局的 `seat-request-metrics.jsonl` 中，`role=gm` 与 `phase=translation` 表示模型裁定请求，`phase=summary` 表示代管摘要。模型请求完成不表示裁定有效。核对轮次、请求编号和实际审批记录，避免把失败重试算作多次执行。

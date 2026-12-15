@@ -9,7 +9,7 @@ WorldSimulator 是面向多国政经沙盘推演的全栈系统，融合**确定
 
 - [packages/core](./packages/core)：纯确定性经济、财政、关税、市场、物流、社会再生产、政府编制、议会选举与地图编辑内核（零 I/O）。
 - [packages/runtime](./packages/runtime)：SQLite 不可变时间线、分支与节点、三权分账、GM 整备投递与常规活动轮运行时、HTTP/WS 与 MCP 服务。
-- [packages/decision-agent](./packages/decision-agent)：模型决策代理工具循环、常规活动轮、OOC 反馈、GM 指令转译官（`hybrid|llm|deterministic`）、双协议客户端（`/v1/responses` SSE + `/v1/chat/completions`）与 `prompt_cache_key` 前缀缓存。
+- [packages/decision-agent](./packages/decision-agent)：模型决策代理工具循环、常规活动轮、OOC 反馈、GM 结构化裁定与模型审核（真实局默认 `llm`）、双协议客户端（`/v1/responses` SSE + `/v1/chat/completions`）与 `prompt_cache_key` 前缀缓存。
 - [packages/map-importer](./packages/map-importer)：HOI4 规范地图底板离线编译器。
 - [apps/workbench](./apps/workbench)：Vite + TypeScript 地图工作台（法定归属/实控/市场区/价格热力图层、国家 6 分节经济图表与单位下钻、市场区检视窗与只读 Agent 上下文查看器）。
 - [scenarios/default](./scenarios/default)：1936 统一默认剧本及方案 A 一键多代理编排器（[pilot-runner.mjs](./scenarios/default/pilot-runner.mjs)）。
@@ -45,7 +45,7 @@ npm run scenario:default:pilot -- \
   --dir .local/pilot-1936 \
   --quarters 4 \
   --include-political-seats major \
-  --gm-mode hybrid \
+  --gm-mode llm \
   --serve --port 4140
 ```
 

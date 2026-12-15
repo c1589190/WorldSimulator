@@ -22,8 +22,17 @@
 1. **常规活动轮（可选，`--activity-round` 默认开启）**：行政席与受邀政治席发言/私信交互，关闭时自动转发至收件箱。
 2. **GM 整备与投递**：`gm_prepare_round` → `gm_lock_round_base` → 审签投递简报与上轮回执 → `gm_open_intake`。
 3. **决策代理工具调用与交单**：各 AI 行政席并行为本轮思考，通过受限只读工具查询本国经济/财政/市场与读写个人工作区笔记，最终提交 `DecisionSubmission`（连接中断、限流或超时可按原步数重试一次）。
-4. **冻结、GM 转译与引擎试跑发布**：`freeze_round` → `adjudicateFrozenRound`（先匹配确定性规则命令如 `SetPolicyRate`/`SetTariff`/`SetTaxRates`/`UpdateBudgetLine`，其余交 LLM 转译并记录未映射项至 `unmapped-orders.jsonl`）→ 若单条校验报错则自动剥离并记为暂缓 → `simulate_turn` → `commit_turn` → `verify_replay` 重放一致校验。
+4. **冻结、主持裁定与发布**。用 `freeze_round` 固定原单。DM 审核结构化请求或组织命令，`simulate_turn` 试算，核对结果后用 `commit_turn` 提交同一摘要，最后用 `verify_replay` 复核。试算失败时保留原单，禁止程序自行删减命令后发布。
 5. **代管更新与 OOC 反馈**：生成 6 国 GM 节点更新，收集 `post_turn` OOC 反馈（`ooc-feedback.jsonl`），最后写出汇总报告 `pilot-report.md`。
+
+### 谁决定原文的含义
+
+DM 与 GM 在本指南中指同一主持角色。国家席的请求与主持裁定分开留存。程序读取原文供展示、引用和复核。所有否定、例外、时限和外交意图均由 Agent 判断。原文中出现百分比、键值或 `CMD_JSON` 不会产生执行命令。
+
+- **DM 给出结构化调用**。主持助手从 `get_frozen_submissions` 取得原单、摘要和实发授权，逐项审核 DM 提交的 `rulings` 与 `commands`，核对来源、权限和参数，再将完整 `bundle` 交给 `simulate_turn`。已有席位 `structured` 的条款在模型主持模式下也需 DM 明确批准原参数。模型回复应含 `mapped:true`、`outcome:"approved"` 和 `authority_basis`，不重复写命令。缺漏、重复、换参或退回均不执行。
+- **DM 只给出文字**。由接手的主持助手读懂裁定，对照可用工具和目标权限，写出同一套结构化调用。比如 DM 裁定“德国只将公司利润税率升至 10%，其他税率不变”，助手填写 `SetTaxRates`，只给 `payload` 填 `{"corporate_profit_tax":0.1}`。授权编号、作用对象和生效时点取自本局，裁定引用原单。若含义不明就退回澄清。禁止将文字直接传入执行接口。自动方案 A 中模型也可直接审阅纯文字原单并形成候选调用。
+- **程序检查**。显式 `intent.kind` 为 `maintain` 或 `stance` 时不得附执行命令。生效月用 `effective_month`，临时上限用 `duration_months`。待寄信用 `pending_letter:true`，已寄信用本人本期 `sent_letter_id`。空白字段不会从文字补写。已批准的意图仍须通过委托、前置关系、库存、余额、守恒等检查。涉及战斗、关系或辖地的事实用[历史工具](reviews/chronology.md)分别预览和发布。
+- **查证**。在 `gm_operation_log` 查请求摘要、失败状态与耗时，按试算返回的 `bundle_digest` 查 `gm_execution_log`。该日志每条命令一行，无命令的裁定也保留一行。仅 `phase=commit` 表示已发布。实际效果还要看 `status` 和回执。按 `after` 游标分页，编号仅存摘要，不存原文、模型密钥或命令参数。具体理由回查主持裁定档。历史库不会补造旧日志。
 
 ---
 
@@ -66,7 +75,7 @@ npm run scenario:default:pilot -- \
   --countries DE,GB,FR,US,SU,IT,PL,CS,ES,AT \
   --include-political-seats major \
   --max-political-per-country 2 \
-  --gm-mode hybrid \
+  --gm-mode llm \
   --concurrency 4 \
   --serve --port 4140
 ```
@@ -113,8 +122,8 @@ npm run scenario:default:pilot -- \
 | `--countries <ISO列表>` | 全部 10 行政国 | 逗号分隔过滤参演的 AI 行政国，如 `DE,GB,FR,US` |
 | `--llm-config <JSON路径>` | `.local/llm.json` | 选择供应商连接和模型配置文件 |
 | `--profiles <JSON路径>` | `llm.json` 的 `profiles_file` | 临时替换分席模型、协议及连接覆写映射 |
-| `--gm-mode` | `hybrid` | GM 裁定转译策略：`hybrid`（先规则再模型）/ `llm` / `deterministic` |
-| `--gm-model <模型>` | `WORLDSIM_GM_MODEL`、`gm_model` 或默认模型 | 覆盖 GM 转译官与代管摘要所用的模型 |
+| `--gm-mode` | 真实局 `llm`，离线替身 `hybrid` | `llm` 由模型审核结构化请求并处理文字。显式 `hybrid` 直接装配授权匹配的结构化条款，文字交模型。`deterministic` 仅校验显式字段，未裁定的文字暂缓，不能用于验证模型主持 |
+| `--gm-model <模型>` | `WORLDSIM_GM_MODEL`、`gm_model` 或默认模型 | 覆盖 GM 裁定模型与代管摘要所用的模型 |
 | `--api-format` / `--gm-api-format` | `auto`（mock 下默认 `chat_completions`） | 全局或主持协议覆写，可用值见[多协议路由](#多协议路由) |
 | `--stream <true\|false>` | 自动（`responses` 默认 `true`） | 全局是否开启 SSE 流式 |
 | `--economy-version` | `dynamic-market-v2` | 经济结算版本：`dynamic-market-v2` 或 `fixed-v1` |
@@ -284,7 +293,7 @@ npm run gm:mcp -- --runtime http://127.0.0.1:4140/mcp --credentials .local/su-re
 npm run scenario:default:pilot -- --personnel-trial --reviewer llm --gm-actor Codex \
   --dir .local/trial-a --run-id trial-a --rounds 1 --months-per-turn 1 \
   --profiles scenarios/default/personnel-trial-profiles.example.json --gm-model deepseek-flash \
-  --gm-mode hybrid --timeout-ms 420000 --mail-tail-ms 3000 --no-ooc-feedback \
+  --gm-mode llm --timeout-ms 420000 --mail-tail-ms 3000 --no-ooc-feedback \
   --activity-max-tool-steps 2 --max-tool-steps 3 --concurrency 3
 ```
 

@@ -2,18 +2,18 @@
 
 ## Purpose
 
-规范方案 A 的默认多代理自动化编排器运行契约，涵盖决策前常规活动轮、分席模型与协议路由、Prompt 前缀缓存、GM 自动转译与只读工作台挂起，以及无轮询里程碑等待机制。
+规范方案 A 的默认多代理自动化编排器运行契约，涵盖决策前常规活动轮、分席模型与协议路由、Prompt 前缀缓存、GM 模型裁定与只读工作台挂起，以及无轮询里程碑等待机制。
 
 ## Requirements
 
 ### Requirement: 方案 A 端到端自动多代理推演闭环
 
-系统 SHALL 提供单入口命令驱动统一默认剧本开展多回合多代理推演，在单个持久目录下自动协调常规活动轮、决策席简报投递与工具调用、GM 指令转译与试跑发布、无席位国家状态更新以及结算后 OOC 反馈，并支持 `--resume` 断点续跑。
+系统 SHALL 提供单入口命令驱动统一默认剧本开展多回合多代理推演，在单个持久目录下自动协调常规活动轮、决策席简报投递与工具调用、GM 结构化裁定与试跑发布、无席位国家状态更新以及结算后 OOC 反馈，并支持 `--resume` 断点续跑。
 
 #### Scenario: 运行一季度完整多代理闭环并保留产物
 
 - **WHEN** 操作者使用有效配置或 `--mock-llm` 运行 `scenario:default:pilot` 指定国家与季度数
-- **THEN** 运行器 MUST 推进常规活动轮、行政席决策提交、GM 转译与确定性重放校验，并写出 `campaign.sqlite`、`agent-memory.sqlite`、`ooc-feedback.jsonl`、`unmapped-orders.jsonl` 与 `pilot-report.md`
+- **THEN** 运行器 MUST 推进常规活动轮、行政席决策提交、GM 裁定与确定性重放校验，并写出 `campaign.sqlite`、`agent-memory.sqlite`、`ooc-feedback.jsonl`、`unmapped-orders.jsonl` 与 `pilot-report.md`
 
 #### Scenario: 按两个月结算首个决策回合
 
@@ -98,3 +98,10 @@
 
 - **WHEN** 操作者用本次运行编号等候整场推演结束，而目录中已有历史报告
 - **THEN** 主持触发器只认可对应编号的终态，区分暂停与完成。完成信号必须与已写完的报告一致
+
+### Requirement: 真实主持与离线校验明确区分
+方案 A 真实模型局 SHALL 默认使用 llm 模式。主持模型 MUST 对普通结构化执行请求明确批准原参数，对纯文字原单给出结构化裁定。显式 hybrid 模式可直接装配已授权的结构化请求。deterministic 模式 MUST 不解释自然语言。试算失败时运行器 MUST 保留原单，不得自动删减失败命令并发布剩余部分。
+
+#### Scenario: 模型审核返回重复或替换参数
+- **WHEN** 模型对同一结构化条款返回两个批准，或在批准中另附命令
+- **THEN** 该条款 MUST 暂缓，不能选最后一份或执行替换参数

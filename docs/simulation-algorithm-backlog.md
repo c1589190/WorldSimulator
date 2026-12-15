@@ -57,7 +57,7 @@
    - `SetTariff` 扩展可选 `ad_valorem_rate`（`0..2`）与分商品 `goods` 映射，纯从价命令自动清零旧 `unit_tariff` 并补全 `customs_org_id`；`shippingPayments` 与 `SeasonLogistics` 路径成本计算均支持按商品实时计征从价+从量关税并实时入账进口国海关国库；[scenario.mjs](../scenarios/default/scenario.mjs) 为所有国际通道默认绑定进口国 `customs_org_id`。
    - 新增核心命令 `SetTaxRates`（`set_tax_rates`）与 `UpdateBudgetLine`（`update_budget_line`，支持 `monthly_cap: 0` 停用科目），并在 [economy.mjs](../scenarios/default/economy.mjs) 为各国国库授予对应执行授权委托。
 2. **GM 转译与“维持现状”审批**（[gm-translator.ts](../packages/decision-agent/src/gm-translator.ts)）：
-   - 新增 `SetTaxRates`、`UpdateBudgetLine` 与从价/分商品 `SetTariff`（含百分比字符串与确定性 `%` 正则匹配）的 Prompt 契约、规范化与校验。
+   - 新增 `SetTaxRates`、`UpdateBudgetLine` 与从价/分商品 `SetTariff`（仅处理明确提交的结构化税率字段）的 Prompt 契约、规范化与校验。
    - 明确支持“维持现状 / 暂不调整 / 否决”类合法决策以 `mapped: true, outcome: "approved", command_ids: []` 审批入账，不再误记为 `unmapped_orders`。
 
 ---
