@@ -32,7 +32,7 @@ export function auditOperation(
   run: () => unknown,
 ) {
   const start = performance.now();
-  const branch = actor.branch ?? field(input, "branch") ?? field(field(input, "decision"), "branch");
+  const branch = actor.branch ?? field(input, "branch") ?? field(field(input, "bundle"), "branch") ?? field(field(input, "decision"), "branch");
   const safeBranch =
     typeof branch === "string" && store.row("SELECT 1 FROM branches WHERE branch=?", branch) ? branch : null;
   let request: string | null = null;
@@ -71,7 +71,8 @@ export function auditOperation(
     }
   }
   const success = (result: unknown) => {
-    record(field(result, "kind") === "invalid" ? "invalid" : "ok", result);
+    const kind = field(result,"kind");
+    record(kind === "validation" || kind === "fault" || kind === "invalid" ? kind : "ok", result);
     return result;
   };
   const failure = (error: unknown): never => {
