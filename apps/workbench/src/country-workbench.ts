@@ -81,7 +81,7 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
     }
     const overview = text("div", "", "country-stats");
     for (const [label, value] of [
-      ["法定归属", country.territory.length + " 省"], ["战时实控", country.controls.length + " 省"],
+      ["实际控制", country.controls.length + " 省"],
       ["可见部队", String(country.forces.length)], ["市场区", String(country.markets.length)],
     ] as const) {
       const block = text("div", "", "country-stat");
@@ -95,6 +95,7 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
     const summary = text("div");
     summary.id = "country-political-summary";
     panel.replaceChildren(overview, links, summary);
+    if(country.relations.length)panel.append(text("h3","当前关系"),...country.relations.map(item=>text("p",item)));
     if (country.seats.length) {
       const label = text("h3", "本国已登记的决策人");
       panel.append(label);
@@ -107,7 +108,7 @@ export function mountCountryWorkbench(root: HTMLElement, navigation: CountryNavi
   function update(entries: ReadonlyMap<string, CountryEntity>, next: CountryPosition) {
     const previousTab = position?.tab;
     const changedPlace = position?.id !== next.id;
-    const changedNode = position?.node !== next.node;
+    const changedNode = position?.node !== next.node || countries !== entries;
     if (changedPlace || position?.tab !== next.tab) viewport.scrollTop = 0;
     position = next;
     countries = entries;

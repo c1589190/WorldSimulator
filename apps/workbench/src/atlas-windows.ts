@@ -73,6 +73,7 @@ export interface CountryEntity {
   id: string;
   name: string;
   territory: number[];
+  relations: string[];
   controls: number[];
   markets: MapMarket[];
   forces: MapForce[];
@@ -84,14 +85,20 @@ export function countriesFor(scene: AtlasView): Map<string, CountryEntity> {
   function find(id: string) {
     let country = result.get(id);
     if (!country) {
-      country = { id, name: countryName(id), territory: [], controls: [], markets: [], forces: [], seats: [] };
+      country = { id, name: countryName(id), territory: [], relations: [], controls: [], markets: [], forces: [], seats: [] };
       result.set(id, country);
     }
     return country;
   }
   for (const [id, name] of Object.entries(scene.country_names ?? {})) find(id).name = name;
+  for(const {a,b,type,directional} of scene.map.relations??[]){
+    const label=({war:"交战",truce:"停火",peace:"和平",recognize:"承认"} as Record<string,string>)[type]??type;
+    find(a).relations.push(label+(directional?" → ":" · ")+countryName(b));
+    find(b).relations.push(label+(directional?" ← ":" · ")+countryName(a));
+  }
   for (const [id, province] of Object.entries(scene.map.provinces)) {
-    find(province.owner_id).territory.push(Number(id));
+    if (["uncontrolled","unknown"].includes(province.controller_id)) continue;
+    find(province.controller_id).territory.push(Number(id));
     find(province.controller_id).controls.push(Number(id));
   }
   for (const market of Object.values(scene.map.markets)) {

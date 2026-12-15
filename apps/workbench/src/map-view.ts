@@ -570,7 +570,7 @@ export class MapView {
 
   #region(province: number, surface = this.#surface): string | undefined {
     const control = this.#projection?.provinces[String(province)];
-    if (surface === "owner" || surface === "terrain") return control?.owner_id;
+    if (surface === "terrain") return control?.controller_id;
     if (surface === "controller") return control?.controller_id;
     return control?.market_zone_id;
   }
@@ -886,7 +886,7 @@ export class MapView {
         force.anchor[1] - 8 / this.#scale, 24 / this.#scale, 16 / this.#scale);
       return;
     }
-    const ownership = this.#surface === "controller" ? "controller" : "owner";
+    const ownership = "controller";
     const key = JSON.stringify([mode, id, ownership]);
     let geometry = this.#highlightPaths.get(key);
     if (!geometry) {

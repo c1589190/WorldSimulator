@@ -252,6 +252,14 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
       } else digest = result.bundle_digest;
     }
   }));
+  if(isHost)listen(byId("query-history"),"click",()=>run(async()=>{
+    const at=byId<HTMLInputElement>("history-at").value;
+    const country=byId<HTMLInputElement>("history-country").value.trim();
+    const events=await client.call<{at:string;title:string;description:string;changes:unknown[]}[]>("gm_read_history",
+      {branch:client.branch,at:at||"9999-12-31",...(country&&{country})});
+    if(isActive())byId("history-result").replaceChildren(text("p",events.length+" 条记录"),
+      ...events.flatMap(e=>[text("strong",e.at+" · "+e.title),text("p",e.description),text("pre",JSON.stringify(e.changes,null,2))]));
+  }));
   listen(publish, "click", () => run(async () => {
     if (!digest) return;
     const result = await client.call<TimelineNode>("commit_turn", { branch: client.branch, bundle_digest: digest });
@@ -301,6 +309,7 @@ export function mountDashboard(client: RuntimeClient, audience: WorkbenchMap["au
     turnStatus.textContent = "";
     input.value = "";
     forkName.value = "";
+    byId("history-result").replaceChildren();
     forkNode.replaceChildren();
     for (const region of [seatStates, frozen, groups, preview]) region.replaceChildren();
   }

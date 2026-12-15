@@ -46,8 +46,7 @@
       <div class="map-layer-dock">
         <label>地图 <select id="surface" aria-label="地图图层">
           <option value="terrain">地形</option>
-          <option value="owner">法定归属</option>
-          <option value="controller">战时实控</option>
+          <option value="controller">实际控制</option>
           <option value="market">市场区</option>
           <option value="price">价格热力</option>
         </select></label>
@@ -176,6 +175,12 @@
         </div>
         <ul id="seat-states" class="seat-states"></ul>
         <div class="round-actions">
+          <details><summary>历史事件与送达</summary>
+            <label>截至时刻 <input id="history-at" type="datetime-local" step="1"></label>
+            <label>获知方 <input id="history-country" placeholder="留空查看主持记录"></label>
+            <button type="button" id="query-history">查询历史</button>
+            <div id="history-result"></div>
+          </details>
           <label>分叉基点 <select id="fork-node"></select></label>
           <label>新分支 <input id="fork-name" maxlength="160" autocomplete="off" spellcheck="false"></label>
           <button type="button" id="fork-turn">创建分支</button>

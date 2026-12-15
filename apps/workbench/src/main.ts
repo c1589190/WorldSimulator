@@ -522,13 +522,21 @@ function attach(map: MapSubstrate) {
             ["战略区", regions.get(String(province.strategic_region_id))?.name ?? "—"]];
           const actions: OpenAction[] = [];
           if (control) {
-            fields.push(["法定归属", countryName(control.owner_id)], ["战时实控", countryName(control.controller_id)],
-              ["市场区", marketName(control.market_zone_id)]);
-            actions.push({ label: control.owner_id === control.controller_id ? "查看国家" : "查看法定归属国",
-              run: () => openCountry(control.owner_id) });
-            if (control.owner_id !== control.controller_id) actions.push({ label: "查看实控国", run: () => openCountry(control.controller_id) });
+            const cc = control.controller_id;
+            const special = cc==="uncontrolled" ? "无人控制" : cc==="unknown" ? "资料未知" : null;
+            fields.push(["实际控制", special ?? countryName(cc)], ["市场区", marketName(control.market_zone_id)]);
+            if (!special) actions.push({label:"查看实控国",run:()=>openCountry(cc)});
             actions.push({ label: "查看市场", run: () => locate("market", control.market_zone_id) });
             const stat = control.stat_region_id && scene?.map.regions[control.stat_region_id];
+            if (stat && stat.capital) fields.push(["州首府格",String(stat.capital)]);
+            if (stat && stat.capital_basis) fields.push(["首府依据",stat.capital_basis]);
+            if (stat && stat.capital) for(const [metric,entry] of Object.entries(stat.aggregates??{})){
+              const holder=scene?.map.provinces[stat.capital]?.controller_id;
+              if(!holder)continue;
+              const shares={...entry.exceptions};
+              shares[holder]=(shares[holder]??0)+entry.total-Object.values(entry.exceptions).reduce((a,b)=>a+b,0);
+              fields.push([metric,Object.entries(shares).map(([k,v])=>k+" "+v.toLocaleString()).join(" · ")]);
+            }
             if (stat) fields.push(["统计区", stat.name], ["证据级别", { verified: "有文献", estimated: "估计", stylized: "演练设定" }[stat.evidence_level]]);
           }
           showFields(details, geographicName(province.name), fields, actions);
@@ -591,13 +599,12 @@ function attach(map: MapSubstrate) {
       }
     } else if (mode === "country") {
       const country = countries.get(id);
-      const pointed = selection.province && scene?.map.provinces[String(selection.province)];
       const isControl = displayMode === "control";
-      summary = [country?.name ?? countryName(id), isControl ? (pointed && pointed.owner_id !== id ? "占领区" : "战时实控") : "法定归属",
+      summary = [country?.name ?? countryName(id), "实际控制",
         country ? `${isControl ? country.controls.length : country.territory.length} 省 · ${country.markets.length} 市场区` : ""].join(" · ");
     } else if (mode === "province") {
       const province = provinces.get(id);
-      const owner = scene?.map.provinces[id]?.owner_id;
+      const owner = scene?.map.provinces[id]?.controller_id;
       if (province) summary = [placeName(province.id), terrainNames[province.terrain] ?? kinds[province.kind],
         owner ? (countries.get(owner)?.name ?? countryName(owner)) : ""].filter(Boolean).join(" · ");
     } else if (mode === "force") {
