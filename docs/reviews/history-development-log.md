@@ -46,3 +46,10 @@ typecheck、build、default verify、default baseline、OpenSpec 严格验证均
 ### 操作审计
 
 统一分发层新增仅追加的 operation_audit 和主持查询，分席原文、连接凭证与异常详情不写入日志。诊断记录与业务事务隔离，失败也可追溯。MCP 专项测试依次核对越权、预览通过、旧摘要拒绝、发布通过、分页和观战拒绝。凭据仍跟业务事务一起提交。
+
+### 第四批复核
+
+- 900e5fe 后端审计检查点的六项门禁均通过。npm run typecheck、npm test（429 项通过，0 跳过）、npm run build、npm run scenario:default:verify、npm run scenario:default:baseline（12 个月 0 异常，最大 SFC 误差 2.384185791015625e-7）、openspec validate --all --strict（55 项）。
+- chronology.test.mjs 同一组两次交接、三席签署和跨月付款在三种保存方式下均得到相同的两次月结及最终状态。1 月 9 日 09 时、11 时分别导出 6,553,758 与 6,553,895 字节，1 月 15 日 6,553,895 字节，2 月 1 日 7,885,443 字节，三种方式在 3 月 7 日 14 时 20 分均为 7,874,217 字节。按 JSON UTF-8 长度计。复用同一事件输入，无人工重复录入，改变保存时点或更换实例无需改领域代码。
+- 方案 A 离线两轮，使用 --mock-llm --support-fixture delivered，依次在 before-freeze、before-review、after-receipt 中断，原目录 --resume 三次。主持角色共 41 次受审计调用，含五次重放验证、两次冻结、两次试算、两次发布和一次 gm_deliver。4 份提交全部冻结，2 个有裁定包的节点，6 份事实凭据，终点 5 月 1 日。零手工补单、零修库。该计数不含普通只读操作。
+- 真实三国、双国结果见上表。独立剧本生成器和暂停前已存在的浏览器适配分别保存为 f4e6b7f 和 b637e7a，本轮未改界面。后续见[十六国首次交接](1936-campaign-check.md)。
