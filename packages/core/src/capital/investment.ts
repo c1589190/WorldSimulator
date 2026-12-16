@@ -95,9 +95,18 @@ function startInvestment(
     last_scale: 0, last_installed_scale: 0, last_outputs: {}, last_wc_borrowed: 0 };
   delete batch.expansion;
   delete batch.planned_scale;
+  if (world.production_version === 2) {
+    batch.last_shortfall_scale = 0;
+    batch.last_bottleneck = "";
+  }
   for (const binding of batch.labor_bindings) {
     binding.id = id + "/" + binding.id;
-    binding.requested_workers *= quantity / unit.last_installed_scale;
+    if (world.production_version === 2) {
+      // 新设备只继承用工条件，不能复制来源单位已履行的工时与支付。
+      binding.requested_workers *= quantity * unit.line_efficiency / recipe.fund_per_scale / unit.last_installed_scale;
+      binding.approved_workers = binding.contracted_hours = binding.actual_hours_worked = 0;
+      binding.guaranteed_pay = binding.wage_accrued = binding.wage_paid_stage1 = 0;
+    } else binding.requested_workers *= quantity / unit.last_installed_scale;
   }
   let equity = own;
   if (same) transferMoney(world, pop, enterprise, own, "transfer", journal, id);

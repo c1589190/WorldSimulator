@@ -5,7 +5,7 @@ import { type Journal } from "../ledger.js";
 import { amount, QUANTITY_EPSILON, orderedKeys, addAmount, orderedValues } from "../state.js";
 import { inputRetention } from "../rounds.js";
 import { transferMoney, spendableMoney } from "../finance.js";
-import { withdrawInventoryCost } from "../inventory-accounts.js";
+import { productionStock, withdrawInventoryCost } from "../inventory-accounts.js";
 import { type Id } from "../domain.js";
 
 export function updateIndustryResults(world: WorldState, production: readonly UnitProduction[], logistics: SeasonLogistics,
@@ -26,6 +26,8 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
   }
   const outputByOperator = new Map<string, number>();
   const capacityByOperator = new Map<string, number>();
+  const nodeOutput = new Map<string, number>();
+  const nodeCapacity = new Map<string, number>();
   const zoneCapacityByGood = new Map<string, number>();
   for (const row of production) {
     const recipe = world.recipes[world.units[row.id]!.active_recipe_id]!;
@@ -33,6 +35,11 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
       const key = JSON.stringify([row.operator, good]);
       outputByOperator.set(key, (outputByOperator.get(key) ?? 0) + amount(row.outputs, good));
       capacityByOperator.set(key, (capacityByOperator.get(key) ?? 0) + row.installed_scale * coeff);
+      if (world.production_version === 2) {
+        const nodeKey = JSON.stringify([row.operator, world.units[row.id]!.node_id, good]);
+        nodeOutput.set(nodeKey, (nodeOutput.get(nodeKey) ?? 0) + amount(row.outputs, good));
+        nodeCapacity.set(nodeKey, (nodeCapacity.get(nodeKey) ?? 0) + row.installed_scale * coeff);
+      }
       const zoneKey = JSON.stringify([row.zone, good]);
       zoneCapacityByGood.set(zoneKey, (zoneCapacityByGood.get(zoneKey) ?? 0) + row.installed_scale * coeff);
     }
@@ -51,14 +58,24 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
       const capacity = capacityByOperator.get(key) ?? 0;
       const share = output > 0 ? amount(row.outputs, good) / output : capacity > 0 ? row.installed_scale * coefficient / capacity : 0;
       revenue += (sold?.paid ?? 0) * share;
-      const stock = Math.max(0, amount(operator.inventory, good) - inputRetention(world, operator, good));
+      const regional = world.production_version === 2;
+      const onHand = regional ? productionStock(operator, unit.node_id, good) : amount(operator.inventory, good);
+      const stock = Math.max(0, onHand - inputRetention(world, operator, good, regional ? unit.node_id : undefined));
+      let stockShare = share;
+      if (regional) {
+        const nodeKey = JSON.stringify([row.operator, unit.node_id, good]);
+        const localOutput = nodeOutput.get(nodeKey) ?? 0;
+        const localCapacity = nodeCapacity.get(nodeKey) ?? 0;
+        stockShare = localOutput > 0 ? amount(row.outputs, good) / localOutput :
+          localCapacity > 0 ? row.installed_scale * coefficient / localCapacity : 0;
+      }
       const zoneShortfall = Math.max(0, amount(world.market_zones[unit.market_zone_id]?.funded_shortfall ?? {}, good));
       const zoneCap = zoneCapacityByGood.get(JSON.stringify([unit.market_zone_id, good])) ?? 0;
       const zoneCapShare = zoneCap > QUANTITY_EPSILON ? (row.installed_scale * coefficient) / zoneCap : 0;
       const unmetDemand = stock <= QUANTITY_EPSILON ? zoneShortfall * zoneCapShare : 0;
       const baseDemand = sold?.qty ? sold.qty * share : row.scale * coefficient * (stock > 0 ? 0.75 : 1.15);
       const demand = baseDemand + unmetDemand;
-      scales.push(Math.max(0, demand * 1.1 - stock * share * 0.3) / coefficient);
+      scales.push(Math.max(0, demand * 1.1 - stock * stockShare * 0.3) / coefficient);
     }
     const installedAssets = unit.bound_fund_ids.reduce((sum, id) => sum + (world.funds[id]?.capacity ?? 0), 0);
     for (const id of unit.bound_fund_ids) {
@@ -82,7 +99,8 @@ export function updateIndustryResults(world: WorldState, production: readonly Un
         for (const goodId of orderedKeys(upkeepMaterials)) {
           const req = amount(upkeepMaterials, goodId) * fund.capacity;
           if (req <= QUANTITY_EPSILON) continue;
-          const used = Math.min(req, amount(operator.inventory, goodId));
+          const available = world.production_version === 2 ? productionStock(operator, unit.node_id, goodId) : amount(operator.inventory, goodId);
+          const used = Math.min(req, available);
           if (used > QUANTITY_EPSILON) {
             materialCost += withdrawInventoryCost(world, operator, goodId, used, "inventory", unit.node_id);
             addAmount(operator.inventory, goodId, -used);

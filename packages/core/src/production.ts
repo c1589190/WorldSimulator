@@ -6,10 +6,10 @@ import {
 } from "./domain.js";
 import { marketSpendableBudget, originateLoan, payMarketObligation, requirePool, spendableMoney, transferMoney } from "./finance.js";
 import type { Journal } from "./ledger.js";
-import { receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
+import { productionStock, receiveInventory, withdrawInventoryCost } from "./inventory-accounts.js";
 import { marketUnitCurrency, resolveMarketDecree } from "./market-decree.js";
 import { requirePop, resetAllocations } from "./manpower.js";
-import { exchange, liveParityPrice, quantizeMoney } from "./monetary.js";
+import { allocateMinorUnits, exchange, liveParityPrice, quantizeMoney } from "./monetary.js";
 import { compareIds, type WorldState } from "./snapshot.js";
 import { countryCollectiveBargaining } from "./state-economy.js";
 import { scheduledCrewHours } from "./waterborne.js";
@@ -119,13 +119,53 @@ export function reservationWage(world: WorldState, pop: Pop, jobRatio: number, h
   return basket / effectiveHours * (selfCoverage + (1 - selfCoverage) * bargaining);
 }
 
-function plannedRequests(world: WorldState, unit: ProductionUnit, binding: LaborBinding): number {
-  if (!renewalDue(world, binding) || unit.last_scale <= 0) {
+// 先按实物归集，再判断哪些合同到期。一个节点的产出不随用工绑定数重复计入。
+function renewalStocks(world: WorldState) {
+  const totals = new Map<string, { output: number; capacity: number }>();
+  const key = (unit: ProductionUnit, good: Id) => JSON.stringify([
+    unit.operator_id, unit.market_zone_id, unit.node_id, good,
+  ]);
+  for (const unit of orderedValues(world.units)) {
+    if (unit.direct_output_to_org_id !== null) continue;
+    const recipe = requireEntry(world.recipes, unit.active_recipe_id, "生产工艺");
+    const installed = unit.line_state === "ACTIVE" ? installedScale(world, unit, recipe) : 0;
+    for (const good of orderedKeys(recipe.flow_outputs)) {
+      if (world.commodities[good]?.kind !== "flow") continue;
+      const id = key(unit, good);
+      const total = totals.get(id) ?? { output: 0, capacity: 0 };
+      total.output += amount(unit.last_outputs, good);
+      total.capacity += installed * amount(recipe.flow_outputs, good);
+      totals.set(id, total);
+    }
+  }
+  return (unit: ProductionUnit, operator: Actor, self: boolean) => {
+    if (unit.direct_output_to_org_id !== null) return 0;
+    const recipe = world.recipes[unit.active_recipe_id]!;
+    let coverage = 0;
+    for (const good of orderedKeys(recipe.flow_outputs)) {
+      const total = totals.get(key(unit, good));
+      if (!total) continue;
+      const base = self ? total.capacity : total.output;
+      if (base > 0) coverage = Math.max(coverage, productionStock(operator, unit.node_id, good) / base);
+    }
+    return Math.max(0, coverage - Math.max(0, unit.target_stock_periods));
+  };
+}
+
+function plannedRequests(world: WorldState, unit: ProductionUnit, binding: LaborBinding,
+  stocks?: ReturnType<typeof renewalStocks>): number {
+  if (!renewalDue(world, binding) || (!stocks && unit.last_scale <= 0)) {
     return binding.requested_workers;
   }
   const operator = requireEntry(world.actors, unit.operator_id, "经营者");
   const target = Math.max(0, unit.target_stock_periods);
-  if (world.economy_month !== undefined && Boolean(world.state_economy?.[unit.country_id]) && unit.operator_id === binding.pop_id) {
+  const self = world.economy_month !== undefined && Boolean(world.state_economy?.[unit.country_id]) && unit.operator_id === binding.pop_id;
+  if (stocks) {
+    if (self && unit.last_scale <= 0) return binding.requested_workers;
+    const excess = stocks(unit, operator, self);
+    return binding.requested_workers * (self ? Math.max(0.75, 1 - excess * 0.20) : Math.max(0, 1 - excess));
+  }
+  if (self) {
     const recipe = world.recipes[unit.active_recipe_id];
     const baseScale = recipe ? installedScale(world, unit, recipe) : unit.last_scale;
     const overstock = recipe
@@ -222,6 +262,13 @@ function renewalWage(
   return true;
 }
 
+function wageScope(unit: ProductionUnit, binding: LaborBinding): string {
+  return JSON.stringify([unit.operator_id, unit.market_zone_id, unit.node_id, unit.active_recipe_id,
+    unit.wage_regime, unit.credit_pool_id, unit.public_sponsor_org_id, unit.is_public_education, unit.target_project_id,
+    binding.pop_id, binding.priority, binding.skill_tier, binding.is_guaranteed, binding.wage_per_hour,
+    binding.signed_month, binding.contract_months]);
+}
+
 export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?: LaborMarketPolicy): void {
   for (const wage of Object.values(policy?.minimum_wages ?? {})) finiteQuantity(wage, "市场最低工资");
   resetAllocations(world);
@@ -245,6 +292,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
     employable.set(actor.id, available);
   }
 
+  const stocks = policy && world.production_version === 2 ? renewalStocks(world) : undefined;
   const all: Allocation[] = [];
   for (const unit of orderedValues(world.units)) {
     const recipe = requireEntry(world.recipes, unit.active_recipe_id, "生产工艺");
@@ -262,7 +310,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
       binding.wage_paid_stage1 = 0;
       if (!operating) continue;
       const pop = requirePop(world, binding.pop_id);
-      const requested = policy ? plannedRequests(world, unit, binding) : binding.requested_workers;
+      const requested = policy ? plannedRequests(world, unit, binding, stocks) : binding.requested_workers;
       if (!policy || requested > 0) all.push({ unit, binding, pop, bySource: zeroSkills(), requested });
     }
   }
@@ -301,9 +349,10 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
     binding.approved_workers = sumAmounts(bySource);
     binding.contracted_hours = binding.approved_workers * pop.hours_per_worker;
     if (unit.operator_id !== pop.id && binding.contracted_hours > 0) {
-      const group = wages.get(unit.id) ?? [];
+      const scope = world.production_version === 2 ? wageScope(unit, binding) : unit.id;
+      const group = wages.get(scope) ?? [];
       group.push(item);
-      wages.set(unit.id, group);
+      wages.set(scope, group);
     }
   }
 
@@ -327,11 +376,19 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
       shortfall -= transferMoney(world, sponsor, operator, shortfall, "transfer", journal, unit.id);
     }
     if (shortfall > 0 && unit.credit_pool_id && unit.wage_regime === "working_capital") {
-      unit.last_wc_borrowed = originateLoan(world, requirePool(world, unit.credit_pool_id), operator, shortfall,
+      const loan = originateLoan(world, requirePool(world, unit.credit_pool_id), operator, shortfall,
         { workingCapital: true }, journal)?.principal ?? 0;
+      if (world.production_version === 2) {
+        const parts = allocateMinorUnits(world, unitCurr, loan, group.map(item => item.binding.contracted_hours));
+        group.forEach((item, i) => { item.unit.last_wc_borrowed += parts[i]!; });
+      } else unit.last_wc_borrowed = loan;
     }
-    const ratio = Math.min(1, Math.max(0, operatorAvail() - held) / bill);
-    for (const { binding, pop, bySource } of group) {
+    const budget = Math.max(0, operatorAvail() - held);
+    const ratio = Math.min(1, budget / bill);
+    const payments = world.production_version === 2 ? allocateMinorUnits(world, unitCurr,
+      quantizeMoney(world, unitCurr, Math.min(bill, budget)).qty,
+      group.map(item => item.binding.contracted_hours)) : undefined;
+    for (const [index, { unit, binding, pop, bySource }] of group.entries()) {
       binding.approved_workers *= ratio;
       binding.contracted_hours *= ratio;
       for (const tier of SKILL_ORDER) {
@@ -340,7 +397,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
         pop.alloc_idle_domestic[tier] += returned;
       }
 
-      const pay = quantizeMoney(world, unitCurr, binding.contracted_hours * binding.wage_per_hour, ratio < 1 ? "floor" : "round").qty;
+      const pay = payments?.[index] ?? quantizeMoney(world, unitCurr, binding.contracted_hours * binding.wage_per_hour, ratio < 1 ? "floor" : "round").qty;
       if (binding.is_guaranteed) {
         binding.guaranteed_pay = pay;
         binding.wage_accrued = pay;
@@ -362,6 +419,7 @@ export function allocateAndPayLabor(world: WorldState, journal: Journal, policy?
 
 function applyWages(
   world: WorldState, unit: ProductionUnit, operator: Actor, recipe: Recipe, scale: number, journal: Journal,
+  cumulative: Map<string, number>,
 ): number {
   const bindings = [...unit.labor_bindings].sort(comparePriority);
   for (const tier of SKILL_ORDER) {
@@ -379,7 +437,19 @@ function applyWages(
     if (binding.pop_id === operator.id) continue;
     const pop = requirePop(world, binding.pop_id);
     const hours = binding.is_guaranteed ? binding.contracted_hours : binding.actual_hours_worked;
-    let due = quantizeMoney(world, unitCurr, hours * binding.wage_per_hour, "round").qty;
+    const raw = hours * binding.wage_per_hour;
+    let due = quantizeMoney(world, unitCurr, raw, "round").qty;
+    if (world.production_version === 2) {
+      if (binding.is_guaranteed && unit.wage_regime !== "post_sale") due = binding.guaranteed_pay;
+      else {
+        // 实做工时在生产时才确定。按累计应付差额入账，避免每行独立舍入。
+        const key = wageScope(unit, binding);
+        const prior = cumulative.get(key) ?? 0;
+        cumulative.set(key, prior + raw);
+        due = quantizeMoney(world, unitCurr, quantizeMoney(world, unitCurr, prior + raw).qty -
+          quantizeMoney(world, unitCurr, prior).qty).qty;
+      }
+    }
     if (unit.wage_regime !== "post_sale" && !binding.is_guaranteed && !hasDecree &&
       due > spendableMoney(operator, world) + QUANTITY_EPSILON) {
       due = quantizeMoney(world, unitCurr, hours * binding.wage_per_hour, "floor").qty;
@@ -414,6 +484,7 @@ export function produce(
   world: WorldState, journal: Journal, train: (unit: ProductionUnit, recipe: Recipe, scale: number) => void,
   boundedInputs = false,
 ): { units: UnitProduction[]; services: ServiceOutput[]; direct: PhysicalOutput[] } {
+  const cumulativeWages = new Map<string, number>();
   const futureInventory: PhysicalOutput[] = [];
   const direct: PhysicalOutput[] = [];
   const services: ServiceOutput[] = [];
@@ -440,7 +511,8 @@ export function produce(
       if (world.economy_month !== undefined && unit.planned_scale !== undefined) constrain(unit.planned_scale, "market_demand");
       for (const good of orderedKeys(recipe.flow_inputs)) {
         const required = amount(recipe.flow_inputs, good);
-        if (required > 0) constrain(amount(operator.inventory, good) / required, `flow:${good}`);
+        const stock = world.production_version === 2 ? productionStock(operator, unit.node_id, good) : amount(operator.inventory, good);
+        if (required > 0) constrain(stock / required, `flow:${good}`);
       }
       for (const tier of SKILL_ORDER) {
         const required = recipe.labor_reqs[tier] ?? 0;
@@ -458,7 +530,7 @@ export function produce(
     if (scale <= 0) scale = 0;
     const outputs: Amounts = {};
     const inputs: Amounts = {};
-    const wages = applyWages(world, unit, operator, recipe, scale, journal);
+    const wages = applyWages(world, unit, operator, recipe, scale, journal, cumulativeWages);
     let currentValue = 0;
     let realValue = 0;
     let intermediateValue = 0;

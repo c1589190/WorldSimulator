@@ -51,6 +51,14 @@ export function inventoryAtNode(actor: Pick<CanonicalWorldSnapshot["actors"][Id]
   return Math.min(typeof qty === "number" ? qty : 0, amount(actor[bucket] ?? {}, good));
 }
 
+// 只有本仓时沿用账户总量，避免同一存量两套浮点累加顺序改变生产瓶颈。
+export function productionStock(actor: Actor, node: Id, good: Id): number {
+  const locations = actor.location_inventory_qty ?? {};
+  if (node === actor.node_id && !orderedKeys(locations).some(id =>
+    id !== node && amount(locations[id]?.inventory ?? {}, good) > 0)) return amount(actor.inventory, good);
+  return inventoryAtNode(actor, node, good);
+}
+
 export function inventoryLocations(actor: Actor, good: Id, bucket: Bucket): readonly (readonly [Id, number])[] {
   const stocks = actor.location_inventory_qty ?? {};
   const total = amount(actor[bucket] ?? {}, good);

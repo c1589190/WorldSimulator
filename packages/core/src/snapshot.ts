@@ -63,6 +63,7 @@ export interface WorldState {
   fiscal_reports?: JsonObject[];
   market_reports?: MarketMonthlyReport[];
   administration?: Record<Id, import("./administration.js").WorkBalance>;
+  production_version?: 1 | 2;
   signal_version?: "window-v1" | "weighted-v1";
   period_state?: import("./period-state.js").PeriodBalances;
   op_log: StateOp[];

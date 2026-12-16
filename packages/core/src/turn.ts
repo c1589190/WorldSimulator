@@ -41,6 +41,7 @@ import { berthRecords, transportCommitments } from "./transport-records.js";
 import { useUnitSupply } from "./military-supply.js";
 
 export interface TurnOptions {
+  readonly production_version?: 1 | 2;
   readonly signal_version?: "window-v1" | "weighted-v1";
   readonly estimate_reviews?: readonly EstimateReview[];
   readonly support_reviews?: readonly SupportReviewDecision[];
@@ -102,6 +103,13 @@ export function nextMonth(date: string, months: number, calendarDay?: number): s
 }
 
 export async function simulateTurn(base: CanonicalWorldSnapshot, options: TurnOptions = {}): Promise<TurnPreview> {
+  const productionVersion = options.production_version ?? base.production_version;
+  if (productionVersion !== undefined) {
+    if (![1, 2].includes(productionVersion) || options.economy_version !== "dynamic-market-v2") {
+      throw new Error("生产版本须为动态月结的第 1 或 2 版");
+    }
+    base = { ...base, production_version: productionVersion };
+  }
   if (options.signal_version !== undefined) {
     if (!["window-v1","weighted-v1"].includes(options.signal_version)) throw new Error("未知价格与收入指标版本");
     base = { ...base, signal_version: options.signal_version };

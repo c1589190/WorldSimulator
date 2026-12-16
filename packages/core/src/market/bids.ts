@@ -1,5 +1,6 @@
 import { type WorldState } from "../snapshot.js";
-import { type Id, type Pop, type Commodity, type Actor, type Recipe } from "../domain.js";
+import { productionStock } from "../inventory-accounts.js";
+import { type Id, type Pop, type Commodity, type Actor, type Recipe, type ProductionUnit } from "../domain.js";
 import { requireEntry, lookup, amount, population, orderedValues, QUANTITY_EPSILON, orderedKeys, economicTick } from "../state.js";
 import { marketUnitCurrency, resolveMarketDecree } from "../market-decree.js";
 import { priceFloor, liveParityPrice, openingPrice } from "../monetary.js";
@@ -33,10 +34,10 @@ function householdNeed(pop: Pop, good: Commodity): number {
   }
 }
 
-export function inputRetention(world: WorldState, actor: Actor, good: Id): number {
+export function inputRetention(world: WorldState, actor: Actor, good: Id, node?: Id): number {
   let keep = 0;
   for (const unit of orderedValues(world.units)) {
-    if (unit.operator_id !== actor.id) continue;
+    if (unit.operator_id !== actor.id || (node !== undefined && unit.node_id !== node)) continue;
     const recipe = requireEntry(world.recipes, unit.converting_to_recipe_id ?? unit.active_recipe_id, "工艺");
     keep += installedScale(world, unit, recipe) * amount(recipe.flow_inputs, good) * Math.min(unit.target_stock_periods, 1);
     for (const fundId of unit.bound_fund_ids) {
@@ -111,15 +112,28 @@ function householdBids(world: WorldState, pop: Pop, goods: readonly Commodity[],
   }) : [];
 }
 
+// 只合并采购意向，设备、批次权利及原始单位仍在原账。首行编号作为订单引用。
+function purchaseGroups(world: WorldState): ProductionUnit[][] {
+  const rows = orderedValues(world.units);
+  if (world.production_version !== 2) return rows.map(unit => [unit]);
+  const groups = new Map<string, ProductionUnit[]>();
+  for (const unit of rows) {
+    const key = JSON.stringify([unit.operator_id, unit.market_zone_id, unit.node_id, unit.active_recipe_id,
+      unit.line_state, unit.converting_to_recipe_id, unit.conversion_remaining_ticks, unit.target_stock_periods,
+      unit.direct_output_to_org_id, unit.target_project_id, unit.public_sponsor_org_id, unit.credit_pool_id, unit.wage_regime]);
+    const group = groups.get(key) ?? [];
+    group.push(unit);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
 function inputMargin(
-  world: WorldState, recipe: Recipe, operator: Actor, id: Id, unitId: Id,
+  world: WorldState, recipe: Recipe, operator: Actor, id: Id, laborCost: number,
 ): number {
-  const unit = world.units[unitId]!;
   const zoneId = operator.market_zone_id;
   const outputValue = orderedKeys(recipe.flow_outputs).reduce((sum, good) =>
     sum + amount(recipe.flow_outputs, good) * referencePrice(world, zoneId, good), 0);
-  const laborCost = unit.last_scale > 0
-    ? unit.labor_bindings.reduce((sum, binding) => sum + binding.wage_accrued, 0) / unit.last_scale : 0;
   const otherInputs = orderedKeys(recipe.flow_inputs).filter(good => good !== id).reduce((sum, good) =>
     sum + amount(recipe.flow_inputs, good) * referencePrice(world, zoneId, good), 0);
   if (recipe.education !== null || outputValue <= 0) return 1.25 * referencePrice(world, zoneId, id);
@@ -168,20 +182,30 @@ function inputBids(
   }
   const reservesByActor = new Map<Id, Map<Id, number>>();
   const all: FreightBid[] = [];
-  for (const unit of orderedValues(world.units)) {
+  for (const group of purchaseGroups(world)) {
+    const unit = group[0]!;
     const operator = requireEntry(world.actors, unit.operator_id, "采购主体");
     const recipe = requireEntry(world.recipes, unit.converting_to_recipe_id ?? unit.active_recipe_id, "补库工艺");
-    const capacity = Math.min(installedScale(world, unit, recipe), world.economy_month === undefined ? Infinity :
-      unit.planned_scale ?? Infinity) * unit.target_stock_periods;
-    const assigned = reservesByActor.get(operator.id) ?? new Map<Id, number>();
-    reservesByActor.set(operator.id, assigned);
+    const capacity = group.reduce((sum, row) => sum + Math.min(installedScale(world, row, recipe),
+      world.economy_month === undefined ? Infinity : row.planned_scale ?? Infinity) * row.target_stock_periods, 0);
+    const output = group.reduce((sum, row) => sum + row.last_scale, 0);
+    const laborCost = output > 0 ? group.reduce((sum, row) => sum + row.labor_bindings.reduce(
+      (wages, binding) => wages + binding.wage_accrued, 0), 0) / output : 0;
+    const regional = world.production_version === 2;
+    const scope = regional ? JSON.stringify([operator.id, unit.node_id]) : operator.id;
+    const assigned = reservesByActor.get(scope) ?? new Map<Id, number>();
+    reservesByActor.set(scope, assigned);
+    const availableStock = (id: Id) => {
+      const stock = regional ? productionStock(operator, unit.node_id, id) : amount(operator.inventory, id);
+      const ordered = regional && unit.node_id !== operator.node_id ? 0 : inTransit.get(supplyKey(operator.id, id)) ?? 0;
+      return Math.max(0, stock + ordered - (assigned.get(id) ?? 0));
+    };
     const inputs = orderedKeys(recipe.flow_inputs).flatMap(id => {
       const req = amount(recipe.flow_inputs, id);
       if (req <= 0) return [];
       const good = requireEntry(world.commodities, id, "补库原料");
-      const ordered = inTransit.get(supplyKey(operator.id, id)) ?? 0;
-      const owned = Math.max(0, amount(operator.inventory, id) + ordered - (assigned.get(id) ?? 0));
-      const maxPrice = inputMargin(world, recipe, operator, id, unit.id);
+      const owned = availableStock(id);
+      const maxPrice = inputMargin(world, recipe, operator, id, laborCost);
       const purchasable = canBuy(world, operator, good) && maxPrice > 0 ? available.get(supplyKey(operator.market_zone_id, id)) ?? 0 : 0;
       return [{ good, req, maxPrice, owned, purchasable }];
     });
@@ -200,10 +224,10 @@ function inputBids(
     }
     if (world.economy_month !== undefined && unit.line_state === "ACTIVE") {
       const upkeepNeeds: Record<Id, number> = {};
-      for (const fundId of unit.bound_fund_ids) {
+      for (const row of group) for (const fundId of row.bound_fund_ids) {
         const fund = world.funds[fundId];
         if (!fund || fund.capacity <= 0) continue;
-        const mat = fund.upkeep?.material_per_capacity ?? unit.expansion?.maintenance_material_per_capacity;
+        const mat = fund.upkeep?.material_per_capacity ?? row.expansion?.maintenance_material_per_capacity;
         if (!mat) continue;
         for (const goodId of orderedKeys(mat)) {
           const req = fund.capacity * amount(mat, goodId);
@@ -212,8 +236,7 @@ function inputBids(
       }
       for (const goodId of orderedKeys(upkeepNeeds)) {
         const good = requireEntry(world.commodities, goodId, "维护物料");
-        const ordered = inTransit.get(supplyKey(operator.id, goodId)) ?? 0;
-        const owned = Math.max(0, amount(operator.inventory, goodId) + ordered - (assigned.get(goodId) ?? 0));
+        const owned = availableStock(goodId);
         const need = upkeepNeeds[goodId]!;
         assigned.set(goodId, (assigned.get(goodId) ?? 0) + Math.min(need, owned));
         const qty = Math.max(0, need - owned);
