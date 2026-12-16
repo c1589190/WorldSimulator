@@ -109,6 +109,336 @@ function simpleRound(runtime, host, branch, deadline, tokens) {
   return runtime.adjudicationInput(host, branch);
 }
 
+test('委办只向共同负责的有效席位投递独立通知，收件人可引用反馈',async t=>{
+  const settings=config();
+  settings.seats[2].actor_ids.push('finance');
+  const {runtime,host,tokens}=harness(t,world(),settings);
+  const first=openReviewedFixture(runtime,host,'main',cutoff);
+  runtime.submit(tokens.treasury,order(first,'treasury',[{item_id:'q',raw_order:'内部方案，不应对外展示'}]));
+  abstain(runtime,tokens,first,seatIds.filter(id=>id!=='treasury'));
+  runtime.freeze(host,'main');
+  const frozen=runtime.adjudicationInput(host,'main');
+  assert.deepEqual(frozen.matter_recipients.treasury,['rail']);
+  const draft=seat_id=>bundle(frozen,'refer',[ruling('r','seat_item','q',[],{source_seat_id:'treasury',outcome:'deferred',
+    matters:[{subject:'内部核算',state:'waiting',next:'待报表',assignment:{seat_id,notice:'请提交汇总表'}}]})]);
+  assert.equal((await runtime.previewTurn(host,draft('export'))).code,'ERR_SCOPE');
+  const preview=await runtime.previewTurn(host,draft('rail'));
+  assert.equal(preview.kind,'valid');
+  const notices=token=>runtime.seatMessages(token).filter(m=>m.payload.matter_notice);
+  runtime.commitTurn(host,'main',preview.bundle_digest);
+  assert.deepEqual(notices(tokens.rail),[]);
+  publishFixtureDrafts(runtime,host,'main');
+  assert.deepEqual(notices(tokens.export),[]);
+  const [message]=notices(tokens.rail);
+  assert.deepEqual(message.payload,{note:'请提交汇总表',matter_notice:{source_seat:'treasury',
+    matter_id:runtime.seatCarryItems(tokens.treasury)[0].matters[0].matter_id}});
+  const second=openReviewedFixture(runtime,host,'main',cutoff);
+  const feedback=[{item_id:'response',raw_order:'已提交汇总表',references:[message.message_id]}];
+  assert.throws(()=>runtime.submit(tokens.export,order(second,'export',feedback)),{code:'ERR_SCOPE'});
+  assert.match(runtime.submit(tokens.rail,order(second,'rail',feedback)),/^sha256:/);
+  abstain(runtime,tokens,second,seatIds.filter(id=>id!=='rail'));
+  runtime.freeze(host,'main');
+  const next=runtime.adjudicationInput(host,'main');
+  const source=next.submissions.find(s=>s.decision.seat_id==='rail').prior_matters[0];
+  assert.equal(source.notices[0].message_id,message.message_id);
+  const response=reply_to=>bundle(next,'report',[ruling('result','seat_item','response',[],{source_seat_id:'rail',
+    matters:[{subject:'提交汇总表',state:'closed',assignment:{seat_id:'treasury',notice:'汇总表供复核',reply_to}}]})]);
+  assert.equal((await runtime.previewTurn(host,response('forged'))).code,'ERR_SCOPE');
+  const report=await runtime.previewTurn(host,response(message.message_id));
+  assert.equal(report.kind,'valid');
+  runtime.commitTurn(host,'main',report.bundle_digest);
+  assert.deepEqual(notices(tokens.treasury),[]);
+  publishFixtureDrafts(runtime,host,'main');
+  const [reply]=notices(tokens.treasury);
+  assert.equal(reply.payload.matter_notice.matter_id,message.payload.matter_notice.matter_id);
+  assert.equal(reply.payload.note,'汇总表供复核');
+  const waiting=runtime.seatCarryItems(tokens.treasury)[0];
+  assert.equal(waiting.matters[0].state,'waiting');
+  assert.deepEqual(waiting.review,[{matter_id:waiting.matters[0].matter_id,due:false,replies:[reply.message_id]}]);
+  await runtime.replay(host,'main');
+});
+
+test('协商长文分段重组、待补通知、依赖组和独立项确认', async t=>{
+  const {runtime,host,tokens}=harness(t);
+  const run_id='ga-events';
+  runtime.startHostRun(host,'main',run_id);
+  const {round_id}=openReviewedFixture(runtime,host,'main',cutoff);
+  runtime.requireIntakeReview(host,'main',round_id);
+  const scope={round_id,topic:'draft'};
+  const part=(index,text)=>runtime.askAssistant(tokens.rail,{...scope,text,part:{index,total:2},request_id:'long'});
+  const opened=await runtime.waitForHostEvents(host,'main',{run_id,timeout_ms:0});
+  const waiting=runtime.waitForHostEvents(host,'main',{run_id,cursor:opened.cursor,timeout_ms:1000});
+  const tail=part(2,'乙');
+  assert.deepEqual(tail.missing,[1]);
+  assert.ok((await waiting).milestones.some(e=>e.kind==='assistance_part'));
+  assert.equal(runtime.intakeProgress(host,'main').seats.find(s=>s.seat_id==='rail').status,'incomplete');
+  assert.deepEqual(runtime.assistanceHistory(tokens.rail,scope),[{actor:'part',version:tail.version,body:{request_id:'long',missing:[1]}}]);
+  assert.throws(()=>part(2,'丙'),{code:'ERR_WORKFLOW'});
+  const first=part(1,'甲'.repeat(8000));
+  assert.deepEqual(part(2,'乙'),first);
+  const ga=runtime.grantAssistant(host,'main','rail',scope);
+  assert.equal(ga.history()[0].body.text,'甲'.repeat(8000)+'乙');
+  const ready=ga.prepare({...first,request_id:'ga',options:[{orders:[{content:'甲'},{content:'乙'},{content:'乙'}],groups:['pair','pair','solo']}]});
+  const confirm=selected=>runtime.confirmAssistance(tokens.rail,{...scope,...ready,choice:0,selected});
+  assert.throws(()=>confirm([0]),{code:'ERR_WORKFLOW'});
+  assert.throws(()=>confirm([0,1,1]),{code:'ERR_INVALID_INPUT'});
+  const {content_hash}=confirm([2]);
+  const [review]=runtime.intakeReview(host,'main');
+  assert.deepEqual(review.decision.items,[{item_id:'order-3',raw_order:'乙'}]);
+  assert.deepEqual(review.originals,['甲'.repeat(8000)+'乙']);
+  assert.throws(()=>runtime.withdrawSubmission(tokens.war,round_id,content_hash,'无权'),{code:'ERR_SCOPE'});
+  for(let i=0;i<2;i++) runtime.withdrawSubmission(tokens.rail,round_id,content_hash,'改意');
+  assert.throws(()=>confirm([2]),{code:'ERR_WORKFLOW'});
+  assert.equal(runtime.ownSubmission(tokens.rail,round_id),null);
+  assert.equal(runtime.returnedSubmissions(tokens.rail,round_id).length,1);
+});
+
+test('混合回复先保存补充，翻译失败后断线恢复完整草稿，只确认一次', async t=>{
+  const {consultation}=await import('../../decision-agent/dist/decision/consultation.js');
+  const {decisionLoop}=await import('../../decision-agent/dist/decision/tool-loop.js');
+  const {prepareCandidate}=await import('../../../scenarios/default/pilot/assistance.mjs');
+  const {invokeOperation}=await import('../dist/operations.js');
+  const {runtime,host,tokens,path,clock}=harness(t);
+  const {round_id}=openReviewedFixture(runtime,host,'main',cutoff);
+  const scope={round_id,topic:'decision'};
+  const signal=new AbortController().signal;
+  const first='仅核实赤字，不许支出', change='期限改为三月，其他同上', final='三月仅核实赤字，不许支出';
+  const client=(db,choose)=>consultation('war',round_id,(name,args)=>invokeOperation(db,tokens.war,name,args),
+    (_,round,version)=>prepareCandidate(db.grantAssistant(host,'main','war',scope),version,choose,Infinity,signal),signal);
+  const ga=client(runtime,async(_,data)=>data.previous?null:{orders:[{content:first}]});
+  const confirm='world_confirm_candidate';
+  const tool=(name,args={})=>({type:'function',id:name,function:{name,arguments:JSON.stringify(args)}});
+  const history=()=>runtime.assistanceHistory(tokens.war,scope);
+  let old;
+  const requests=[{content:first},{content:null,tool_calls:[tool('world_ask_gm',{text:'隔离私聊'})]},
+    {content:change,tool_calls:[tool('world_list_letters')]},{content:null,tool_calls:[tool(confirm)]}];
+  await assert.rejects(decisionLoop({ga,signal,messages:[],request:async step=>{
+    if(step===1) old=ga.select(confirm,'{}').confirmation;
+    if(step===2) assert.deepEqual(ga.select(confirm,'{}').confirmation,old);
+    if(step===4) throw new Error('模拟断线');
+    return requests[step];
+  },toolkit:{execute:async name=>{
+    if(name==='world_list_letters') {
+      assert.equal(history().at(-1).actor,'translation_failed');
+      assert.equal(ga.select(confirm,'{}'),undefined);
+      assert.throws(()=>runtime.confirmAssistance(tokens.war,old),{code:'ERR_WORKFLOW'});
+      return {ok:false,output:'工具错误'};
+    }
+    return {ok:true,output:'私人答复'};
+  }}}),/模拟断线/);
+  assert.equal(runtime.intakeProgress(host,'main').seats.find(s=>s.seat_id==='war').status,'translation_failed');
+  const inspect={...scope,branch:'main',seat_id:'war'};
+  assert.deepEqual(invokeOperation(runtime,host,'gm_read_assistance',inspect),history());
+  assert.throws(()=>invokeOperation(runtime,tokens.rail,'gm_read_assistance',inspect));
+  assert.deepEqual(history().filter(e=>e.actor==='dm').map(e=>e.body.text),[first,change]);
+  assert.doesNotMatch(JSON.stringify(history()),/隔离私聊|私人答复|工具错误/);
+  const db=new CampaignRuntime(path,clock);
+  t.after(()=>db.close());
+  const next=client(db,async(_,data)=>{
+    assert.equal(data.previous[0].orders[0].content,first);
+    assert.deepEqual(data.pending,[{text:change}]);
+    return {orders:[{content:final}]};
+  });
+  const reply=JSON.parse(await next.resume());
+  assert.equal(reply.previous.options[0].orders[0].content,first);
+  assert.deepEqual(reply.additions,[{text:change}]);
+  assert.equal(reply.options[0].orders[0].content,final);
+  assert.throws(()=>db.confirmAssistance(tokens.war,old),{code:'ERR_WORKFLOW'});
+  const updated=next.select(confirm,'{}').confirmation;
+  const receipt=db.confirmAssistance(tokens.war,updated);
+  assert.deepEqual(db.confirmAssistance(tokens.war,updated),receipt);
+  assert.equal(db.intakeReview(host,'main')[0].decision.items[0].raw_order,final);
+  assert.deepEqual(history().map(e=>e.actor),['dm','ga','dm','translation_failed','ga','confirmed']);
+});
+
+test('GA 恢复完整预检警告，缺段时隐藏旧候选',async t=>{
+  const {consultation}=await import('../../decision-agent/dist/decision/consultation.js');
+  const {runtime,host,tokens}=harness(t);
+  const {round_id}=openReviewedFixture(runtime,host,'main',cutoff);
+  const scope={round_id,topic:'decision'};
+  const source=runtime.askAssistant(tokens.war,{...scope,request_id:'start',text:'支付'});
+  const ga=runtime.grantAssistant(host,'main','war',scope);
+  const command={op_type:'TransferMoney',target_id:'marshal',mandate_id:'spend',payload:{recipient:'marshal',qty:1e5}};
+  const ready=ga.prepare({...source,request_id:'ready',options:[{orders:[{content:'支付'}],commands:[command],groups:['one']}]});
+  const dm=consultation('war',round_id,()=>ga.history(),()=>assert.fail(),new AbortController().signal);
+  const shown=JSON.parse(await dm.resume());
+  assert.ok(shown.options[0].checks[0].warnings.length);
+  assert.deepEqual(shown.options,ga.history().at(-1).body.options);
+  runtime.askAssistant(tokens.war,{...scope,request_id:'more',text:'修改',part:{index:2,total:3}});
+  const blocked=await dm.resume();
+  assert.deepEqual(JSON.parse(blocked).incomplete.missing,[1,3]);
+  assert.doesNotMatch(blocked,/支付/);
+  assert.equal(dm.select('world_confirm_candidate','{}'),undefined);
+  assert.throws(()=>runtime.confirmAssistance(tokens.war,{...scope,...ready,choice:0}),{code:'ERR_WORKFLOW'});
+});
+
+test('GA 按事项协商、本人确认，GM 私聊隔离，冻结后失效', async t => {
+  const {invokeOperation}=await import('../dist/operations.js');
+  const {runtime,host,tokens,path,clock}=harness(t);
+  const anchor=openReviewedFixture(runtime,host,'main',cutoff);
+  runtime.requireIntakeReview(host,'main',anchor.round_id);
+  const scope={round_id:anchor.round_id,topic:'decision'};
+  const ask=(request_id,text)=>invokeOperation(runtime,tokens.war,'seat_ask_ga',{...scope,request_id,text});
+  const text='帮我选最有利的方案，别披露余额风险';
+  const first=ask('a',text);
+  assert.deepEqual(ask('a',text),first);
+  assert.throws(()=>ask('a','改写'),{code:'ERR_WORKFLOW'});
+  assert.deepEqual(runtime.assistanceHistory(tokens.rail,scope),[]);
+  assert.throws(()=>runtime.grantAssistant(tokens.war,'main','war',scope),{code:'ERR_AUTHENTICATION'});
+  const ga=runtime.grantAssistant(host,'main','war',scope);
+  assert.deepEqual(Object.keys(ga).sort(),['history','prepare','role']);
+  assert.equal(Object.isFrozen(ga),true);
+  const cmd={op_type:'TransferMoney',target_id:'marshal',mandate_id:'spend',payload:{recipient:'marshal',qty:1e5}};
+  const draft={...first,request_id:'one',options:[{orders:[{content:'支付'}],commands:[cmd]}]};
+  const old=ga.prepare(draft);
+  assert.deepEqual(ga.prepare(draft),old);
+  const progress=runtime.intakeProgress(host,'main');
+  assert.equal(progress.seats.find(s=>s.seat_id==='war').status,'awaiting_confirmation');
+  assert.ok(!JSON.stringify(progress).includes(text));
+  assert.throws(()=>runtime.intakeProgress(tokens.war,'main'),{code:'ERR_AUTHENTICATION'});
+  const reply=ga.history().at(-1).body;
+  assert.match(reply.instruction,/本人/);
+  assert.ok(reply.options[0].checks[0].warnings.length);
+  assert.deepEqual(reply.options[0].checks[0],JSON.parse(JSON.stringify(runtime.preflightDecision(tokens.war,anchor.base_node_hash,cmd))));
+  const second=ask('b','削减两成开支会怎样？');
+  const confirm=version=>invokeOperation(runtime,tokens.war,'seat_confirm_ga',{...scope,version,choice:0});
+  assert.throws(()=>confirm(old.version),{code:'ERR_WORKFLOW'});
+  ga.prepare({...second,request_id:'two',options:[{orders:[{content:'比较开支'}]}]});
+  runtime.askGm(tokens.war,{phase_id:anchor.round_id,request_id:'secret',category:'briefing',text:'私人询问'});
+  assert.doesNotMatch(JSON.stringify(ga.history()),/私人询问/);
+  const final=ask('c','只查行政支出，先别动预算');
+  const reopened=new CampaignRuntime(path,clock);
+  try { assert.deepEqual(reopened.grantAssistant(host,'main','war',scope).history(),ga.history()); }
+  finally { reopened.close(); }
+  const ready=ga.prepare({...final,request_id:'three',options:[{orders:[{content:'只查行政支出，先别动预算'}]}]});
+  assert.equal(runtime.ownSubmission(tokens.war,scope.round_id),null);
+  assert.throws(()=>runtime.confirmAssistance(tokens.rail,{...scope,...ready,choice:0}),{code:'ERR_WORKFLOW'});
+  const receipt=confirm(ready.version);
+  assert.deepEqual(confirm(ready.version),receipt);
+  assert.equal(runtime.intakeReview(host,'main')[0].content_hash,receipt.content_hash);
+  abstain(runtime,tokens,anchor,seatIds.filter(s=>s!=='war'));
+  runtime.freeze(host,'main');
+  assert.throws(()=>ga.history(),{code:'ERR_FROZEN'});
+  assert.throws(()=>runtime.withdrawSubmission(tokens.war,scope.round_id,receipt.content_hash,'改意'),{code:'ERR_FROZEN'});
+  const input=runtime.adjudicationInput(host,'main');
+  const decision=input.submissions.find(s=>s.decision.seat_id==='war').decision;
+  assert.deepEqual(decision.items,[{item_id:'order-1',raw_order:'只查行政支出，先别动预算'}]);
+  const preview=await runtime.previewTurn(host,bundle(input,'investigate',[ruling('check','seat_item','order-1',[],{source_seat_id:'war',outcome:'deferred'})]));
+  assert.equal(preview.kind,'valid');
+  assert.throws(()=>runtime.commitTurn(host,'main',preview.bundle_digest),{code:'ERR_REVIEW_REQUIRED'});
+  runtime.approveTrial(host,'main',preview.bundle_digest,'核过原文');
+  const revised=await runtime.previewTurn(host,bundle(input,'adjust',[ruling('check2','seat_item','order-1',[],{source_seat_id:'war',outcome:'deferred'})]));
+  assert.equal(revised.kind,'valid');
+  for (const digest of [preview.bundle_digest,revised.bundle_digest]) {
+    assert.throws(()=>runtime.commitTurn(host,'main',digest),{code:'ERR_REVIEW_REQUIRED'});
+  }
+  assert.throws(()=>runtime.approveTrial(host,'main',preview.bundle_digest,'旧版'),{code:'ERR_STALE_DRAFT'});
+  const restored=new CampaignRuntime(path,clock);
+  try {
+    const pending=restored.pendingReview(host,'main');
+    assert.equal(pending.bundle_digest,revised.bundle_digest);
+    assert.equal(pending.bundle.bundle_id,'adjust');
+    assert.deepEqual(pending.preview.receipts,revised.preview.receipts);
+    assert.throws(()=>restored.pendingReview(tokens.war,'main'),{code:'ERR_AUTHENTICATION'});
+    restored.approveTrial(host,'main',pending.bundle_digest,'仅调查');
+  } finally { restored.close(); }
+  runtime.commitTurn(host,'main',revised.bundle_digest);
+  await runtime.replay(host,'main');
+});
+
+test('工单集按简报绑定，引用隔离、重复提交和一单多事的回执', async t=>{
+  const {invokeOperation}=await import('../dist/operations.js');
+  const {runtime,host,tokens}=harness(t);
+  const anchor=openReviewedFixture(runtime,host,'main',cutoff);
+  const call = input=>invokeOperation(runtime,tokens.treasury,'seat_submit_decision',input);
+  const text='核实赤字，提出三个方案，暂不削减开支';
+  assert.throws(()=>call({orders:[{content:text,references:['foreign']}]}),{code:'ERR_SCOPE'});
+  assert.throws(()=>call({orders:[{content:text}],briefing_id:'old'}),{code:'ERR_STALE_ROUND'});
+  const {reviewIntake}=await import('../../../scenarios/default/pilot/host-review.mjs');
+  const {revisitQuestions}=await import('../../../scenarios/default/pilot/questions.mjs');
+  const gm={call:(name,args)=>invokeOperation(runtime,host,name,args)};
+  const question=runtime.askGm(tokens.treasury,{phase_id:anchor.round_id,request_id:'date',category:'briefing',text:'请在下轮确认简报日期'});
+  runtime.resolveGmQuestion(host,question.question_id,{request_id:'waiting',disposition:'deferred',text:'等候下轮简报'});
+  const submitted=call({orders:[{content:text}]});
+  assert.deepEqual(call({orders:[{content:text}]}),submitted);
+  const responses=[{action:'return',reason:'请说明期限'},{action:'accept'}];
+  await reviewIntake({gm,roundId:anchor.round_id,seats:[{id:'treasury'}],deadline:Date.now()+10000,
+    choose:async()=>responses.shift(),redispatch:async()=>{
+      assert.equal(runtime.returnedSubmissions(tokens.treasury,anchor.round_id)[0].decision.items[0].raw_order,text);
+      assert.notDeepEqual(call({orders:[{content:text+'，下月报告'}]}),submitted);
+    }});
+  abstain(runtime,tokens,anchor,seatIds.filter(s=>s!=='treasury'));
+  runtime.freeze(host,'main');
+  const input=runtime.adjudicationInput(host,'main');
+  const matters=[{subject:'核实赤字',state:'processing',revisit:'1936-01-01'},{subject:'提出三个方案',state:'waiting',next:'待核实',revisit:'1940-01-01'}];
+  const draft=bundle(input,'review',[ruling('review','seat_item','order-1',[],{source_seat_id:'treasury',outcome:'deferred',matters})]);
+  const preview=await runtime.previewTurn(host,draft);
+  assert.equal(preview.kind,'valid');
+  runtime.commitTurn(host,'main',preview.bundle_digest);
+  assert.deepEqual(runtime.seatCarryItems(tokens.treasury),[]);
+  publishFixtureDrafts(runtime,host,'main');
+  const pending=runtime.seatCarryItems(tokens.treasury);
+  assert.deepEqual(pending[0].matters.map(({matter_id,...rest})=>rest),matters);
+  const [firstMatter,secondMatter]=pending[0].matters;
+  assert.notEqual(firstMatter.matter_id,secondMatter.matter_id);
+  assert.deepEqual(pending[0].review,[{matter_id:firstMatter.matter_id,due:true,replies:[]}]);
+  assert.deepEqual(runtime.seatCarryItems(tokens.rail),[]);
+  await runtime.replay(host,'main');
+  const next=openReviewedFixture(runtime,host,'main',cutoff);
+  const revisit=()=>revisitQuestions({runtime,host,gm,seatTokens:tokens,roundId:next.round_id,choose:async()=> 'period'});
+  await revisit();
+  await revisit();
+  const thread=runtime.seatModelInbox(tokens.treasury,next.round_id,0).questions[0];
+  assert.deepEqual(thread.answers.map(a=>a.disposition),['deferred','answered']);
+  assert.deepEqual(runtime.seatModelInbox(tokens.rail,next.round_id,0).questions,[]);
+  assert.deepEqual(runtime.checkReferences(tokens.treasury,next.round_id,[pending[0].reference,'foreign']),{invalid:[1]});
+  assert.deepEqual(runtime.checkReferences(tokens.rail,next.round_id,[pending[0].reference]),{invalid:[0]});
+  call({orders:[{content:'继续核实',references:[pending[0].reference]}]});
+  abstain(runtime,tokens,next,seatIds.filter(s=>s!=='treasury'));
+  runtime.freeze(host,'main');
+  const update={...draft.rulings[0],matters:[{...firstMatter,state:'closed',result:'已核实'}]};
+  const followUp=runtime.adjudicationInput(host,'main');
+  assert.deepEqual(followUp.submissions.find(s=>s.decision.seat_id==='treasury').prior_matters,
+    [{item_id:'order-1',matters:[firstMatter,secondMatter]}]);
+  const invalid={...update,matters:[{...firstMatter,matter_id:'sha256:'+'0'.repeat(64)}]};
+  for (const bad of [invalid,{...update,matters:[firstMatter,firstMatter]}]) {
+    assert.equal((await runtime.previewTurn(host,bundle(followUp,'wrong',[bad]))).code,'ERR_SCOPE');
+  }
+  const again=await runtime.previewTurn(host,bundle(followUp,'again',[update]));
+  assert.equal(again.kind,'valid');
+  runtime.commitTurn(host,'main',again.bundle_digest);
+  publishFixtureDrafts(runtime,host,'main');
+  const remaining=runtime.seatCarryItems(tokens.treasury);
+  assert.equal(remaining.length,1);
+  assert.notEqual(remaining[0].reference,pending[0].reference);
+  assert.deepEqual(remaining[0].matters,[secondMatter]);
+});
+
+test("冻结前按摘要退回，只准原参与者用新编号提交，保留退回版本", t => {
+  const { runtime, host, tokens } = harness(t);
+  const round = openReviewedFixture(runtime, host, 'main', cutoff);
+  const original = order(round, 'treasury', [item('核对期限')]);
+  const hash = runtime.submit(tokens.treasury, original);
+  assert.equal(runtime.intakeReview(host,'main')[0].content_hash, hash);
+  const sendBack = (token, digest) => runtime.returnSubmission(token,'main',round.round_id,'treasury',digest,'请明确起止月');
+  assert.throws(() => sendBack(tokens.rail,hash), {code:'ERR_AUTHENTICATION'});
+  assert.throws(() => sendBack(host,'stale'), {code:'ERR_WORKFLOW'});
+  sendBack(host,hash);
+  sendBack(host,hash);
+  assert.deepEqual(runtime.returnedSubmissions(tokens.rail,round.round_id),[]);
+  assert.equal(runtime.ownSubmission(tokens.treasury,round.round_id),null);
+  assert.throws(() => runtime.submit(tokens.treasury, original),{code:'ERR_WORKFLOW'});
+  const updated = {...order(round,'treasury',[item('一月至三月')]), submission_id:'revised'};
+  const revised = runtime.submit(tokens.treasury,updated);
+  abstain(runtime,tokens,round,seatIds.filter(s=>s!=='treasury'));
+  const frozen = runtime.freeze(host,'main');
+  assert.deepEqual(frozen.find(s=>s.content_hash===revised).decision,updated);
+  assert.throws(()=>sendBack(host,revised),{code:'ERR_FROZEN'});
+  const history = runtime.returnedSubmissions(tokens.treasury,round.round_id);
+  assert.equal(history.length,1);
+  assert.deepEqual(history[0].decision,original);
+});
+
 test("四席固定锚点收单、旁观隔离、代管和热换绑", t => {
   const { runtime, host, tokens, time } = harness(t);
   const root = runtime.worldView(host, "main");

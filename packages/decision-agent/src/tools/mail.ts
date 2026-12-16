@@ -24,7 +24,7 @@ function registerMail(options: ToolOptions, register: (tool: RegisteredTool) => 
           request_id: { type: "string", minLength: 1, maxLength: 160, description: "本席提供请求编号，同一发送重试沿用此编号" },
           recipient: { type: "string", minLength: 1, maxLength: 160, description: "从 world_letter_status 选择在席对象" },
           text: { type: "string", minLength: 1, maxLength: 8000 },
-          reply_to: { type: "string", minLength: 1, maxLength: 160, description: "回复时填原信编号，发新信时省略" },
+          reply_to: { type: "string", maxLength: 160, description: "可选。仅用 world_list_letters 中实收信件的 message_id。回应活动汇总、声明或照会时发新信，省略或填空字符串。" },
         } }, z.strictObject({ request_id: idSchema, recipient: idSchema, text: z.string().trim().min(1).max(8000), reply_to: optionalId }),
         args => dryRun ? Promise.resolve({ dry_run: true }) : callMcp("seat_send_letter", { phase_id: roundId, ...args })));
       if (mode !== "communication") register(defineTool("world_wait_letters", "等待对方回信，返回 after 之后的待处理信件，最长 15 秒",

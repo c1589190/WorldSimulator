@@ -42,7 +42,7 @@ export interface WebSearchResponse {
   readonly cached: boolean;
   readonly results: readonly WebSearchHit[];
   readonly spoiler_flags: readonly string[];
-  readonly remaining_quota: number;
+  readonly remaining_quota: number | null;
 }
 
 export interface WebFetchRequest {
@@ -57,7 +57,7 @@ export interface WebFetchResponse {
   readonly content: string;
   readonly truncated: boolean;
   readonly spoiler_flags: readonly string[];
-  readonly remaining_quota: number;
+  readonly remaining_quota: number | null;
 }
 
 export interface WebSearchProvider {

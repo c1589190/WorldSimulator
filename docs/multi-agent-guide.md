@@ -1,5 +1,26 @@
 # 多 Agent 模拟使用指南（方案 A：自动化编排器）
 
+## 协商、确认与主持审签
+
+默认情况下，DM、GA 和 GM 可以在有效时间内反复查询、讨论和复核，次数不限。DM 可继续查阅工具和修订候选，GA 可分页回查本事项的早期原文，GM 可重复查证并按需退回本人。每席任务超时、收单截止、主动取消和并发配额仍然生效。需要限制测试成本时可显式传入工具步数。沿用旧命令时，去掉 `--max-tool-steps` 和 `--activity-max-tool-steps` 即可使用不限步数的默认设置。
+
+在方案 A 加 `--ga` 可在收单期间逐席协商。沿用原参数时，旧客户端仍按既有工单格式办理。模型最终回复在解析前写入本席会话库，格式错误仍可通过 `seat_ga_history` 查看，试拟和工具输出不构成授权。启用协商后，普通回复是自由表达，DM 使用 `world_confirm_candidate` 单独确认当前候选，使用 `world_abstain` 明确弃权。可随时用 `world_ask_gm` 直问总主持。回复私人信件仍须使用实收编号。不要将活动摘要当作回信凭据。
+
+协商中与工具调用同发的正文会先存档。私聊、信件和工程反馈请写入各自的工具参数。正文与确认或弃权混发时只保留正文，授权需单独操作。翻译失败后可调用 `world_retry_translation`、继续澄清或请 GM 查看原文。恢复时核对上版译文、本次补充、完整新稿和预检警告。长文缺段先补传。
+
+- 主持用 `gm_read_assistance` 按分支、轮次、席位和事项查看当前任职者的原文与翻译进度，供人工接手核对。该操作只读。
+- 主持用 `gm_intake_progress` 看各席进度、异常、当前试算与签署摘要。`gm_review_intake` 展开已确认原单和对应的本人原文。`gm_return_submission` 按内容摘要退回。DM 可以用 `seat_withdraw_submission` 按本人版本撤回。已冻结的原单保留。
+- Runtime 通过 `grantAssistant` 向 GA 提供仅限本席、本轮、本事项的 `history` 和 `prepare` 能力。GA 没有席位或主持凭据。`seat_ask_ga` 支持整段自由文本，也可用同一请求编号和 `part.index`、`part.total` 分段上传，序号从 1 开始。缺段时返回 `missing`。`seat_confirm_ga` 的 `choice` 和可选 `selected` 使用从 0 开始的下标，依赖组须整体确认。确认会提交所选范围，之后修改须先撤回或由主持退回。
+- 普通协商局先由 `gm_require_intake_review` 启用本轮签署要求。`gm_pending_review` 读取待签署的命令、裁定和回执，`gm_query_trial` 核对账目，`gm_approve_trial` 绑定当前摘要与理由。重新试算产生不同摘要后须重新签署。既有政治审签沿用 `--political-review` 的签署程序。
+- `--gm-mode llm` 使用内部模型主持，内置 `--mock-llm` 仅用于离线验证。使用外部主持时保留待签署试算，按原目录和参数加 `--resume` 恢复。不得将未确认的模型故障视作弃权。重启后先看 `gm_intake_progress`，已提交的席位不会重复调度。原文和凭据只在受限运行目录保存。
+
+## 正式验收期间固定版本
+
+1. 先完成开发和回归。记录 Git 提交、工作区差异、开局摘要、规则和席位配置。在独立目录用方案 A 开局。
+2. 从开局到终局，GM 与 DM 只用该版本已有工具求证、退回、拒绝、暂缓、重试或发布。禁止改程序、提示词、剧本、数据库和已收原单。传输故障可在同一版本从原目录恢复，记录中断及恢复点。
+3. 现有工具无法处理时停止验收，保存现场，登记轮次、脱敏错误码和涉及的工具。退出推演后统一复盘，在独立测试中复现并修复。修复版本另开验收。跨版本接续只作为调试证据。
+4. 报告分列独立世界数、启动次数、收单数、发布数、主持干预和遗留事项。重放只检验可复现性。
+
 本指南介绍如何通过 **方案 A（[scenarios/default/pilot-runner.mjs](../scenarios/default/pilot-runner.mjs) / `npm run scenario:default:pilot`）** 在 `default`（1936 年 16 国）剧本上启动、监控、续跑与复盘多 Agent 推演。本指南同时适用于人类操作者与调度子任务的 AI Agent。
 
 历史时点、首府、实控、多方签署和回执核对见[主持操作示例](reviews/chronology.md)。
@@ -21,16 +42,23 @@
 默认自动模式按下列五步推进。
 1. **常规活动轮（可选，`--activity-round` 默认开启）**：行政席与受邀政治席发言/私信交互，关闭时自动转发至收件箱。
 2. **GM 整备与投递**：`gm_prepare_round` → `gm_lock_round_base` → 审签投递简报与上轮回执 → `gm_open_intake`。
-3. **决策代理工具调用与交单**：各 AI 行政席并行为本轮思考，通过受限只读工具查询本国经济/财政/市场与读写个人工作区笔记，最终提交 `DecisionSubmission`（连接中断、限流或超时可按原步数重试一次）。
-4. **冻结、主持裁定与发布**。用 `freeze_round` 固定原单。DM 审核结构化请求或组织命令，`simulate_turn` 试算，核对结果后用 `commit_turn` 提交同一摘要，最后用 `verify_replay` 复核。试算失败时保留原单，禁止程序自行删减命令后发布。
+3. **决策与初审**。普通决策席提交自然语言工单。GM 通过 `gm_review_intake` 查阅原单，必要时按摘要调用 `gm_return_submission`。原参与人用 `seat_returned_submissions` 查看退回理由，提交新版本。
+4. **冻结、主持裁定与发布**。用 `freeze_round` 固定原单。GM 审核结构化请求或组织命令，`simulate_turn` 试算，核对结果后用 `commit_turn` 提交同一摘要，最后用 `verify_replay` 复核。试算失败时保留原单，禁止程序自行删减命令后发布。
 5. **代管更新与 OOC 反馈**：生成 6 国 GM 节点更新，收集 `post_turn` OOC 反馈（`ooc-feedback.jsonl`），最后写出汇总报告 `pilot-report.md`。
 
 ### 谁决定原文的含义
 
-DM 与 GM 在本指南中指同一主持角色。国家席的请求与主持裁定分开留存。程序读取原文供展示、引用和复核。所有否定、例外、时限和外交意图均由 Agent 判断。原文中出现百分比、键值或 `CMD_JSON` 不会产生执行命令。
+DM（Decision Maker）是决策人，GM（Game Master）是主持人。普通席位调用 `seat_submit_decision` 时可直接提交如下工单。
 
-- **DM 给出结构化调用**。主持助手从 `get_frozen_submissions` 取得原单、摘要和实发授权，逐项审核 DM 提交的 `rulings` 与 `commands`，核对来源、权限和参数，再将完整 `bundle` 交给 `simulate_turn`。已有席位 `structured` 的条款在模型主持模式下也需 DM 明确批准原参数。模型回复应含 `mapped:true`、`outcome:"approved"` 和 `authority_basis`，不重复写命令。缺漏、重复、换参或退回均不执行。
-- **DM 只给出文字**。由接手的主持助手读懂裁定，对照可用工具和目标权限，写出同一套结构化调用。比如 DM 裁定“德国只将公司利润税率升至 10%，其他税率不变”，助手填写 `SetTaxRates`，只给 `payload` 填 `{"corporate_profit_tax":0.1}`。授权编号、作用对象和生效时点取自本局，裁定引用原单。若含义不明就退回澄清。禁止将文字直接传入执行接口。自动方案 A 中模型也可直接审阅纯文字原单并形成候选调用。
+```json
+{"orders":[{"content":"核实赤字并提出三个方案，本期维持开支。"}]}
+```
+
+同一批可提交多份工单。`references` 可列本人实收材料的编号或 `seat_carry_items` 返回的 `reference`。延迟重试可附原 `briefing_id` 防止跨轮误投。`{"orders":[]}` 表示明确弃权。旧客户端仍可提交 `decision`。国家席的请求与主持裁定分开留存。程序读取原文供展示、引用和复核。所有否定、例外、时限和外交意图均由 Agent 判断。原文中出现百分比、键值或 `CMD_JSON` 不会产生执行命令。
+
+- **分项办理**。用 `seat_carry_items` 查已投递的未办事项。GM 在 `get_frozen_submissions` 中按本条 `prior_matters` 核对进度，续办保留 `matter_id`，未涉及的事项继续等待。委办时从 `matter_recipients` 选择共同负责的席位，在事项的 `assignment` 填 `seat_id` 和给对方的 `notice`。通知发布后仍需审签投递。接收席用 `references` 引用收到的消息编号，GM 用 `assignment.reply_to` 对应该编号，单独撰写反馈。反馈与办结分别记录。
+- **GM 核对结构化调用**。主持助手从 `get_frozen_submissions` 取得原单、摘要和实发授权，逐项审核候选 `rulings` 与 `commands`，核对来源、权限和参数，再将完整 `bundle` 交给 `simulate_turn`。已有席位 `structured` 的条款在模型主持模式下也需 GM 明确批准原参数。模型回复应含 `mapped:true`、`outcome:"approved"` 和 `authority_basis`，不重复写命令。缺漏、重复、换参或退回均不执行。
+- **DM 只给出文字**。GM 读懂原单，对照可用工具和目标权限，写出结构化调用。比如 DM 决定“德国只将公司利润税率升至 10%，其他税率不变”，助手填写 `SetTaxRates`，只给 `payload` 填 `{"corporate_profit_tax":0.1}`。授权编号、作用对象和生效时点取自本局，裁定引用原单。若含义不明就退回澄清。禁止将文字直接传入执行接口。自动方案 A 中模型也可直接审阅纯文字原单并形成候选调用。
 - **程序检查**。显式 `intent.kind` 为 `maintain` 或 `stance` 时不得附执行命令。生效月用 `effective_month`，临时上限用 `duration_months`。待寄信用 `pending_letter:true`，已寄信用本人本期 `sent_letter_id`。空白字段不会从文字补写。已批准的意图仍须通过委托、前置关系、库存、余额、守恒等检查。涉及战斗、关系或辖地的事实用[历史工具](reviews/chronology.md)分别预览和发布。
 - **查证**。在 `gm_operation_log` 查请求摘要、失败状态与耗时，按试算返回的 `bundle_digest` 查 `gm_execution_log`。该日志每条命令一行，无命令的裁定也保留一行。仅 `phase=commit` 表示已发布。实际效果还要看 `status` 和回执。按 `after` 游标分页，编号仅存摘要，不存原文、模型密钥或命令参数。具体理由回查主持裁定档。历史库不会补造旧日志。
 
@@ -122,6 +150,7 @@ npm run scenario:default:pilot -- \
 | `--countries <ISO列表>` | 全部 10 行政国 | 逗号分隔过滤参演的 AI 行政国，如 `DE,GB,FR,US` |
 | `--llm-config <JSON路径>` | `.local/llm.json` | 选择供应商连接和模型配置文件 |
 | `--profiles <JSON路径>` | `llm.json` 的 `profiles_file` | 临时替换分席模型、协议及连接覆写映射 |
+| `--ga` | 关闭 | 收单期间逐席协商，确认后送审，签署当前试算后发布 |
 | `--gm-mode` | 真实局 `llm`，离线替身 `hybrid` | `llm` 由模型审核结构化请求并处理文字。显式 `hybrid` 直接装配授权匹配的结构化条款，文字交模型。`deterministic` 仅校验显式字段，未裁定的文字暂缓，不能用于验证模型主持 |
 | `--gm-model <模型>` | `WORLDSIM_GM_MODEL`、`gm_model` 或默认模型 | 覆盖 GM 裁定模型与代管摘要所用的模型 |
 | `--api-format` / `--gm-api-format` | `auto`（mock 下默认 `chat_completions`） | 全局或主持协议覆写，可用值见[多协议路由](#多协议路由) |
@@ -136,11 +165,11 @@ npm run scenario:default:pilot -- \
 | `--fiscal-pressure` | 关闭 | 配合 `--personnel-trial --verified-deputy` 使用。仅在试局副本增加财政压力、待审旧工程与附条件换任。 |
 | `--political-fixture` | 不启用 | 与 `--mock-llm` 合用。`retain` 或 `appoint` 对照留任和换任 |
 | `--political-model <模型>` | 同默认模型 | 为政治席指定轻量模型以控制时延和费用 |
-| `--activity-max-tool-steps` | `3` | 活动轮每席最大工具步数 |
-| `--max-tool-steps` | `10` | 决策轮每席最大工具步数 |
+| `--activity-max-tool-steps` | 不限 | 可选，限制活动轮每席工具步数，`0` 关闭活动工具 |
+| `--max-tool-steps` | 不限 | 可选，限制每席决策工具步数。显式限步后仍可与 GA 协商和确认 |
 | `--concurrency` | `4` | 模型并发席位数（遇中转限流报错可调低至 `1` 或 `2`） |
 | `--timeout-ms` | `600000` | 单席单轮 LLM 请求/工具循环超时毫秒数 |
-| `--enable-search` | `false` | 启用 DeepSeek 联网检索工具（需另设 `DEEPSEEK_API_KEY`） |
+| `--enable-search` | `false` | 启用 DeepSeek 联网检索工具（需另设 `DEEPSEEK_API_KEY`），启用后默认不限每轮调用次数，仍受服务商配额限制 |
 | `--no-ooc-feedback` | 开启 OOC | 关闭阶段内工程反馈与 `post_decision` / `post_turn` 复盘反馈 |
 | `--export-node` | 关闭 | 完成时把当前主分支的独立节点写到本次 `.local/` 目录 |
 | `--from-node <路径>` | 无 | 在新目录导入已发布节点，重新绑定所有席位。回合数自导入节点起算 |
@@ -221,7 +250,7 @@ WORLDSIM_RUNTIME_URL=http://127.0.0.1:4140 WORLDSIM_MAP_DIR=local_maps/compiled/
 - `credentials.json` / `seat-tokens.json` / `agent-profiles.json`：本地运行时凭证（`0600` 权限）与席位画像记录。
 
 **常见问题**：
-- **部分席位未交单**：连接中断、限流和超时可在截止前按原工具步数重试一次。正式收单有两席以上未交单时，运行器暂停冻结，保留原收单截止。复用原启动参数加 `--resume` 可在截止前续跑待交席位。主持确认接受缺省结果后可以使用 `--allow-offline-defaults`。
+- **部分席位未交单**：连接中断、限流和超时可在截止前重试一次。正式收单有两席以上未交单时，运行器暂停冻结，保留原收单截止。复用原启动参数加 `--resume` 可在截止前续跑待交席位。主持确认接受缺省结果后可以使用 `--allow-offline-defaults`。
 - **验证 GPT/Codex 是否命中提示缓存**：确保对应席位设置 `"api_format": "responses"` 与 `"stream": true`（或在环境变量设 `WORLDSIM_LLM_API_FORMAT=auto`），结束后在 `agent-memory.sqlite` 的 `model_usage` 表查看 `cached_tokens` 与 `prompt_tokens`。
 - **仅看已有存档却不想重新花钱跑大模型**：务必使用 `--serve-only --dir <目录>`，切勿在不传 `--serve-only` 时对已存在目录启动不带 `--resume` 的运行（会提示初始化碰撞或覆盖外部参数）。
 

@@ -22,7 +22,7 @@ import {
 import type { UnmappedOrderRecord, UnmappedOrdersStore } from "./unmapped-orders.js";
 import type { callModel, LlmApiFormat } from "./llm-client.js";
 import { loadProjectSkills } from "./project-skills.js";
-import { dependencyOrder, type CanonicalWorldSnapshot, type Mandate, type WorldCommand } from "@worldsim/core";
+import { inspectBudgetLine, dependencyOrder, type CanonicalWorldSnapshot, type Mandate, type WorldCommand } from "@worldsim/core";
 import {
   resolveCondition,
   type AdjudicationInput,
@@ -262,6 +262,15 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         });
         continue;
       }
+      if (item.structured?.op_type === "UpdateBudgetLine") {
+        const {payload, target_id} = item.structured;
+        const budget = world.state_economy?.[target_id]?.budget;
+        const issue = budget && inspectBudgetLine(budget,payload).issue;
+        if (issue) {
+          resolvedItems.push({ item, condRes, status: "deferred_condition", hold: issue.issue });
+          continue;
+        }
+      }
       const intent = item.intent || item.structured ? reviewIntent(item) : undefined;
       if (
         intent &&
@@ -316,16 +325,29 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       Array.from({ length: workers }, async () => {
         while (nextIdx < llmSeats.length) {
           const seatPlan = llmSeats[nextIdx++]!;
-          const outcome = await translateWithGmLlm({
+          const request = {
             llm: params.llm!,
             politicalAdjudication: params.politicalAdjudication,
             ...(guide && { guide: guide.content }),
             seatId: seatPlan.seatId,
             mandates: seatPlan.seatMandates,
             items: seatPlan.pendingForLlm,
+            recipients: input.matter_recipients?.[seatPlan.seatId] ?? [],
+            prior: input.submissions.find(s=>s.decision.seat_id===seatPlan.seatId)?.prior_matters,
             simDate,
             commodityCatalog,
-          });
+          };
+          const outcome = await translateWithGmLlm(request);
+          if (outcome.errors.size) {
+            const repair = await translateWithGmLlm({...request,
+              guide:`${request.guide ?? ''}\n仅修正缺失、重复或格式错误的条款，每条返回一次。`,
+              items:request.items.filter(item=>outcome.errors.has(item.item_id))});
+            for (const [id,fixed] of repair.byItemId) {
+              outcome.byItemId.set(id,fixed);
+              outcome.errors.delete(id);
+            }
+            if (repair.usage) usage.push(repair.usage);
+          }
           llmOutcomes.set(seatPlan.seatId, outcome);
         }
       }),
@@ -348,7 +370,9 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
         params.politicalAdjudication || t?.intent || (item.intent && mode === "llm") || item.intent?.kind === "stance"
           ? reviewIntent(item, t)
           : undefined;
-      const addRuling = (ruling: AdjudicationRuling) => rulings.push(intent ? { intent, ...ruling } : ruling);
+      const addRuling = (ruling: AdjudicationRuling) => rulings.push({
+        ...(intent && {intent}), ...(t?.matters && {matters:t.matters}), ...ruling,
+      });
       const holdForReview = (reason: string) => {
         recordUnmapped(seatId, item, reason);
         addRuling({
@@ -483,7 +507,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             command_ids: [],
             ...(condRes ? { condition_resolution: condRes } : {}),
           });
-        } else holdForReview("DM 未明确批准原结构化条款，禁止替换参数或默认放行");
+        } else holdForReview(llmOutcome?.errors.get(item.item_id) ?? "GM 未明确批准原结构化条款，禁止替换参数或默认放行");
         continue;
       }
       if (entry.deterministic) {
@@ -527,7 +551,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       }
 
       if (entry.status === "unmapped_deterministic") {
-        const reason = "等待 DM 审核原单并提交结构化裁定，未调用模型";
+        const reason = "等待 GM 审核原单并提交结构化裁定，未调用模型";
         recordUnmapped(seatId, item, reason, "dm_review");
         addRuling({
           ruling_id: rulingId,
@@ -620,6 +644,11 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
             rejectCap = opType;
             break;
           }
+          const budget = opType === 'UpdateBudgetLine' && world.state_economy?.[mandate.target_ref]?.budget;
+          if (budget) {
+            const issue = inspectBudgetLine(budget,normalized).issue;
+            if (issue) { rejectReason = issue.issue; break; }
+          }
           builtSpecs.push({ opType, mandate, payload: normalized, spec });
         }
 
@@ -709,7 +738,7 @@ export async function adjudicateFrozenRound(params: AdjudicateFrozenRoundParams)
       const reason =
         t?.unmapped_reason ??
         t?.authority_basis ??
-        (t ? "DM 未给出可执行裁定" : "DM 回包缺失、重复或格式无效，需复核");
+        (t ? "GM 未给出可执行裁定" : llmOutcome?.errors.get(item.item_id) ?? "GM 未返回本项裁定，需复核");
       recordUnmapped(seatId, item, reason, t?.suggested_capability);
       addRuling({
         ruling_id: rulingId,

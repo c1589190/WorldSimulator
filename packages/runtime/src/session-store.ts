@@ -75,6 +75,16 @@ export function createSessionTables(db: DatabaseSync, schema: "main" | "live") {
       );
       CREATE INDEX IF NOT EXISTS ${schema}.seat_letters_inbox ON seat_letters(branch,recipient_seat,recipient_participant,sequence);
       CREATE INDEX IF NOT EXISTS ${schema}.seat_letters_pending ON seat_letters(branch,sequence) WHERE handled_at IS NULL;
+      CREATE TABLE IF NOT EXISTS ${schema}.assistance_events (
+        seq INTEGER PRIMARY KEY, round_id TEXT NOT NULL, seat TEXT NOT NULL, operator_hash TEXT NOT NULL,
+        topic TEXT NOT NULL, actor TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+        body TEXT NOT NULL, version TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL,
+        UNIQUE(round_id,seat,operator_hash,topic,actor,request_id)
+      );
+      CREATE TRIGGER IF NOT EXISTS ${schema}.assistance_no_update BEFORE UPDATE ON assistance_events
+        BEGIN SELECT RAISE(ABORT,'immutable assistance event'); END;
+      CREATE TRIGGER IF NOT EXISTS ${schema}.assistance_no_delete BEFORE DELETE ON assistance_events
+        BEGIN SELECT RAISE(ABORT,'immutable assistance event'); END;
       CREATE TABLE IF NOT EXISTS ${schema}.gm_questions (
         question_id TEXT PRIMARY KEY,
         branch TEXT NOT NULL${branchRef},

@@ -181,6 +181,8 @@ function validateDecision(decision: DecisionSubmission): void {
   uniqueIds(decision.items.map((item) => item?.item_id));
   for (const item of decision.items) {
     if (
+      (item.references !== undefined && (!Array.isArray(item.references) || item.references.length > 20 ||
+        new Set(item.references).size !== item.references.length || item.references.some((ref: unknown) => typeof ref !== 'string' || !idPattern.test(ref)))) ||
       typeof item.raw_order !== "string" ||
       !item.raw_order.trim() ||
       item.raw_order.length > 8000 ||
@@ -190,6 +192,7 @@ function validateDecision(decision: DecisionSubmission): void {
           ![
             "item_id",
             "raw_order",
+            "references",
             "mode_hint",
             "conditional",
             "structured",

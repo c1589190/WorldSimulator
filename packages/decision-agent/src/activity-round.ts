@@ -112,7 +112,7 @@ function activitySystemPrompt(politicalAdjudication: boolean) {
 在本阶段，你不会直接签署具有法律约束力的最终经济指令，而是先了解当前局势、整理工作备注、向本国首脑/执政联盟或邻国发出非正式/半正式磋商、或向 GM 提出政策/地方工程动议申请，供随后的正式决策轮使用。
 
 请根据传入的 role、objective 与 activity_briefing（包含本国公开市场物价、宏观统计、在审政治议案、近期公开动态与收到的定向往来）做出选择：
-1. 若本回合局势平稳、暂无新倡议或对外表态需求，可直接回复观望，尽量节省步数：
+1. 若本回合局势平稳、暂无新倡议或对外表态需求，可直接回复观望：
    {"activity_status":"quiet","items":[],"summary":"本轮暂无新增动作，维持观察"}
 2. 若需发声、联络或提案，只返回一个合法 JSON 对象：
    {"activity_status":"active","items":[{"item_id":"act-1","kind":"policy_initiative","title":"简短标题","detail":"具体主张或诉求说明","visibility":"direct","target_seat_id":"可选目标席位ID"}],"summary":"本轮常规活动小结"}
@@ -180,7 +180,7 @@ export async function runActivityRound(
 
   const resolvedCreds = new Map(seats.map(seat => [seat.id, resolveSeatCredentials(seat, options)]));
   const toolsEnabled = options.enableTools ?? Boolean(options.workspaceBaseDir || options.webResearch);
-  const defaultMaxSteps = Math.max(0, Math.min(options.maxToolSteps ?? 4, 20));
+  const defaultMaxSteps = options.maxToolSteps ?? Infinity;
   const memory = new DecisionMemory(options.memoryPath ?? ".local/decision-agent.sqlite");
   const workspaceManagers = new Map<string, WorkspaceManager>();
 
@@ -265,7 +265,7 @@ export async function runActivityRound(
         AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, Date.parse(briefing.deadline) - Date.now()))),
       ]);
       const workspaceSummary = seatWorkspace ? summarizeWorkspace(seatWorkspace) : undefined;
-      const seatMaxSteps = Math.max(0, Math.min(seat.maxToolSteps ?? defaultMaxSteps, 20));
+      const seatMaxSteps = seat.maxToolSteps ?? defaultMaxSteps;
       const useTools = toolsEnabled && seatMaxSteps > 0;
       const inputProfile = options.inputProfile ?? "compact";
       const deliveredBriefing = useTools && briefing.seat_kind !== "political_actor"

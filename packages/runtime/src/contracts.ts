@@ -303,6 +303,7 @@ export interface ConditionalClause {
 }
 
 export interface SubmissionItem {
+  readonly references?: readonly Id[] | undefined;
   readonly directive?: import("./directive-schema.js").Directive | undefined;
   readonly item_id: Id;
   readonly raw_order: string;
@@ -391,6 +392,7 @@ export interface PoliticalAgenda {
 }
 
 export interface DeliveryPayload {
+  readonly matter_notice?: {readonly matter_id:Id; readonly source_seat:Id; readonly reply_to?:Id};
   readonly case_notice?: Omit<DeliveredCaseNotice, "message_id">;
   readonly transport_inherited?: readonly Id[];
   readonly political?: PoliticalAgenda;
@@ -444,6 +446,11 @@ export interface RoundPreparation {
 }
 
 export interface FrozenSubmission {
+  readonly prior_matters?: readonly {
+    readonly item_id: string;
+    readonly matters: NonNullable<AdjudicationRuling['matters']>;
+    readonly notices?: readonly {message_id:Id; matter_id:Id; source_seat:Id; note:string}[];
+  }[];
   readonly decision: DecisionSubmission;
   readonly content_hash: string;
   readonly frozen_at: string;
@@ -451,6 +458,7 @@ export interface FrozenSubmission {
 }
 
 export interface AdjudicationRuling {
+  readonly matters?: readonly import('zod').output<typeof import('./decision-intent.js').matterSchema>[] | undefined;
   readonly intent?: DecisionIntent | undefined;
   readonly disposition?: CaseDispositionRef | undefined;
   readonly quantity_unit?: string | undefined;
@@ -680,7 +688,7 @@ export interface AtlasSeat {
 export interface AtlasDecisionItem {
   readonly intent: SubmissionItem;
   readonly ruling?: Pick<AdjudicationRuling, "outcome" | "quantity_cap" | "quantity_unit" | "requested_qty"> &
-    Partial<Pick<AdjudicationRuling, "authority_basis" | "evidence" | "condition_resolution">> &
+    Partial<Pick<AdjudicationRuling, "matters" | "authority_basis" | "evidence" | "condition_resolution">> &
     { readonly reason?: string };
   readonly facts: readonly (SeatFact & {
     readonly requested_qty?: number;
@@ -699,6 +707,7 @@ export interface AtlasView {
 }
 
 export interface AdjudicationInput {
+  readonly matter_recipients?: Readonly<Record<Id,readonly Id[]>>;
   readonly anchor: RoundAnchor;
   readonly economy_rules_version?: CampaignSettings["economy_rules_version"];
   readonly economy_start_date?: string;

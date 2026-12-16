@@ -5,7 +5,7 @@ import { activeSettlementVersions, archiveResult, clearTrials, loadTrial, savePe
 import { canonicalizeJson, type Id, type TurnPreview } from "@worldsim/core";
 import type { SeatReceipt, TimelineNode, TurnBundle, WorkbenchMeasurements, SeatAttemptFailure } from "../contracts.js";
 import { validateRegionalBundle } from "../regions.js";
-import { validateBundle } from "../adjudication.js";
+import { matterRecipients, validateBundle } from "../adjudication.js";
 import { type SettlementInput } from "../allocation-history.js";
 import { AdjudicationDocket } from "../adjudication-docket.js";
 import { AdjudicationReview } from "../adjudication-review.js";
@@ -48,6 +48,21 @@ interface Dependencies {
 export class SettlementCommit {
   constructor(private readonly deps: Dependencies) {}
 
+  approveTrial(host: string, branch: Id, bundleDigest: string, reason: string) {
+    return this.deps.store.transaction(() => {
+      this.deps.identityAccess.host(host);
+      const round = this.deps.settlementSources.round(branch);
+      const roundId = String(round.round_id);
+      if (!reason.trim() || reason.length > 2000) throw new RuntimeError('ERR_INVALID_INPUT');
+      if (!round.frozen_at || !loadTrial(this.deps.store,bundleDigest,roundId) || !this.deps.store.run(
+        `UPDATE intake_reviews SET approved_digest=?,reason=?,approved_at=? WHERE round_id=? AND current_digest=?
+         AND (approved_digest IS NULL OR reason=?)`,bundleDigest,reason,this.deps.now(),roundId,bundleDigest,reason)) {
+        throw new RuntimeError('ERR_STALE_DRAFT');
+      }
+      return {bundle_digest:bundleDigest};
+    });
+  }
+
   commitTurn(host: string, branch: Id, bundleDigest: string): TimelineNode {
     const committedNode = this.deps.store.transaction(() => {
       this.deps.identityAccess.host(host);
@@ -55,6 +70,10 @@ export class SettlementCommit {
       if (committed) return this.deps.historyLedger.readAncestor(branch, String(committed.node_hash));
       const round = this.deps.settlementSources.round(branch);
       const roundId = String(round.round_id);
+      const signing = this.deps.store.row('SELECT * FROM intake_reviews WHERE round_id=?',roundId);
+      if (signing && (signing.current_digest !== bundleDigest || signing.approved_digest !== bundleDigest)) {
+        throw new RuntimeError('ERR_REVIEW_REQUIRED');
+      }
       const ticket = loadTrial(this.deps.store, bundleDigest, roundId);
       const context = this.deps.settlementContext.commandContext(branch, roundId);
       if (round.frozen_at === null || !ticket || ticket.context_hash !== this.deps.settlementContext.contextHash(branch, context)) {
@@ -73,13 +92,13 @@ export class SettlementCommit {
       if (Object.entries(activeSettlementVersions).some(([key,v]) => input[key as keyof typeof activeSettlementVersions] !== v)) {
         throw new RuntimeError("ERR_STALE_DRAFT", "结算规则已更新，请重新试算并审核");
       }
-      if (adjudication && digest([roundId, bundle, ticket.context_hash, input, preview.preview_digest]) !== bundleDigest) {
+      if ((adjudication || signing) && digest([roundId, bundle, ticket.context_hash, input, preview.preview_digest]) !== bundleDigest) {
         throw new RuntimeError("ERR_STALE_DRAFT", "试算输入与摘要不符");
       }
       const regional = this.deps.store.currentRegion(branch,head.node_hash);
       if (regional?.request.enabled) validateRegionalBundle(regional,bundle,submissions.map(s => s.decision));
       const owners = validateBundle(bundle, submissions, packets, this.deps.settlementContext.offers(roundId),
-        new Set(Object.keys(context.scenario_events ?? {})));
+        new Set(Object.keys(context.scenario_events ?? {})),matterRecipients(context));
       const { end: simDate, calendarDay } = this.deps.settlementCalendar.economicWindow(head);
       const nodeHash = digest([branch, head.node_hash, simDate, preview.state_hash, bundleDigest]);
       const now = this.deps.now();
@@ -134,6 +153,24 @@ export class SettlementCommit {
           this.deps.communication.add({ ...bindingAudience(binding), kind: "receipt", base: nodeHash, round: roundId,
             payload: { receipt, decisions: receipt.decisions!,
               packet: this.deps.briefingBuilder.packet(node, { branch, base_node_hash: nodeHash, turn: node.snapshot.tick }, seat) } });
+        }
+      }
+      for (const ruling of bundle.rulings) {
+        for (const [index,matter] of (ruling.matters ?? []).entries()) {
+          if (!matter.assignment || !ruling.source_seat_id) continue;
+          const {seat_id,notice,reply_to}=matter.assignment;
+          const binding=this.deps.communication.binding(branch,seat_id);
+          if (!binding || !this.deps.identityAccess.liveBinding(binding,this.deps.store.lookupNode(nodeHash)!)) {
+            throw new RuntimeError('ERR_SCOPE');
+          }
+          const reference=digest({receipt_node:nodeHash,item_id:ruling.source_ref});
+          const parent=reply_to && submissions.find(s=>s.decision.seat_id===ruling.source_seat_id)?.prior_matters
+            ?.find(source=>source.item_id===ruling.source_ref)?.notices?.find(n=>n.message_id===reply_to);
+          if (reply_to && !parent) throw new RuntimeError('ERR_SCOPE');
+          const matter_id=parent ? parent.matter_id : matter.matter_id ?? digest([reference,index]);
+          this.deps.communication.add({...bindingAudience(binding),kind:'narrative',base:nodeHash,
+            series:digest(['matter',branch,nodeHash,ruling.ruling_id,index,matter_id]),
+            payload:{matter_notice:{matter_id,source_seat:ruling.source_seat_id,...(reply_to && {reply_to})},note:notice}});
         }
       }
       publishDispatches(this.deps.store,settled,issued);

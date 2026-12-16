@@ -17,6 +17,7 @@ export { simulateTurn, type TurnOptions, type TurnPreview } from "./turn.js";
 export { strategicCapacity, type CapacityReport } from "./capacity.js";
 export { applyOpeningAmendment, type InventoryAmendment, type OpeningAmendment } from "./opening-amendment.js";
 export type { EconomyPolicies, ReservePolicy, ExpansionPolicy } from "./policies.js";
+export { inspectBudgetLine } from './economy/budget-review.js';
 export type { LocalMarketPolicy } from "./local-pricing.js";
 export type { LaborMarketPolicy } from "./production.js";
 export type { PortfolioExchangePolicy } from "./portfolio-exchange.js";

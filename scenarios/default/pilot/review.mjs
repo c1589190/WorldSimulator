@@ -1,13 +1,15 @@
 import { policy, gmMode, economyVersion, concurrency, timeoutMs, engineTimeoutMs, rounds } from "./config.mjs";
 import { adjudicateFrozenRound } from "@worldsim/decision-agent";
 
-async function reviewAndCommit({ roundFrozen, gm, desk, q, seatOperators, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, observeGm, gmStream, unmappedStore, finishSettlement, activitySummary, quarterReports, startingTick, gmManagedCountries }) {
+import { reconsider } from './host-review.mjs';
+async function reviewAndCommit({ choose, roundFrozen, gm, desk, q, seatOperators, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, observeGm, gmStream, unmappedStore, finishSettlement, activitySummary, quarterReports, startingTick, gmManagedCountries }) {
       if (!roundFrozen) await gm.call("freeze_round", { branch: "main", close_deferred: true, close_absent: true });
       const frozenInput = await gm.call("get_frozen_submissions", { branch: "main" });
       const headNode = await gm.call("query_world_slice", { branch: "main" });
 
       const docket = policy.enabled && await desk.status();
-      const prior = docket && !docket.review?.stale && docket.review;
+      const prior = docket ? (!docket.review?.stale && docket.review)
+        : roundFrozen && await gm.call('gm_pending_review',{branch:'main'});
       const skills = ["gm-turn-adjudication", "gm-economy-audit"];
       const hasSupport = frozenInput.submissions.some(({ decision }) => decision.items.some(item =>
         ["RecordSupport","ReserveCommitment","PayCommitment","ReleaseCommitment","RecordOutreach"].includes(item.structured?.op_type)));
@@ -42,7 +44,17 @@ async function reviewAndCommit({ roundFrozen, gm, desk, q, seatOperators, llmBas
 
       if (checklist) bundle = desk.attach(bundle, checklist);
       let preview = prior ? { kind: "valid", ...prior } : await gm.call("simulate_turn", { bundle }, undefined, engineTimeoutMs);
-      // 不删命令或替主持改判。保留冻结原单，由主持修正后重新试算。
+      // Signed political dockets must go back through their own review procedure.
+      const seenTrials = new Set();
+      while (choose && !policy.enabled && preview.kind==='validation') {
+        const fingerprint = JSON.stringify(bundle);
+        if (seenTrials.has(fingerprint)) break;
+        seenTrials.add(fingerprint);
+        const next=await reconsider(bundle,preview,choose,frozenInput,headNode.snapshot.commodities);
+        if (!next) break;
+        bundle=next;
+        preview=await gm.call('simulate_turn',{bundle},undefined,engineTimeoutMs);
+      }
       if (preview.kind === "validation") {
         process.stderr.write(`[pilot] R${q} 试算退回 ${preview.code}，未发布，原单仍冻结\n`);
       }
@@ -52,6 +64,16 @@ async function reviewAndCommit({ roundFrozen, gm, desk, q, seatOperators, llmBas
 
       const digest = policy.enabled ? await desk.sign(skills) : preview.bundle_digest;
       if (!digest) return false;
+      const progress = !policy.enabled && await gm.call('gm_intake_progress',{branch:'main'});
+      if (progress?.review && progress.review.approved_digest !== digest) {
+        const approval = choose && await choose('请审签当前试算。核对命令、裁定与执行回执，确认符合原意且无需修改时返回 {"approve":true,"reason":"批准依据"}，否则返回 {"approve":false}。',
+          {bundle_digest:digest, submissions:frozenInput.submissions.map(s=>s.decision), rulings:bundle.rulings,
+            commands:bundle.commands, receipts:preview.preview.receipts});
+        if (approval?.approve !== true || typeof approval.reason !== 'string' || !approval.reason.trim()) {
+          throw Object.assign(new Error('试算尚未签署。请主持通过 gm_pending_review 核对摘要并审签。'),{code:'PILOT_PAUSED'});
+        }
+        await gm.call('gm_approve_trial',{branch:'main',bundle_digest:digest,reason:approval.reason});
+      }
       const committed = await gm.call("commit_turn", { branch: "main", bundle_digest: digest });
       policy.interrupt("after-commit");
       const replay = await gm.call("verify_replay", { branch: "main" }, undefined, engineTimeoutMs);

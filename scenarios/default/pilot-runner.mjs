@@ -3,6 +3,8 @@ import { studioOpening, installedSubstrate } from "./scenario-studio.mjs";
 import { runServeOnly, existingOpening, createPilotContextProvider, openPilotRuntimeServer } from "./pilot/server.mjs";
 import { loadLlmConfig, configureModelConcurrency, apiFormats, readLlmConnection, discoverModelRoutes, modelRoute, WebResearchTool, DeepSeekSearchProvider, OocFeedbackStore, UnmappedOrdersStore, takeModelMetrics, resolveSeatCredentials, collectOocFeedback, SeatMailCoordinator, runDecisionAgents } from "@worldsim/decision-agent";
 import { readFile, mkdir, writeFile, appendFile } from "node:fs/promises";
+import { watchQuestions } from './pilot/questions.mjs';
+import { relationBrief } from './pilot/relations.mjs';
 import { readWorldNode } from "./world-node.mjs";
 import { regionalFixture } from "./regional-fixture.mjs";
 import { supportFixture } from "./support-fixture.mjs";
@@ -25,6 +27,8 @@ import { summarizeFiscalMetrics, buildGmNonSeatNodeUpdate } from "./pilot/metric
 import { readUsage, regionalUsage } from "./regional-usage.mjs";
 import { runConcurrent } from "./pilot/concurrency.mjs";
 import { runActivity } from "./pilot/activity.mjs";
+import { prepareCandidate } from './pilot/assistance.mjs';
+import { hostModel, reviewIntake } from './pilot/host-review.mjs';
 import { reviewAndCommit } from "./pilot/review.mjs";
 import { publishReport } from "./pilot/report.mjs";
 
@@ -143,7 +147,6 @@ async function main() {
     webResearch = new WebResearchTool({
       provider: new DeepSeekSearchProvider(),
       cacheDbPath: join(directory, "web-research-cache.sqlite"),
-      maxCallsPerRound: 5,
     });
   }
 
@@ -211,6 +214,12 @@ async function main() {
   if (initialHostEvents.cursor) hostRun.cursor = { ...initialHostEvents.cursor, question_after: 0, events: [] };
   await publishHostRun(directory, hostRun, { status: "running" });
 
+  const automatic = mockLlm ? values.ga : gmMode === 'llm';
+  const choose = automatic ? hostModel({llmBaseUrl,llmApiKey,gmModel,gmApiFormat,gmStream,observeGm,timeoutMs}) : undefined;
+  const questions = automatic && values['gm-rules'] !== false ? watchQuestions({
+    runtime, host, gm, runId, seatTokens, connection: { baseUrl:llmBaseUrl, apiKey:llmApiKey, observe:observeGm('question'),
+      request:{ model:gmModel, apiFormat:gmApiFormat, stream:gmStream } },
+  }) : undefined;
   async function publishTerminalState(status) {
     const page = await runtime.waitForHostEvents(host, "main", { run_id: runId, timeout_ms: 0 });
     const cursor = page.cursor && { ...page.cursor, question_after: 0, events: [] };
@@ -363,10 +372,7 @@ async function main() {
       const current=runtime.worldView(host,"main").snapshot.chronology;
       if(current){
         for(const seat of new Set([...mailRoster,...capacitySeats])){
-          const relations=current.relations.filter(r=>[r.a,r.b].includes(seat.country)&&(!r.visible||r.visible[seat.country]<=current.at));
-          seat.objective=originalGoals.get(seat.id)??"";
-          if(relations.length)seat.objective+=" 本席相关关系（剧本设定）"+JSON.stringify(relations.map(({a,b,type,directional})=>({a,b,type,directional})))+
-            "。请独立决定财政措施，并在理由中表明是否愿意停火、是否提出或接受赔偿与领土安排。可明确拒绝，未签署的表态不会自动生效。";
+          seat.objective = (originalGoals.get(seat.id) ?? '') + relationBrief(current, seat.country);
         }
       }
       const allocation = await desk.schedule();
@@ -385,7 +391,7 @@ async function main() {
         });
         if (allocation && (await desk.status()).node_hash !== allocation.request.base_node_hash) return false;
         await refreshBindings();
-        await desk.drafts(d => d.round_id === null && d.kind === "narrative" && d.payload.case_notice);
+        await desk.drafts(d => d.round_id === null && d.kind === "narrative" && (d.payload.case_notice || d.payload.matter_notice));
       }
 
       const existingStatus = await gm.call("round_status", { branch: "main" });
@@ -424,9 +430,15 @@ async function main() {
       }
 
       const plan = { round_id: planRoundId };
+      if (values.ga && !policy.enabled && !roundFrozen) runtime.requireIntakeReview(host,'main',planRoundId);
+      const assistedRound = values.ga || !!runtime.intakeProgress(host,'main').review;
       let decisionResults = [];
       const diplomacyCounterparties = agentSeats.map(s => ({ seat_id: s.id, country: s.country, role: s.role }));
+      if (choose && !roundFrozen && Date.now() >= roundDeadline) {
+        throw new Error('收单已截止，尚未完成主持初审，请主持核对原单后处理');
+      }
       if (!roundFrozen && Date.now() < roundDeadline) {
+        await questions?.revisit(planRoundId);
         const mail = new SeatMailCoordinator({
           host: gm, runtime: baseUrl, branch: "main", baseUrl: llmBaseUrl, apiKey: llmApiKey, model: llmModel, apiFormat,
           stream: streamOverride, timeoutMs, phase: "decision", phaseId: planRoundId, deadline: new Date(roundDeadline).toISOString(),
@@ -434,8 +446,11 @@ async function main() {
           feedbackFile: values["ooc-feedback"] ? oocFeedbackPath : undefined,
         }, mailRoster);
         decisionResults = await mail.run(async () => {
-          if (!dispatchSeats.length) return [];
           const decisionOptions = {
+            ...(assistedRound && {assist: async (seat, round, version, signal) => {
+              const ga = runtime.grantAssistant(host, 'main', seat, {round_id:round, topic:'decision'});
+              await prepareCandidate(ga, version, choose, roundDeadline, signal);
+            }}),
             politicalAdjudication: policy.enabled, seatSkill:desk.seatSkill,
             runtime: baseUrl,
             branch: "main",
@@ -456,7 +471,7 @@ async function main() {
             ...(webResearch ? { webResearch } : {}),
             ...(values["ooc-feedback"] ? { oocFeedback: { enabled: true, filePath: oocFeedbackPath, deferUntilSettlement: true } } : {}),
           };
-          let results = await runDecisionAgents(decisionOptions, dispatchSeats);
+          let results = dispatchSeats.length ? await runDecisionAgents(decisionOptions, dispatchSeats) : [];
           await recordAttempts("decision", planRoundId, 1, results);
 
           const failedResults = results.filter(r => r.status === "failed" &&
@@ -471,7 +486,27 @@ async function main() {
             const retryBySeat = new Map(retried.map(r => [r.seat, r]));
             results = results.map(r => retryBySeat.get(r.seat) ?? r);
           }
+          if (assistedRound && results.some(result=>result.status==='failed')) {
+            await publishTerminalState('pilot_paused');
+            throw new Error('协商仍有未确认事项。进度已保存，主持可通过 gm_intake_progress 查看异常并续跑。');
+          }
           await checkPendingDecisions(planRoundId);
+          if (choose) await reviewIntake({gm,roundId:planRoundId,deadline:roundDeadline,seats:agentSeats,choose,
+            read: (seat,view) => {
+              const token = seatTokens[seat.id];
+              if (view==='questions') return runtime.seatQuestions(token,0,planRoundId);
+              if (view==='pending') return runtime.seatCarryItems(token);
+              const packet=runtime.getBriefing(token);
+              if (packet.round_id!==planRoundId) throw new Error('初审简报已失效');
+              return packet.views[view] ?? [];
+            },
+            redispatch: async seats => {
+              const revised=await runDecisionAgents(decisionOptions,seats);
+              await recordAttempts('decision',planRoundId,3,revised);
+              results=results.filter(r=>!seats.some(s=>s.id===r.seat)).concat(revised);
+              if (revised.some(r=>r.status!=='submitted')) throw new Error('修订未完成，保留收单窗口');
+            },
+          });
           return results;
         });
       }
@@ -482,7 +517,7 @@ async function main() {
       );
 
       if(!roundFrozen)policy.interrupt("before-freeze");
-    return reviewAndCommit({ roundFrozen, gm, desk, q, seatOperators, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, observeGm, gmStream, unmappedStore, finishSettlement, activitySummary, quarterReports, startingTick, gmManagedCountries });
+    return reviewAndCommit({ choose, roundFrozen, gm, desk, q, seatOperators, llmBaseUrl, llmApiKey, gmModel, gmApiFormat, observeGm, gmStream, unmappedStore, finishSettlement, activitySummary, quarterReports, startingTick, gmManagedCountries });
     }
 
     for (let q = completedTurns + 1; q <= startingTick + rounds;) {
@@ -522,6 +557,7 @@ async function main() {
     if (error.code === "PILOT_PAUSED") await publishTerminalState("pilot_paused");
     throw error;
   } finally {
+    await questions?.stop();
     await gm.close();
     await close();
     agentContext.close();

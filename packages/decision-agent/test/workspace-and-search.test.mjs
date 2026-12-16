@@ -341,6 +341,15 @@ test("DeepSeekSearchProvider posts to /v1/tools/search & /v1/tools/fetch and red
   }
 });
 
+test('联网检索默认不限调用次数，显式配额仍可选', async t => {
+  const tool = new WebResearchTool({provider:{name:'local', async search(){return {results:[]};}}});
+  t.after(()=>tool.close());
+  for(let i=0;i<12;i++) {
+    const answer=await tool.search({seatId:'seat',roundId:'round',simDate:'1936-01'},{query:`历史资料 ${i}`});
+    assert.equal(answer.remaining_quota,null);
+  }
+});
+
 test("WebResearchTool enforces caching, per-round quotas, SSRF guard, and anti-spoiler audit", async () => {
   let searchCalls = 0;
   let fetchCalls = 0;

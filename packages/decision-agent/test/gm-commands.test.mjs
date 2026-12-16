@@ -102,6 +102,23 @@ function buildGmTestRuntime(t) {
   return { runtime, host, token, plan, anchor };
 }
 
+test('公共工程工资受款与采购缺件在预检和主持端一致退回', async t => {
+  const { runtime, host, token, anchor } = buildGmTestRuntime(t);
+  const items = [{kind:'public_works',monthly_cap:10,wage_share:0.3}, {kind:'procurement',monthly_cap:5}]
+    .map((payload,i)=>({item_id:`row-${i}`,raw_order:'核实预算条件',structured:{op_type:'UpdateBudgetLine',target_id:'IT',mandate_id:'m-bud',payload}}));
+  for (const [index,item] of items.entries()) {
+    const result = runtime.preflightDecision(token,anchor.base_node_hash,item.structured);
+    assert.ok(result.issues.some(x=>x.field === (index ? 'payload.good_id':'payload.wage_share')));
+  }
+  runtime.submit(token,{...anchor,submission_id:'unfinished',seat_id:'it-econ',submission_status:'submitted',items});
+  runtime.freeze(host,'main');
+  const result = await adjudicateFrozenRound({world:runtime.worldView(host,'main').snapshot,
+    input:runtime.adjudicationInput(host,'main'),seatOperators:{'it-econ':'agent-it'},mode:'deterministic',bundleId:'review'});
+  assert.deepEqual(result.bundle.commands,[]);
+  assert.deepEqual(result.bundle.rulings.map(r=>r.outcome),['deferred','deferred']);
+  assert.match(result.bundle.rulings[0].authority_basis,/工资受款/);
+});
+
 test("无模型时不从原文、键值或嵌入的 CMD_JSON 执行命令", async t => {
   const { runtime, host, token, plan, anchor } = buildGmTestRuntime(t);
   runtime.submit(token, {

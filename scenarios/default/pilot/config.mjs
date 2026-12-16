@@ -17,13 +17,15 @@ const { values } = parseArgs({
     countries: { type: "string" },
     "llm-config": { type: "string" },
     profiles: { type: "string" },
+    "ga": { type: "boolean", default: false },
+    "gm-rules": { type: "boolean", default:true },
     "gm-mode": { type: "string" },
     "gm-model": { type: "string" },
     "economy-version": { type: "string", default: "dynamic-market-v2" },
     "enable-search": { type: "boolean", default: false },
     "ooc-feedback": { type: "boolean", default: true },
     concurrency: { type: "string", default: "4" },
-    "max-tool-steps": { type: "string", default: "10" },
+    "max-tool-steps": { type: "string" },
     "timeout-ms": { type: "string", default: "600000" },
     "mail-tail-ms": { type: "string" },
     resume: { type: "boolean", default: false },
@@ -46,7 +48,7 @@ const { values } = parseArgs({
     "gm-actor": { type: "string" },
     "mock-interrupt": { type: "string" },
     "political-model": { type: "string" },
-    "activity-max-tool-steps": { type: "string", default: "3" },
+    "activity-max-tool-steps": { type: "string" },
     "api-format": { type: "string" },
     "gm-api-format": { type: "string" },
     "stream": { type: "string" },
@@ -62,14 +64,14 @@ if (values.help) {
   process.stdout.write(
     "npm run scenario:default:pilot -- [--dir .local/pilot-1936] [--author] [--scenario .local/.../scenario-….json] [--from-node .local/.../world-node-....json] [--export-node] [--rounds 2|--quarters 2] [--months-per-turn 1|2|3] [--countries DE,GB,FR,US] " +
     `[--llm-config <配置文件，默认 ${defaultLlmConfigPath}>] [--profiles <分席模型覆写 JSON>] ` +
-    "[--gm-mode hybrid|llm|deterministic] [--gm-model <GM 模型>] " +
+    "[--gm-mode hybrid|llm|deterministic] [--ga] [--gm-rules] [--gm-model <GM 模型>] " +
     "[--api-format auto|responses|chat_completions|anthropic|gemini] [--gm-api-format auto|responses|chat_completions|anthropic|gemini] [--stream true|false] " +
     "[--economy-version dynamic-market-v2|fixed-v1] [--enable-search] " +
     "[--no-activity-round] [--include-political-seats none|major|all] [--max-political-per-country 2] " +
     "[--political-review] [--office-trial | --personnel-trial [--verified-deputy [--fiscal-pressure]]] [--reviewer human|llm|hybrid] [--gm-actor <主持标识>] [--mock-llm --political-fixture retain|appoint] " +
     "[--regional-config <名册文件> | --mock-llm --regional-fixture full|demand] " +
-    "[--mock-llm --support-fixture withdraw|missed|delivered] [--political-model <轻量模型>] [--activity-max-tool-steps 3] " +
-    "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps 10] [--timeout-ms 600000] [--mail-tail-ms 30000] " +
+    "[--mock-llm --support-fixture withdraw|missed|delivered] [--political-model <轻量模型>] [--activity-max-tool-steps <可选步数，默认不限>] " +
+    "[--no-ooc-feedback] [--concurrency 4] [--max-tool-steps <可选步数，默认不限>] [--timeout-ms 600000] [--mail-tail-ms 30000] " +
     "[--resume] [--run-id <id>] [--decision-input compact|reference] [--allow-offline-defaults] [--mock-llm] [--serve] [--serve-only] [--port 4140]\n" +
     "建局请用 --author --dir .local/<新目录>，以 author-credentials.json 连接 gm_scenario_status。--scenario 可复用已发布剧本。\n" +
     "环境变量：WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_API_KEY / WORLDSIM_LLM_KEY_FILE、WORLDSIM_LLM_MODEL、" +
@@ -86,9 +88,15 @@ const monthsPerTurn = values["months-per-turn"] === undefined ? undefined : Numb
 
 const concurrency = Number(values.concurrency);
 
-const maxToolSteps = Number(values["max-tool-steps"]);
+function optionalSteps(name, minimum) {
+  if (values[name] === undefined) return undefined;
+  const count = Number(values[name]);
+  if (!Number.isSafeInteger(count) || count < minimum) throw new Error(`--${name} 须为不小于 ${minimum} 的整数`);
+  return count;
+}
+const maxToolSteps = optionalSteps('max-tool-steps', 1);
 
-const activityMaxToolSteps = Number(values["activity-max-tool-steps"]);
+const activityMaxToolSteps = optionalSteps('activity-max-tool-steps', 0);
 
 const maxPoliticalPerCountry = Number(values["max-political-per-country"]);
 

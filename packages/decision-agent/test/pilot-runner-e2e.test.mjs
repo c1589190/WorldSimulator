@@ -51,6 +51,84 @@ test("Scheme A reads the default local LLM connection without provider flags or 
   }
 });
 
+for (const assisted of [false,true]) test(`Scheme A ${assisted?'GA 协商':'原单'} 本地模型提交自然语言工单，GM 退回、按原意重交和发布`,async t=>{
+  const dir=makeTempDir('ws-orders-');
+  let reviews=0, revisions=0, translations=0, drafts=0;
+  const relay=createServer(async(req,res)=>{
+    res.setHeader('Content-Type','application/json');
+    if(req.url.endsWith('/models')) return res.end('{"data":[]}');
+    let body='';
+    for await (const chunk of req) body+=chunk;
+    const system=JSON.parse(body).messages[0].content;
+    let reply={};
+    if(system.includes('请审签当前试算')) {
+      reply={approve:true,reason:'仅调查，无预算变更'};
+    } else if(system.includes('冻结前核对')) {
+      reply=++reviews===1?{action:'return',reason:'请确认期限'}:{action:'accept'};
+    } else if(system.includes('GM 指令转译官')) {
+      translations++;
+      reply={translations:[{item_id:'order-1',mapped:false,outcome:'deferred',unmapped_reason:'等待方案',matters:[{subject:'核实赤字',state:'processing'}]}]};
+    } else if(system.includes('中立 GA 工作')) {
+      const data=JSON.parse(JSON.parse(body).messages.at(-1).content);
+      drafts++;
+      if (drafts===2) reply=null;
+      else if (drafts===3) {
+        assert.equal(data.previous[0].orders[0].content,'核实赤字，暂不削减开支');
+        assert.deepEqual(data.pending,[{text:'期限改为三月，其他同上'}]);
+        reply={orders:[{content:'三月核实赤字，暂不削减开支'}]};
+      } else reply={orders:[{content:data.pending.at(-1).text}],...(data.previous && {reviewed_copy:true})};
+    } else if(system.includes('本席决策人')) {
+      const revised=body.includes('请确认期限');
+      if (assisted && (drafts===1 || drafts===2)) {
+        const name=drafts===1?'world_list_letters':'world_retry_translation';
+        const content=drafts===1?'期限改为三月，其他同上':null;
+        return res.end(JSON.stringify({choices:[{message:{content,tool_calls:[{id:name,type:'function',function:{name,arguments:'{}'}}]}}]}));
+      }
+      if (assisted && JSON.parse(body).messages.at(-1).content.includes('"from":"GA"')) {
+        return res.end(JSON.stringify({choices:[{message:{content:null,tool_calls:[{id:'confirm',type:'function',function:{name:'world_confirm_candidate',arguments:'{}'}}]}}]}));
+      }
+      if(revised) revisions++;
+      const text=revised?'下月报告赤字，暂不削减开支':'核实赤字，暂不削减开支';
+      if (assisted) return res.end(JSON.stringify({choices:[{message:{content:text}}]}));
+      reply={orders:[{content:text}]};
+    }
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(reply)}}]}));
+  });
+  relay.listen(0,'127.0.0.1');
+  await once(relay,'listening');
+  t.after(()=>relay.close());
+  const config=join(dir,'llm.json');
+  writeFileSync(join(dir,'key.txt'),'fixture-key',{mode:0o600});
+  writeFileSync(config,JSON.stringify({version:1,base_url:`http://127.0.0.1:${relay.address().port}/v1`,api_key_file:'key.txt',model:'mock',api_format:'chat_completions',stream:false}));
+  await execFileAsync(process.execPath,['scenarios/default/pilot-runner.mjs','--dir',dir,'--llm-config',config,...(assisted?['--ga']:[]),'--countries','DE','--rounds','1','--no-activity-round','--no-ooc-feedback','--gm-mode','llm','--mail-tail-ms','0'],{
+    cwd:repoRoot,timeout:90000,env:Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('WORLDSIM_')))});
+  assert.deepEqual([reviews,revisions,translations],[2,1,1]);
+  const db=new DatabaseSync(join(dir,'campaign.sqlite'),{readOnly:true});
+  t.after(()=>db.close());
+  if (assisted) {
+    const session=new DatabaseSync(join(dir,'campaign.sqlite.sessions.sqlite'),{readOnly:true});
+    t.after(()=>session.close());
+    const signed=db.prepare('SELECT approved_digest,reason FROM intake_reviews').get();
+    assert.equal(signed.reason,'仅调查，无预算变更');
+    assert.equal(signed.approved_digest,db.prepare('SELECT bundle_digest FROM timeline_nodes WHERE bundle_digest IS NOT NULL').get().bundle_digest);
+    assert.deepEqual(session.prepare('SELECT actor FROM assistance_events ORDER BY seq').all().map(row=>row.actor),
+      ['dm','ga','dm','translation_failed','ga','confirmed','dm','ga','confirmed']);
+    assert.equal(drafts,4);
+    assert.equal(JSON.parse(session.prepare("SELECT body FROM assistance_events WHERE actor='ga' ORDER BY seq LIMIT 1 OFFSET 1").get().body).options[0].orders[0].content,'三月核实赤字，暂不削减开支');
+    assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='assistance_events'").get(),undefined);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM decision_returns').get().n,1);
+  assert.match(db.prepare('SELECT decision_json FROM submissions').get().decision_json,/下月报告赤字/);
+  const archive=db.prepare('SELECT bundle_json FROM timeline_nodes WHERE bundle_digest IS NOT NULL ORDER BY world_tick DESC LIMIT 1').get();
+  const {bundle}=JSON.parse(archive.bundle_json);
+  const investigation=bundle.rulings.find(r=>r.source_type==='seat_item' && r.source_ref==='order-1');
+  assert.deepEqual(investigation.matters,[{subject:'核实赤字',state:'processing'}]);
+  assert.equal(investigation.outcome,'deferred');
+  assert.deepEqual(investigation.command_ids,[]);
+  assert.ok(!bundle.commands.some(c=>c.source_ruling_id===investigation.ruling_id));
+  assert.equal(db.prepare("SELECT count(*) n FROM factual_receipts WHERE audience LIKE 'seat/%'").get().n,1);
+});
+
 test("Scheme A preserves an unfrozen round on multiple invalid model responses and defaults only with host override", async () => {
   const dir = makeTempDir("ws-pilot-freeze-guard-");
   let modelRequests = 0;

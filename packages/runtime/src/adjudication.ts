@@ -1,7 +1,7 @@
 import { canonicalizeJson, orderWorldCommands, type Id, type WorldCommand } from "@worldsim/core";
 import type { AdjudicationRuling, BriefingPacket, ConditionalClause, FormalOffer, FrozenSubmission, TurnBundle } from "./contracts.js";
 import { RuntimeError } from "./visibility.js";
-import { pendingLetter, suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep, policyHold, budgetTermConflict } from "./decision-intent.js";
+import { matterSchema, pendingLetter, suggestDecisionIntent, classificationSchema, decisionEffectiveMonth, decisionSubstep, policyHold, budgetTermConflict } from "./decision-intent.js";
 import { dispositionSchema, skillUseSchema } from "./adjudication-schema.js";
 import { receivedOutreach, receivedPosition } from "./support-briefing.js";
 
@@ -84,9 +84,16 @@ function exactKeys(value: object, keys: readonly string[]): void {
 
 function validId(id: unknown): id is string { return typeof id === "string" && id.trim().length > 0; }
 
+export function matterRecipients(context: import('@worldsim/core').CommandContext) {
+  const seats=Object.entries(context.seats);
+  return Object.fromEntries(seats.map(([id,source])=>[id,seats.flatMap(([other,target])=>
+    other!==id && target.actor_ids.some(actor=>source.actor_ids.includes(actor)) ? [other] : [])]));
+}
+
 export function validateBundle(
   bundle: TurnBundle, submissions: readonly FrozenSubmission[], briefings: readonly BriefingPacket[],
   replies: readonly FormalReply[], registeredEventIds: ReadonlySet<Id>,
+  recipients: Readonly<Record<Id,readonly Id[]>> = {},
 ): Map<Id, Id> {
   exactKeys(bundle, ["bundle_id", "branch", "turn", "base_node_hash", "round_id", "frozen_submission_hashes", "loaded_skills", "rules_version",
     "gm_mode", "rulings", "commands", "skill_uses"]);
@@ -122,7 +129,11 @@ export function validateBundle(
   for (const ruling of bundle.rulings) {
     exactKeys(ruling, ["ruling_id", "source_type", "source_ref", "source_seat_id", "outcome", "authority_basis", "evidence",
       "command_ids", "condition_resolution", "friction_effect", "quantity_cap", "rng_record", "requested_qty",
-      "quantity_unit", "intent", "disposition"]);
+      "quantity_unit", "intent", "disposition", "matters"]);
+    if (ruling.matters !== undefined && (ruling.source_type !== 'seat_item' || !Array.isArray(ruling.matters) ||
+        !ruling.matters.length || ruling.matters.length > 20 || ruling.matters.some((m: unknown)=>!matterSchema.safeParse(m).success))) {
+      throw new RuntimeError('ERR_INVALID_INPUT');
+    }
     if ((ruling.intent !== undefined && !classificationSchema.safeParse(ruling.intent).success) ||
       (ruling.disposition !== undefined && !dispositionSchema.safeParse(ruling.disposition).success) ||
       (ruling.requested_qty !== undefined && (!Number.isFinite(ruling.requested_qty) || ruling.requested_qty <= 0)) ||
@@ -141,6 +152,24 @@ export function validateBundle(
     const candidates = ruling.source_type === "seat_item" ? items.filter(item => item.intent.item_id === ruling.source_ref &&
       (ruling.source_seat_id === undefined || item.seat === ruling.source_seat_id)) : [];
     const intent = candidates.length === 1 ? candidates[0] : undefined;
+    if (ruling.matters && intent) {
+      const prior = submissions.find(s=>s.decision.seat_id===intent.seat)?.prior_matters
+        ?.find(source=>source.item_id===intent.intent.item_id);
+      const allowed = new Set(prior?.matters.map(m=>m.matter_id));
+      const replies = new Map(prior?.notices?.map(n=>[n.message_id,n.source_seat]));
+      for (const matter of ruling.matters) {
+        if (matter.assignment?.reply_to) {
+          const {reply_to,seat_id}=matter.assignment;
+          if (replies.get(reply_to)!==seat_id || !replies.delete(reply_to)) throw new RuntimeError('ERR_SCOPE');
+        }
+        if (matter.assignment && (ruling.source_seat_id!==intent.seat || (matter.state==='closed' && !matter.assignment.reply_to) ||
+            !['approved','approved_capped','deferred'].includes(ruling.outcome) ||
+            !Object.hasOwn(recipients,intent.seat) || !recipients[intent.seat]?.includes(matter.assignment.seat_id))) {
+          throw new RuntimeError('ERR_SCOPE');
+        }
+        if (matter.matter_id && !allowed.delete(matter.matter_id)) throw new RuntimeError('ERR_SCOPE');
+      }
+    }
     if (ruling.source_type === "seat_item" && !intent ||
       ruling.source_type !== "seat_item" && ruling.source_seat_id !== undefined ||
       ruling.source_type === "scenario_event" && (!registeredEventIds.has(ruling.source_ref) || ruling.source_ref !== ruling.ruling_id)) {

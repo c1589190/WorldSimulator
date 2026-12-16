@@ -92,6 +92,10 @@ export class CampaignStore {
         bundle_json TEXT NOT NULL, context_hash TEXT NOT NULL, replay_input_json TEXT NOT NULL,
         preview_json TEXT NOT NULL, created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS intake_reviews (
+        round_id TEXT PRIMARY KEY REFERENCES rounds(round_id), current_digest TEXT,
+        approved_digest TEXT, reason TEXT, approved_at TEXT
+      );
       CREATE TABLE IF NOT EXISTS pending_trials (
         bundle_digest TEXT PRIMARY KEY REFERENCES previews(bundle_digest),
         bundle_json TEXT NOT NULL,
@@ -164,6 +168,22 @@ export class CampaignStore {
         branch TEXT NOT NULL REFERENCES branches(branch), seat TEXT NOT NULL, scope_json TEXT NOT NULL,
         PRIMARY KEY(branch,seat)
       );
+      CREATE TABLE IF NOT EXISTS submission_matter_sources (
+        content_hash TEXT PRIMARY KEY, sources_json TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS matter_sources_no_update BEFORE UPDATE ON submission_matter_sources
+        BEGIN SELECT RAISE(ABORT,'immutable matter sources'); END;
+      CREATE TRIGGER IF NOT EXISTS matter_sources_no_delete BEFORE DELETE ON submission_matter_sources
+        BEGIN SELECT RAISE(ABORT,'immutable matter sources'); END;
+      CREATE TABLE IF NOT EXISTS decision_returns (
+        round_id TEXT NOT NULL REFERENCES rounds(round_id), seat TEXT NOT NULL, participant TEXT NOT NULL,
+        submission_id TEXT NOT NULL, content_hash TEXT NOT NULL, decision_json TEXT NOT NULL,
+        reason TEXT NOT NULL, returned_at TEXT NOT NULL, PRIMARY KEY(round_id,seat,content_hash)
+      );
+      CREATE TRIGGER IF NOT EXISTS decision_returns_no_update BEFORE UPDATE ON decision_returns
+        BEGIN SELECT RAISE(ABORT, 'returned submission is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS decision_returns_no_delete BEFORE DELETE ON decision_returns
+        BEGIN SELECT RAISE(ABORT, 'returned submission is immutable'); END;
       CREATE TABLE IF NOT EXISTS submission_participants (
         round_id TEXT NOT NULL, seat TEXT NOT NULL, participant TEXT NOT NULL, PRIMARY KEY(round_id,seat),
         FOREIGN KEY(round_id,seat) REFERENCES submissions(round_id,seat)

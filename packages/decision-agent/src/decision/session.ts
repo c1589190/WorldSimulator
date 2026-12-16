@@ -20,7 +20,10 @@ function createSession(options: DecisionAgentOptions, seats: readonly DecisionAg
   const resolvedCreds = new Map(seats.map(seat => [seat.id, resolveSeatCredentials(seat, options)]));
   const inputProfile = options.inputProfile ?? "compact";
   const toolsEnabled = options.enableTools ?? Boolean(options.workspaceBaseDir || options.webResearch);
-  const maxToolSteps = Math.max(1, Math.min(options.maxToolSteps ?? 12, 30));
+  if (options.maxToolSteps !== undefined && (!Number.isSafeInteger(options.maxToolSteps) || options.maxToolSteps < 1)) {
+    throw new Error('maxToolSteps 须为正整数');
+  }
+  const maxToolSteps = options.maxToolSteps ?? Infinity;
 
   const memory = new DecisionMemory(options.memoryPath ?? ".local/decision-agent.sqlite");
   const workspaceManagers = new Map<string, WorkspaceManager>();

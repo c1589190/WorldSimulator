@@ -164,7 +164,8 @@ export class HistorySeatArchive {
       return {
         messages: entries.filter(({ payload }) => payload.note || payload.correction_of || payload.activity_digest || payload.narrative)
           .slice(0, reference ? 12 : 6).map(({ message_id, delivery_message_id, payload }) => ({
-            message_id, delivery_message_id, ...(payload.note ? { note: payload.note.slice(0, reference ? 1500 : 320) } : {}),
+            message_id, delivery_message_id, ...(payload.matter_notice && {matter_notice:payload.matter_notice}),
+            ...(payload.note ? { note: payload.note.slice(0, reference ? 1500 : 320) } : {}),
             ...(payload.correction_of ? { correction_of: payload.correction_of } : {}),
             ...(payload.narrative ? { narrative: payload.narrative.text_markdown.slice(0, reference ? 1800 : 420) } : {}),
             ...(payload.activity_digest ? { activity_digest: {
@@ -195,20 +196,63 @@ export class HistorySeatArchive {
 
   carryItems(binding: Row) {
     const target = bindingAudience(binding);
-    const eligible = this.deps.briefingMessages.effectivePayloads(target).map(entry => entry.payload);
-    const confirmed = new Set(eligible.flatMap(payload => (payload.receipt?.decisions ?? payload.decisions ?? [])
-      .flatMap(({ intent, ruling }) => intent.carried_from && ruling?.outcome !== "deferred"
-        ? [digest(intent.carried_from)] : [])));
+    const entries = this.deps.briefingMessages.effectivePayloads(target);
+    const eligible = entries.map(entry => entry.payload);
+    const feedback = entries.filter(entry=>entry.payload.matter_notice?.reply_to);
+    const today = eligible.some(payload=>payload.receipt?.decisions?.some(d=>d.ruling?.matters?.some(m=>m.revisit)))
+      ? this.deps.briefingAccess.latestBriefing(binding,target.branch)?.sim_date : undefined;
+    type Matter = NonNullable<import('../contracts.js').AdjudicationRuling['matters']>[number];
+    const versions = new Map<string,{parents:string[],updates:readonly Matter[]}>();
+    const confirmed = new Set<string>();
+    for (const payload of eligible) {
+      const receipt=payload.receipt;
+      if (!receipt) continue;
+      for (const {intent,ruling} of receipt.decisions ?? payload.decisions ?? []) {
+        if (!ruling) continue;
+        const parents=[...(intent.references ?? []), ...(intent.carried_from ? [digest(intent.carried_from)] : [])];
+        for (const parent of parents) confirmed.add(parent);
+        versions.set(digest({receipt_node:receipt.node_hash,item_id:intent.item_id}),{parents,updates:ruling.matters ?? []});
+      }
+    }
+    // Replay only delivered versions. A partial update never closes an omitted sibling.
+    function currentMatters(reference:string) {
+      const chain:string[]=[];
+      const seen=new Set<string>();
+      let cursor:string|undefined=reference;
+      while (cursor && versions.has(cursor) && !seen.has(cursor)) {
+        seen.add(cursor);
+        chain.push(cursor);
+        cursor=versions.get(cursor)!.parents.find(parent=>versions.has(parent));
+      }
+      const active=new Map<string,Matter>();
+      for (const version of chain.reverse()) {
+        for (const [index,update] of versions.get(version)!.updates.entries()) {
+          const key=update.matter_id && active.has(update.matter_id) ? update.matter_id : digest([version,index]);
+          if (update.state==='closed') active.delete(key);
+          else active.set(key,{...active.get(key),...update,matter_id:key});
+        }
+      }
+      return [...active.values()];
+    }
     return eligible.flatMap(payload => {
       const receipt = payload.receipt;
       if (!receipt) return [];
       return (receipt.decisions ?? payload.decisions ?? []).flatMap(({ intent, ruling }) => {
-        if (ruling?.outcome !== "deferred" ||
-          confirmed.has(digest({ receipt_node: receipt.node_hash, item_id: intent.item_id }))) return [];
+        const reference = digest({ receipt_node:receipt.node_hash,item_id:intent.item_id });
+        if (!ruling || confirmed.has(reference)) return [];
+        const matters=currentMatters(reference);
+        if (ruling.outcome!=='deferred' && !matters.length) return [];
         const effective_month = decisionEffectiveMonth(intent);
         const pending = pendingLetter(intent);
-        return effective_month || pending ? [{ receipt_node: receipt.node_hash, intent, ...(effective_month && { effective_month }),
-          ...(pending && { pending_letter: true }) }] : [];
+        const review = matters.flatMap(m=>{
+          const due=!!(today && m.revisit && m.revisit<=today);
+          const replies=feedback.filter(entry=>entry.payload.matter_notice?.matter_id===m.matter_id && !confirmed.has(entry.message_id))
+            .map(entry=>entry.message_id);
+          return due || replies.length ? [{matter_id:m.matter_id,due,replies}] : [];
+        });
+        return [{ reference, receipt_node: receipt.node_hash, intent, ...(review.length && {review}),
+          ...(ruling.reason && {reason:ruling.reason}), ...(matters.length && {matters}),
+          ...(effective_month && { effective_month }), ...(pending && { pending_letter: true }) }];
       });
     });
   }

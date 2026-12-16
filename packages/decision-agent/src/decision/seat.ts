@@ -1,4 +1,5 @@
 import type { createSession } from "./session.js";
+import { consultation, consultationPrompt, consultationTools } from './consultation.js';
 import { decisionLoop } from "./tool-loop.js";
 import { type DecisionAgentSeat, type DecisionAgentResult, type PoliticalOutcomeSummary } from "./contracts.js";
 import { RuntimeMcpClient } from "@worldsim/runtime/seat-client";
@@ -6,7 +7,7 @@ import { type ModelUsage, type PoliticalPlan, type DecisionMemoryNote } from "..
 import { type SeatAttemptFailure, type SeatMessage, type DecisionModelSource, type RoundStatus, type BriefingPacket, type FormalOffer, type DecisionSubmission } from "@worldsim/runtime";
 import { type SeatMailCoordinator, sharedDecisionGuide } from "../seat-mail.js";
 import { seatRequest, observeSeatModel } from "../seat-metrics.js";
-import { type SeatContext, version, politicalPrompt, politicalReply, type Intent, systemPrompt, type ChatMessage, intentGuide, parseIntent, correctionHint, toolEnabledSystemPrompt } from "./intent.js";
+import { legacySystemPrompt,legacyToolPrompt,invalidLetterReference, type SeatContext, version, politicalPrompt, politicalReply, type Intent, systemPrompt, type ChatMessage, intentGuide, parseIntent, correctionHint, toolEnabledSystemPrompt } from "./intent.js";
 import { AgentError, type LlmMessage, type LlmCallResult, callModel, buildPromptCacheKey, stripJsonFence, resolveSeatCredentials, identifier } from "../llm-client.js";
 import { seatProcedure } from "../project-skills.js";
 import { AgentToolkit } from "../tools.js";
@@ -211,13 +212,32 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
 
       if (!round?.round_id) return { seat: seat.id, status: "skipped", reason: "closed" };
       activeRound = round.round_id;
-      const staged = memory.prepared(key, activeRound);
+      let staged = memory.prepared(key, activeRound);
       if (round.frozen || Date.parse(round.deadline) <= Date.now()) {
         return { seat: seat.id, status: "skipped", reason: "closed" };
       }
       if (round.states.length !== 1 || round.states[0]?.seat_id !== seat.id) throw new AgentError("席位凭证与配置不符");
       if (round.states[0].status !== "pending") return { seat: seat.id, status: "skipped", reason: "submitted" };
 
+      const returned = (await call<{ decision: DecisionSubmission; reason: string; content_hash: string }[]>(
+        "seat_returned_submissions", { round_id: activeRound })).at(-1);
+      const saveDraft = async (text: string, step: number) => {
+        if (options.dryRun) return;
+        await call('seat_ask_ga', { round_id: activeRound, topic: 'decision',
+          request_id: version([activeRound, returned?.content_hash ?? null, step, text]), text });
+      };
+      const checkReferences=async (items:Intent['items'])=>{
+        const refs=items.flatMap((item,i)=>(item.references ?? []).map((ref,j)=>({ref,path:`orders[${i}].references[${j}]`})));
+        if (!refs.length) return;
+        const {invalid}=await call<{invalid:number[]}>('seat_check_references',{round_id:activeRound,refs:refs.map(r=>r.ref)});
+        if (invalid.length) return `以下引用无法核实：${invalid.slice(0,10).map(i=>refs[i]?.path).join('、')}。只引用本人实际收发的信件编号、实收材料编号或待办 reference。引用可选。请本人核对并重新返回完整 orders，不要重复发信。`;
+      };
+      const referenceIssue=staged && await checkReferences(staged.items);
+      const invalidDraft = referenceIssue || staged?.items.some(invalidLetterReference) ? staged : undefined;
+      if (staged && (invalidDraft || staged.submission_id === returned?.decision.submission_id)) {
+        if (!options.dryRun) memory.clearReturned(key, activeRound, staged.submission_id);
+        staged = undefined;
+      }
       const messages = memory.messages(key);
       const action = [...messages].reverse().find(item => item.kind === "briefing" && item.round_id === activeRound);
       const briefing = action ? await call<BriefingPacket>("seat_get_briefing") : undefined;
@@ -307,6 +327,9 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
         ...(options.gmManagedCountries?.length ? { gm_managed_countries: options.gmManagedCountries } : {}),
       };
       const contextObj: Record<string, unknown> = {
+        ...(invalidDraft && { rejected_draft: { items: invalidDraft.items, reason: referenceIssue ?? '已寄信件请单独列项，只填 item_id、raw_order 与 sent_letter_id。本人重填整单，请勿重复发信。' } }),
+        ...(returned && { returned_for_clarification: { reason: returned.reason, previous_items: returned.decision.items,
+          instruction: "请本人核对退回原因，重新提交完整决定。保留原意，可修订或明确弃权。" } }),
         prior,
         information: [...information.messages, ...information.receipts.map(({ message_id, ...receipt }) => ({ message_id, receipt }))],
         carry_items: information.carry,
@@ -369,9 +392,10 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
         decision: DecisionSubmission,
         toolCallsCount?: number,
         toolErrors?: readonly { readonly tool: string; readonly error: string }[],
+        confirmedHash?: string,
       ): Promise<DecisionAgentResult> => {
         failureStage = "submit";
-        const { content_hash } = await call<{ content_hash: string }>("seat_submit_decision", { decision });
+        const content_hash = confirmedHash ?? (await call<{ content_hash: string }>("seat_submit_decision", { decision })).content_hash;
         memory.confirm(key!, activeRound!, content_hash);
         options.mail?.releaseSeat(seat.id);
         const ooc = await maybeCollectOoc(decision, toolErrors);
@@ -400,6 +424,7 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
         requestIdentifier: string | undefined,
         toolCallsCount?: number,
         toolErrors?: readonly { readonly tool: string; readonly error: string }[],
+        confirmation?: {round_id:string; topic:string; version:string; choice:number},
       ): Promise<DecisionAgentResult> => {
         const model_source: DecisionModelSource = {
           requested_model: creds.model,
@@ -410,7 +435,7 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
           ...(typeof reported === "string" && identifier.test(reported) ? { reported_model: reported } : {}),
           ...(requestIdentifier === undefined ? {} : { request_id: requestIdentifier }),
         };
-        const submission_id = "agent/" + createHash("sha256").update(JSON.stringify([briefing.briefing_id, seat.id])).digest("hex");
+        const submission_id = "agent/" + createHash("sha256").update(JSON.stringify([briefing.briefing_id, seat.id, ...(returned ? [returned.content_hash] : [])])).digest("hex");
         const { memory: notesData, case_id, ...order } = intent;
         const decision: DecisionSubmission = {
           ...order,
@@ -437,13 +462,20 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
             model_usage: usage,
           };
         }
+        if (confirmation) {
+          failureStage = 'submit';
+          const receipt = await call<{content_hash:string;submission_id:string}>('seat_confirm_ga',{...confirmation,model_source});
+          const saved = memory.prepare(key!,activeRound!,{...decision,submission_id:receipt.submission_id},notesData);
+          return await submit(saved,toolCallsCount,toolErrors,receipt.content_hash);
+        }
         return await submit(memory.prepare(key!, activeRound!, decision, notesData), toolCallsCount, toolErrors);
       };
 
       if (!toolsEnabled) {
-        const promptHash = version([systemPrompt, "decision-context-v4", inputProfile, "no-tools"]);
+        const basePrompt = procedure ? legacySystemPrompt : systemPrompt;
+        const promptHash = version([basePrompt, "decision-context-v4", inputProfile, "no-tools"]);
         const conversation: ChatMessage[] = [
-          { role: "system", content: procedure?.prompt(systemPrompt + "\n" + intentGuide) ?? systemPrompt },
+          { role: "system", content: procedure?.prompt(basePrompt + "\n" + intentGuide) ?? basePrompt },
           { role: "user", content: profile },
           { role: "user", content: context },
         ];
@@ -478,6 +510,7 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
           const reported = response.model;
           const requestIdentifier = response.request_id;
           memory.recordUsage(key, activeRound, seat.id, creds.model, requestIdentifier, measured);
+          if (response.content?.trim()) await saveDraft(response.content, Number(retry));
           const intent = parseIntent(response.content);
           if (!intent || (intent.case_id && !Object.hasOwn(briefing.government?.government.cases ?? {}, intent.case_id))) {
             if (!retry) {
@@ -510,19 +543,21 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
           gmManagedCountries: options.gmManagedCountries,
         },
       });
-      const prompt = options.mail ? toolEnabledSystemPrompt + "\n请阅读共用手册 01-shared-guide.md。\n" + sharedDecisionGuide : toolEnabledSystemPrompt;
+      const ga = options.assist && !options.dryRun ? consultation(seat.id, activeRound, call, options.assist, signal) : undefined;
+      const basePrompt = ga ? consultationPrompt : procedure ? legacyToolPrompt : toolEnabledSystemPrompt;
+      const prompt = options.mail ? basePrompt + "\n请阅读共用手册 01-shared-guide.md。\n" + sharedDecisionGuide : basePrompt;
       const promptHash = version([prompt, "decision-context-v4", inputProfile, "tools"]);
       const conversation: ChatMessage[] = [
-        { role: "system", content: procedure?.prompt(prompt + "\n" + intentGuide) ?? prompt },
+        { role: "system", content: procedure?.prompt(ga ? prompt : prompt + "\n" + intentGuide) ?? prompt },
         { role: "user", content: profile },
         { role: "user", content: context },
       ];
       const cacheKey = creds.promptCacheKey ?? buildPromptCacheKey(["ws-dec", key, creds.model, inputProfile]);
       const outcome = await decisionLoop({
-        messages: conversation, toolkit, signal, maxSteps: maxToolSteps, feedback: reportFeedback,
+        ga, messages: conversation, toolkit, signal, maxSteps: maxToolSteps, feedback: reportFeedback, checkReferences, saveDraft,
         allowedCase: id => Object.hasOwn(briefing.government?.government.cases ?? {}, id),
-        request: async (step, allowToolsNow) => {
-        await toolkit.refreshCapabilities(call);
+        request: async (step, allowToolsNow, consultationOnly) => {
+        if (!consultationOnly) await toolkit.refreshCapabilities(call);
         failureStage = "model";
         let inbox: Awaited<ReturnType<SeatMailCoordinator["modelInbox"]>> | undefined;
         const beforeSend = async () => {
@@ -542,7 +577,7 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
           request: {
             model: creds.model,
             messages: conversation,
-            tools: toolkit.definitions(),
+            tools: consultationOnly ? consultationTools : ga ? [...toolkit.definitions(), ...consultationTools] : toolkit.definitions(),
             toolChoice: allowToolsNow ? "auto" : "none",
             apiFormat: creds.apiFormat,
             stream: creds.stream,
@@ -557,7 +592,7 @@ async function runSeat(session: ReturnType<typeof createSession>, seat: Decision
         },
       });
       return await finalizeIntent(outcome.intent, promptHash, outcome.response.model,
-        outcome.response.request_id, outcome.count, toolkit.errors());
+        outcome.response.request_id, outcome.count, toolkit.errors(), outcome.confirmation);
     } catch (error) {
       const { reason, ...failure } = describeAttemptFailure(error, failureStage);
       if (key) memory.fail(key, activeRound, reason);

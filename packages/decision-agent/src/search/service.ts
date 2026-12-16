@@ -149,19 +149,22 @@ export function createSearchProvider(config: SearchProviderConfig): WebSearchPro
 export class WebResearchTool {
   private readonly provider: WebSearchProvider;
   private readonly db: DatabaseSync;
-  private readonly maxCallsPerRound: number;
+  private readonly maxCallsPerRound: number | undefined;
   private readonly cacheTtlMs: number;
   private readonly maxSnippetChars: number;
   private readonly maxFetchChars: number;
   private readonly blockSpoilers: boolean;
 
   constructor(options: WebResearchToolOptions) {
+    if (options.maxCallsPerRound !== undefined && (!Number.isSafeInteger(options.maxCallsPerRound) || options.maxCallsPerRound < 1)) {
+      throw new Error('maxCallsPerRound 须为正整数');
+    }
+    this.maxCallsPerRound = options.maxCallsPerRound;
     this.provider = options.provider;
     const dbPath = options.cacheDbPath ?? ":memory:";
     if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(dbPath);
     if (dbPath !== ":memory:") chmodSync(dbPath, 0o600);
-    this.maxCallsPerRound = Math.max(1, options.maxCallsPerRound ?? 5);
     this.cacheTtlMs = Math.max(0, options.cacheTtlMs ?? 7 * 24 * 60 * 60 * 1000);
     this.maxSnippetChars = Math.max(100, options.maxSnippetChars ?? 800);
     this.maxFetchChars = Math.max(500, options.maxFetchChars ?? 12_000);
@@ -205,7 +208,8 @@ export class WebResearchTool {
     return Number(row?.cnt ?? 0);
   }
 
-  remainingQuota(seatId: string, roundId: string): number {
+  remainingQuota(seatId: string, roundId: string): number | null {
+    if (this.maxCallsPerRound === undefined) return null;
     return Math.max(0, this.maxCallsPerRound - this.usedQuota(seatId, roundId));
   }
 
@@ -279,7 +283,7 @@ export class WebResearchTool {
       throw new WebResearchError("INVALID_REQUEST", "搜索关键词不能为空");
     }
     const remaining = this.remainingQuota(ctx.seatId, ctx.roundId);
-    if (remaining <= 0) {
+    if (remaining === 0) {
       this.recordAudit({
         ctx, op: "search", queryOrUrl: query, cached: false, quotaConsumed: false,
         resultCount: 0, spoilerFlags: [], errorCode: "QUOTA_EXCEEDED",
@@ -371,7 +375,7 @@ export class WebResearchTool {
     }
 
     const remaining = this.remainingQuota(ctx.seatId, ctx.roundId);
-    if (remaining <= 0) {
+    if (remaining === 0) {
       this.recordAudit({
         ctx, op: "fetch", queryOrUrl: safeUrl, cached: false, quotaConsumed: false,
         resultCount: 0, spoilerFlags: [], errorCode: "QUOTA_EXCEEDED",

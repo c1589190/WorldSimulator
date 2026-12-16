@@ -24,6 +24,7 @@ const retryableCalls = new Set([
   "gm_wait_seat_letters", "gm_wait_host_events", "gm_announce_mail_cutoff", "round_status", "seat_activity_status", "seat_context",
   "seat_get_briefing", "seat_get_receipt", "seat_query_receipt", "seat_model_history", "seat_get_submission", "seat_letter_status", "seat_list_letters",
   "seat_list_gm_questions", "seat_model_inbox", "seat_model_document", "seat_list_messages", "seat_list_offers", "seat_preflight_decision", "seat_query_capabilities",
+  "seat_ga_history", "seat_ask_ga", "seat_confirm_ga", "seat_check_references",
   "seat_wait_gm", "seat_confirm_answers", "seat_consultation_context", "seat_send_letter", "seat_ask_gm", "seat_submit_decision", "seat_submit_activity", "seat_submit_political",
 ]);
 

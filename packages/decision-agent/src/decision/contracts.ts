@@ -43,6 +43,7 @@ export interface DiplomacyCounterparty {
 }
 
 export interface DecisionAgentOptions {
+  readonly assist?: (seat: string, round: string, version: string, signal: AbortSignal) => Promise<void>;
   readonly politicalAdjudication?: boolean | undefined;
   /** 主持确认的本分支席位规程，只取已签发的席位部分。 */
   readonly seatSkill?: import("../project-skills.js").ArchivedSkill | undefined;

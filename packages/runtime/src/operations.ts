@@ -7,12 +7,14 @@ import { governmentChangeSchema, governmentStepSchema } from "./government-schem
 import { politicalInputSchema, voteRuleSchema } from "./political-schema.js";
 import type { GovernmentChange, PoliticalInput } from "@worldsim/core";
 import { checklistSchema, configureSchema, confirmationSchema, modelSourceSchema, reviewSchema, routeSchema, skillUseSchema } from "./adjudication-schema.js";
-import { decisionIntentSchema, officeWorkSchema } from "./decision-intent.js";
+import { message as assistanceMessage, conversation, confirmation } from './decision/assistance.js';
+import { orderList, orderItems, decisionIntentSchema, officeWorkSchema } from "./decision-intent.js";
 import { preflightInputSchema } from "./decision-preflight.js";
 import { agreementTermsSchema } from "./trade-agreement-schema.js";
 import { z } from "zod";
 import type { ScenarioEvent, TurnBundle, TurnRules } from "./contracts.js";
 import type { CampaignRuntime } from "./service.js";
+import { digest } from './store.js';
 import { RuntimeError } from "./visibility.js";
 import { freightSections } from "./freight-view.js";
 import { receiptSections } from "./receipt-page.js";
@@ -436,9 +438,43 @@ export const operations: Readonly<Record<string, Operation>> = {
     view: z.enum(["accounts", "forces", "logistics", "mandates", "intel", "sna", "map"]),
     id: id.optional(),
   }), (r, t, a) => r.queryView(t, a.view, a.id)),
+  gm_pending_review: operation(gm, '恢复协商轮当前待审试算的命令、裁定与回执', true, atBranch, (r,t,a)=>r.pendingReview(t,a.branch)),
+  gm_read_assistance: operation(gm, '按当前任职者查看本轮指定事项的原文、译文和待补记录', true,
+    conversation.extend({branch,seat_id:id}), (r,t,{branch,seat_id,...scope})=>r.grantAssistant(t,branch,seat_id,scope).history()),
+  gm_intake_progress: operation(gm, '查看各席协商进度、异常和待签署摘要', true, atBranch, (r,t,a)=>r.intakeProgress(t,a.branch)),
+  gm_require_intake_review: operation(gm, '启用当前轮次发布前审签', false, atBranch.extend({round_id:id}),
+    (r,t,a)=>r.requireIntakeReview(t,a.branch,a.round_id)),
+  gm_approve_trial: operation(gm, '签署当前试算并保留裁定理由', false,
+    atBranch.extend({bundle_digest:hash,reason:z.string().trim().min(1).max(2000)}), (r,t,a)=>r.approveTrial(t,a.branch,a.bundle_digest,a.reason)),
+  gm_review_intake: operation(gm, "按席位查看当前原单和版本摘要", true, atBranch, (r,t,a) => r.intakeReview(t,a.branch)),
+  gm_return_submission: operation(gm, "冻结前按版本退回本人澄清，保留原单", false, atBranch.extend({round_id:id,seat_id:id,content_hash:hash,reason:z.string().trim().min(1).max(2000)}),
+    (r,t,a) => r.returnSubmission(t,a.branch,a.round_id,a.seat_id,a.content_hash,a.reason)),
+  seat_ask_ga: operation(seat, '向 GM 组 GA 发送原文，仅供协商，不送审', false,
+    assistanceMessage, (r,t,a)=>r.askAssistant(t,a)),
+  seat_ga_history: operation(seat, '查看本人当前事项的协商记录与候选预检', true,
+    conversation, (r,t,a)=>r.assistanceHistory(t,a)),
+  seat_confirm_ga: operation(seat, '明确确认当前候选并送审，choice 为从零开始的候选序号', false,
+    confirmation, (r,t,a)=>r.confirmAssistance(t,a)),
+  seat_check_references: operation(seat, '按当轮实发材料核对引用，返回不可核实的下标', true,
+    z.strictObject({round_id:id,refs:z.array(id).max(4000)}), (r,t,a)=>r.checkReferences(t,a.round_id,a.refs)),
+  seat_withdraw_submission: operation(seat,'本人撤回未冻结的指定版本，保留原单和原因',false,
+    atRound.extend({content_hash:hash,reason:z.string().trim().min(1).max(1990)}),
+    (r,t,a)=>r.withdrawSubmission(t,a.round_id,a.content_hash,a.reason)),
+  seat_returned_submissions: operation(seat, "查看本轮本人退回记录，用新编号重新提交", true, atRound, (r,t,a) => r.returnedSubmissions(t,a.round_id)),
   seat_get_submission: operation(seat, "核对本参与者的已提交原单", true, atRound, (r, t, a) => r.ownSubmission(t, a.round_id)),
-  seat_submit_decision: operation(seat, "提交一份绑定简报锚点的决策单。兼任者可逐项填 directive，组织收发和独立回应从 query_directives 核对，经济授权另列 structured", false, z.strictObject({ decision }),
-    (r, t, a) => ({ content_hash: r.submit(t, a.decision as Parameters<CampaignRuntime["submit"]>[1]) })),
+  seat_submit_decision: operation(seat, "提交本轮工单 orders，每项只需 content，可用 references 引用本人实收文件或待办。空数组明确弃权。兼容旧 decision。", false,
+    z.strictObject({ decision:decision.optional(), orders:orderList.optional(), briefing_id:id.optional() }),
+    (r,t,a) => {
+      if (a.decision && !a.orders && !a.briefing_id) return {content_hash:r.submit(t,a.decision as Parameters<CampaignRuntime['submit']>[1])};
+      if (!a.orders || a.decision) throw new RuntimeError('ERR_INVALID_INPUT');
+      const packet = r.getBriefing(t);
+      if (!packet.round_id || a.briefing_id && packet.briefing_id !== a.briefing_id) throw new RuntimeError('ERR_STALE_ROUND');
+      const previous = r.returnedSubmissions(t,packet.round_id).at(-1);
+      const order = orderItems(a.orders);
+      return {content_hash:r.submit(t,{...order,branch:packet.branch,turn:packet.turn,round_id:packet.round_id,
+        seat_id:packet.seat_id,base_node_hash:packet.base_node_hash,submission_id:digest([packet.briefing_id,previous?.content_hash ?? null,order]),
+        ...(packet.political_identity && {political_identity:packet.political_identity})})};
+    }),
   seat_list_offers: operation(seat, "读取本席参与的正式提议与答复", true, noArgs, (r, t) => r.getOffers(t)),
   seat_make_offer: operation(seat, "向指定席位发送正式提议", false,
     z.strictObject({ request_id: id, recipient: id, proposal: z.string().min(1).max(8000) }),

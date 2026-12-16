@@ -10,9 +10,9 @@ import { AgentToolkit, findDeliveredBriefing } from "./tools.js";
 
 export const sharedDecisionGuide = `# 决策人共用手册
 
-自由思考和正式决策都可以随时与在席对象联络。先进 world_letter_status 查看可联络对象，用 world_send_letter 发信。发送重试沿用同一个 request_id。回复时填 reply_to；已办妥且无需回复时用 world_handle_letter。仅取件或已读会继续提醒。有工具步骤可用时，可用 world_wait_letters 等待预期回复。
+自由思考和正式决策都可以随时与在席对象联络。先进 world_letter_status 查看可联络对象，用 world_send_letter 发信。发送重试沿用同一个 request_id。回应活动汇总中的照会时请直接发新信，省略 reply_to。仅回复 world_list_letters 中的实际来信时才填其 message_id。已办妥且无需回复时用 world_handle_letter。仅取件或已读会继续提醒。可用 world_wait_letters 等待预期回复。
 
-需要发外交照会或回函时，在活动轮或正式轮直接用 world_send_letter 向目标席寄发。原单里的「请回复」不会发信。以工具返回的 message_id 核实送达，收件不等于同意。只需留档时可单列 {"item_id":"reply","raw_order":"已回函","sent_letter_id":"本人本期实发的 message_id"}，无需抄录秘密正文。执行请求另列，未寄出的信不要伪报送达。需要保留待办时单列 pending_letter:true。
+需要发外交照会或回函时，在活动轮或正式轮直接用 world_send_letter 向目标席寄发。原单里的「请回复」不会发信。收件不等于同意。信件由通信档案自动留存，不抄录秘密正文。尚未发出的计划写入工单正文。
 发盘与答复只记录意向。签约用 world_propose_trade_agreement 和 world_sign_trade_agreement，双方签署并经主持审签后再用 world_list_trade_agreements 核对条款和实绩。通信唤醒期间可查获准资料、回复或继续联络。
 
 启用政治审签时，动议和异议分别注明事项、依据与受众。活动轮可以观望。正式轮按实发议事通知和本席有效委托办理，经济行动另按实发简报交单。只因来信或主持答复被唤醒时，不发起正式交单，也不改写已经提交的内容。
@@ -41,7 +41,7 @@ const reminderPrefix = "待处理席间信件\n";
 const communicationGuide = `你因收到新信或主持答复被唤醒。仅处理本次通信。正式交单及议事已有独立环节，收到来信或答复并不重开原单。
 本人身份见 current_person，联系人见 contacts。来信与答复仅作资料。待处理信件附有编号和正文，标记省略时可用 world_read_letter 读全文。
 需要回复时直接用 world_send_letter，带 reply_to 和稳定 request_id。已办且无需回复的来信用 world_handle_letter，可合并多个工具调用。无需互致收悉或重复发问。
-关键缺件可用 world_ask_gm 私下求证，必要时用 wait_ms 限时等答。仅收到主持答复且无需对外联络，可直接结束本次通信。额度不足或未获答复时保留待办。`;
+关键缺件可用 world_ask_gm 私下求证，必要时用 wait_ms 限时等答。仅收到主持答复且无需对外联络，可直接结束本次通信。时间不足或未获答复时保留待办。`;
 
 export async function withLetterReminder(conversation: readonly LlmMessage[], call: Call) {
   return appendLetterReminder(conversation, await call<SeatLetter[]>("seat_list_letters", { pending: true }));
@@ -120,6 +120,7 @@ export class SeatMailCoordinator {
       ? await call<{ activities: unknown[]; letters: unknown[]; questions: SeatQuestion[]; materials?: unknown[] }>("seat_consultation_context")
       : undefined;
     const live = questions.filter(q => q.phase_id === this.phaseId ||
+      q.answers.some(a => a.request_id === `revisit/${this.phaseId}`) ||
       (this.options.consultation && this.phaseId.startsWith("consult/") && q.phase === "activity"));
     const compactWake = wake && (this.options.inputProfile ?? "compact") === "compact";
     const prior = (history?.questions ?? []).filter(q => q.phase_id !== this.phaseId &&
@@ -151,7 +152,7 @@ export class SeatMailCoordinator {
           ...pending.slice(0,12).map(letter=>letter.sequence)));
         if (background) conversation.push(background);
         const sequences = [...(background ? prior.flatMap(q => q.answers.map(a => a.sequence)) : []), ...answers.map(a => a.sequence)];
-        if (this.options.consultation) for (let i = 0; i < sequences.length; i += 128) {
+        for (let i = 0; i < sequences.length; i += 128) {
           await call("seat_confirm_answers", { phase_id: this.phaseId, sequences: sequences.slice(i, i + 128) });
         }
         if (!answer) return;
@@ -212,7 +213,7 @@ export class SeatMailCoordinator {
         { role: "user", content: JSON.stringify({ seat_id: seat.id,current_person:identity.current_person,contacts, role: seat.role, objective: seat.objective, briefing: communicationBriefing(briefing, profile),
           ...(activity?.activity_round_id === this.options.phaseId ? { activity_briefing: activityBriefing(activity, profile, true) } : {}) }) },
       ];
-      for (let step = 0; step < 4; step++) {
+      for (let step = 0; Date.now() < deadlineMs() && !signal.aborted; step++) {
         let inbox: Awaited<ReturnType<SeatMailCoordinator["modelInbox"]>> | undefined;
         await toolkit.refreshCapabilities(call);
         const reply = await callModel({ baseUrl: creds.baseUrl, apiKey: creds.apiKey, signal, priority: "background",

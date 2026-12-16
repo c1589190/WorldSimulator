@@ -55,6 +55,7 @@ import { HistoryBranches } from "./history/branches.js";
 import { SessionRoundWait } from "./session/round-wait.js";
 import { IdentityAssignments } from "./identity/assignments.js";
 import { QueryGovernment } from "./query/government.js";
+import { Assistance } from './decision/assistance.js';
 import { DecisionIntake } from "./decision/intake.js";
 
 export class CampaignRuntime {
@@ -107,6 +108,7 @@ export class CampaignRuntime {
   readonly #sessionRoundWait: SessionRoundWait;
   readonly #identityAssignments: IdentityAssignments;
   readonly #queryGovernment: QueryGovernment;
+  readonly #assistance: Assistance;
   readonly #decisionIntake: DecisionIntake;
 
   constructor(path: string, clock = () => new Date(), private readonly legacyMeasurements?: WorkbenchMeasurements,
@@ -518,7 +520,18 @@ export class CampaignRuntime {
       settlementContext: this.#settlementContext,
       identityAssignments: this.#identityAssignments,
     });
+    this.#assistance = new Assistance(this.#store, this.#identityAccess, this.#communication, this.#briefingMessages,
+      this.#decisionPreflight, this.#decisionIntake, () => this.#now(), () => this.#notifyWaiters());
   }
+
+  requireIntakeReview(...args: Parameters<Assistance['requireReview']>) { return this.#assistance.requireReview(...args); }
+  intakeProgress(...args: Parameters<Assistance['progress']>) { return this.#assistance.progress(...args); }
+  pendingReview(...args: Parameters<SettlementContext['pendingReview']>) { return this.#settlementContext.pendingReview(...args); }
+  approveTrial(...args: Parameters<SettlementCommit['approveTrial']>) { return this.#settlementCommit.approveTrial(...args); }
+  grantAssistant(...args: Parameters<Assistance['grant']>) { return this.#assistance.grant(...args); }
+  askAssistant(...args: Parameters<Assistance['send']>) { return this.#assistance.send(...args); }
+  assistanceHistory(...args: Parameters<Assistance['read']>) { return this.#assistance.read(...args); }
+  confirmAssistance(...args: Parameters<Assistance['confirm']>) { return this.#assistance.confirm(...args); }
 
   close(): void {
     this.#closed = true;
@@ -667,6 +680,11 @@ export class CampaignRuntime {
   marketDetailView(...args: Parameters<QueryEconomy["marketDetailView"]>): ReturnType<QueryEconomy["marketDetailView"]> { return this.#queryEconomy.marketDetailView(...args); }
   capacityView(...args: Parameters<QueryEconomy["capacityView"]>): ReturnType<QueryEconomy["capacityView"]> { return this.#queryEconomy.capacityView(...args); }
   exportSeatArchive(...args: Parameters<HistorySeatArchive["exportSeatArchive"]>): ReturnType<HistorySeatArchive["exportSeatArchive"]> { return this.#historySeatArchive.exportSeatArchive(...args); }
+  intakeReview(...args: Parameters<DecisionIntake["intakeReview"]>) { return this.#decisionIntake.intakeReview(...args); }
+  withdrawSubmission(...args: Parameters<DecisionIntake['withdrawSubmission']>) { return this.#decisionIntake.withdrawSubmission(...args); }
+  returnSubmission(...args: Parameters<DecisionIntake["returnSubmission"]>) { return this.#decisionIntake.returnSubmission(...args); }
+  checkReferences(...args: Parameters<DecisionIntake['checkReferences']>) { return this.#decisionIntake.checkReferences(...args); }
+  returnedSubmissions(...args: Parameters<DecisionIntake["returnedSubmissions"]>) { return this.#decisionIntake.returnedSubmissions(...args); }
   ownSubmission(...args: Parameters<DecisionIntake["ownSubmission"]>): ReturnType<DecisionIntake["ownSubmission"]> { return this.#decisionIntake.ownSubmission(...args); }
   submit(...args: Parameters<DecisionIntake["submit"]>): ReturnType<DecisionIntake["submit"]> { return this.#decisionIntake.submit(...args); }
   freeze(...args: Parameters<DecisionIntake["freeze"]>): ReturnType<DecisionIntake["freeze"]> { return this.#decisionIntake.freeze(...args); }

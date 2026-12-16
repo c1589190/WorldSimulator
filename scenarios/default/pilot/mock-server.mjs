@@ -112,6 +112,23 @@ function startMockLlmServer() {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const { isResponses, isStream, sys, userObjects, hasTools, hasToolOutput } = parseMockPrompt(req, body);
 
+    if (sys.includes('中立 GA 工作')) {
+      const {previous,pending} = userObjects.find(o=>o.history);
+      const content = [...(previous?.[0].orders ?? []).map(o=>o.content),...pending.map(p=>p.text)].join('\n');
+      return sendMockReply(res,isResponses,isStream,body.model,{id:'mock-ga',content:JSON.stringify({orders:[{content}]})});
+    }
+    if (sys.includes('冻结前核对一名 DM') || sys.includes('请审签当前试算')) {
+      const trial = userObjects.find(o=>o.bundle_digest);
+      const response = trial ? {approve:Array.isArray(trial.receipts) && Array.isArray(trial.rulings),reason:'离线替身核对试算回执和裁定'} : {action:'accept'};
+      return sendMockReply(res,isResponses,isStream,body.model,{id:'mock-review',content:JSON.stringify(response)});
+    }
+    if (sys.includes('world_confirm_candidate')) {
+      const count = userObjects.filter(o=>o.from==='GA').length;
+      const replies = ['削减两成开支会怎样？','只调查行政支出，暂不执行。','核实行政支出并报告，先别动预算。'];
+      return sendMockReply(res,isResponses,isStream,body.model,count < replies.length
+        ? {id:'mock-discuss-'+count,content:replies[count]}
+        : {id:'mock-confirm',tool_calls:[{id:'confirm',type:'function',function:{name:'world_confirm_candidate',arguments:'{}'}}]});
+    }
     const docket = userObjects.find(o => o.docket)?.docket;
     if (docket && policy.fixture) {
       sendMockReply(res, isResponses, isStream, body.model, {

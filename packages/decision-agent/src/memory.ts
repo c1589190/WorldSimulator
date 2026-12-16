@@ -114,6 +114,12 @@ export class DecisionMemory {
       .map(row => JSON.parse(String(row.decision)) as DecisionSubmission);
   }
 
+  clearReturned(context: string, round: string, submissionId: string): void {
+    // The authoritative original remains in the runtime's immutable return history.
+    this.db.prepare(`DELETE FROM attempts WHERE context=? AND round_id=? AND json_extract(decision,'$.submission_id')=?`)
+      .run(context, round, submissionId);
+  }
+
   prepared(context: string, round: string): DecisionSubmission | undefined {
     const row = this.db.prepare("SELECT decision FROM attempts WHERE context=? AND round_id=?").get(context, round);
     return row ? JSON.parse(String(row.decision)) as DecisionSubmission : undefined;

@@ -19,10 +19,10 @@ const { values } = parseArgs({
     "dry-run": { type: "boolean", default: false },
     "workspace-dir": { type: "string" },
     "enable-tools": { type: "boolean", default: false },
-    "max-tool-steps": { type: "string", default: "12" },
+    "max-tool-steps": { type: "string" },
     "enable-search": { type: "boolean", default: false },
     "search-cache": { type: "string", default: ".local/web-research-cache.sqlite" },
-    "search-quota": { type: "string", default: "5" },
+    "search-quota": { type: "string" },
     "ooc-feedback": { type: "boolean", default: false },
     "ooc-feedback-file": { type: "string" },
     "api-format": { type: "string" },
@@ -50,7 +50,7 @@ if (values.help) {
     "[--profiles <角色/分席模型 JSON>] [--runtime <MCP 地址>] " +
     "[--branch <分支>] [--memory <独立 SQLite>] [--concurrency <并行席数>] [--timeout-ms <毫秒>] " +
     "[--api-format " + apiFormats.join("|") + "] [--stream true|false] " +
-    "[--workspace-dir <工作区目录>] [--enable-tools] [--max-tool-steps <步数>] " +
+    "[--workspace-dir <工作区目录>] [--enable-tools] [--max-tool-steps <可选步数，默认不限>] " +
     "[--enable-search] [--search-cache <SQLite>] [--search-quota <次数>] " +
     "[--ooc-feedback] [--ooc-feedback-file <JSONL>] [--dry-run]\n" +
     "也可使用 WORLDSIM_LLM_BASE_URL、WORLDSIM_LLM_MODEL、WORLDSIM_LLM_KEY_FILE 或 WORLDSIM_LLM_API_KEY 覆盖连接配置。\n",
@@ -94,7 +94,7 @@ async function run() {
       webResearch = new WebResearchTool({
         provider: new DeepSeekSearchProvider(),
         cacheDbPath: values["search-cache"],
-        maxCallsPerRound: Number(values["search-quota"]),
+        maxCallsPerRound: values['search-quota'] === undefined ? undefined : Number(values['search-quota']),
       });
     }
 
@@ -143,7 +143,7 @@ async function run() {
       concurrency: Number(values.concurrency),
       dryRun: values["dry-run"],
       enableTools: values["enable-tools"] || Boolean(values["workspace-dir"] || webResearch),
-      maxToolSteps: Number(values["max-tool-steps"]),
+      maxToolSteps: values['max-tool-steps'] === undefined ? undefined : Number(values['max-tool-steps']),
       ...(values["workspace-dir"] ? { workspaceBaseDir: values["workspace-dir"] } : {}),
       ...(webResearch ? { webResearch } : {}),
       ...(values["ooc-feedback"] ? {

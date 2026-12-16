@@ -1,6 +1,7 @@
 import { type Id } from "@worldsim/core";
 import type { WorkbenchMeasurements } from "../contracts.js";
 import { receivedPosition } from "../support-briefing.js";
+import { inspectBudgetLine } from '@worldsim/core';
 import { decisionCommandSchema, structuredCommandAction, structuredFieldIssues, type StructuredDecisionCommand } from "../decision-preflight.js";
 import { RuntimeError } from "../visibility.js";
 import { CampaignStore } from "../store.js";
@@ -20,7 +21,10 @@ export class DecisionPreflight {
   constructor(private readonly deps: Dependencies) {}
 
   preflightDecision(token: string, base: string, proposed: Record<string, unknown>) {
-    return this.deps.identityAccess.withSeat(token, binding => {
+    return this.deps.identityAccess.withSeat(token, binding => this.inspect(binding, base, proposed));
+  }
+
+  inspect(binding: import("../store.js").Row, base: string, proposed: Record<string, unknown>) {
       const branch = String(binding.branch);
       const window = this.deps.communicationWindows.mailWindow(branch);
       const packet = window?.phase === "decision" ? this.deps.briefingMessages.notice(binding, window.id)?.payload.packet : undefined;
@@ -121,9 +125,8 @@ export class DecisionPreflight {
         const budget = this.deps.store.lookupNode(base)?.snapshot.state_economy?.[command.target_id]?.budget;
         const p = command.payload;
         if (budget && knownAccounts.some(row => row.id === budget.treasury_id)) {
-          const matched = budget.lines.filter(line => line.kind === p.kind &&
-            (!p.good_id || "good_id" in line && line.good_id === p.good_id));
-          const line = matched.length === 1 ? matched[0] : undefined;
+          const {line,issue} = inspectBudgetLine(budget,p);
+          if (issue) issues.push(issue);
           if (line) current = {monthly_cap:line.monthly_cap,priority:line.priority,
             ...(line.kind === "social_transfer" && {per_capita_amount:line.per_capita_amount,max_l1_satisfaction:line.max_l1_satisfaction}),
             ...(line.cap_term && {cap_term:line.cap_term})};
@@ -160,6 +163,5 @@ export class DecisionPreflight {
       return { base_node_hash: base, status: issues.length ? "invalid_fields" : "ready_for_review", command, issues,
         warnings, mandate_ids: grants.map(row => row.id), currency, good_unit: knownUnit, ...(current && { current }),
         ...(funding && Number.isFinite(funding.qty_times_limit_price) ? { funding } : {}) };
-    });
   }
 }

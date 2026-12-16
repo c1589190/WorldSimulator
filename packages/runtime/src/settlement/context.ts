@@ -1,3 +1,4 @@
+import { matterRecipients } from '../adjudication.js';
 import { loadTrial } from "../node-archive.js";
 import { CommandGate, copyWorld, type CommandContext, type Id, type TurnPreview, type WorldCommand } from "@worldsim/core";
 import type { AdjudicationInput, BriefingPacket, DecisionSubmission, FrozenSubmission, FormalOffer, ScenarioEvent, TimelineNode, TurnBundle } from "../contracts.js";
@@ -26,11 +27,13 @@ export class SettlementContext {
   frozen(round: Row): FrozenSubmission[] {
     if (round.frozen_at === null) throw new RuntimeError("ERR_WORKFLOW");
     const config = this.deps.store.settings(String(round.branch));
-    return this.deps.store.rows("SELECT * FROM submissions WHERE round_id=? ORDER BY seat", String(round.round_id)).map(row => {
+    return this.deps.store.rows(`SELECT s.*,m.sources_json FROM submissions s LEFT JOIN submission_matter_sources m
+      ON s.content_hash=m.content_hash WHERE s.round_id=? ORDER BY s.seat`, String(round.round_id)).map(row => {
       const decision = json<DecisionSubmission>(row, "decision_json");
       const behavior = decision.submission_status === "offline_default"
         ? config.seats.find(seat => seat.seat_id === decision.seat_id)?.offline_behavior ?? "hold" : undefined;
       return { decision, content_hash: String(row.content_hash), frozen_at: String(row.frozen_at),
+        ...(row.sources_json && typeof row.sources_json==='string' ? {prior_matters:json<NonNullable<FrozenSubmission['prior_matters']>>(row,'sources_json')} : {}),
         ...(behavior === undefined ? {} : { offline_behavior: behavior }) };
     });
   }
@@ -76,11 +79,13 @@ export class SettlementContext {
       const round = this.deps.settlementSources.round(branch);
       const roundId = String(round.round_id);
       const window = this.deps.settlementCalendar.economicWindow(this.deps.identityAccess.mustHead(branch));
+      const context=this.commandContext(branch,roundId);
       return {
+        matter_recipients:matterRecipients(context),
         anchor: anchor(round), submissions: this.frozen(round), briefings: this.briefings(roundId),
         ...(window.version && { economy_rules_version: window.version }),
         economy_start_date: window.start, settlement_date: window.end,
-        offers: this.offers(roundId), scenario_events: this.commandContext(branch, roundId).scenario_events ?? {},
+        offers: this.offers(roundId), scenario_events: context.scenario_events ?? {},
       };
     });
   }
@@ -96,6 +101,23 @@ export class SettlementContext {
       const world = copyWorld(settlementBase(base.snapshot, { prior_allocations: priorAllocations(this.deps.store, base) }));
       world.tick = Number(round.turn);
       CommandGate.validate(world, command, this.commandContext(branch, String(round.round_id)));
+    });
+  }
+
+  pendingReview(host: string, branch: Id) {
+    return this.deps.store.transaction(() => {
+      this.deps.identityAccess.host(host);
+      const round = this.deps.settlementSources.round(branch);
+      const id = String(round.round_id);
+      const gate = this.deps.store.row('SELECT current_digest FROM intake_reviews WHERE round_id=?',id);
+      if (!gate?.current_digest || !round.frozen_at) return null;
+      const bundle_digest = String(gate.current_digest);
+      const ticket = loadTrial(this.deps.store,bundle_digest,id);
+      if (!ticket || ticket.context_hash!==this.contextHash(branch,this.commandContext(branch,id))) {
+        throw new RuntimeError('ERR_STALE_DRAFT');
+      }
+      const {receipts} = json<TurnPreview>(ticket,'preview_json');
+      return {bundle_digest,bundle:json<TurnBundle>(ticket,'bundle_json'),preview:{receipts}};
     });
   }
 

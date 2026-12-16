@@ -143,8 +143,9 @@ export class CommunicationQuestions {
       const phases = earlier ? [earlier, phaseId] : [phaseId];
       return {
         pending: this.deps.communication.letters(audience, 0, true),
-        questions: active ? phases.flatMap(id => this.questionsForAudience(audience, after, id))
-          .filter(question => question.answers.some(answer => answer.sequence > after)) : [],
+        questions: active ? this.questionsForAudience(audience, after)
+          .filter(question => question.answers.some(answer => answer.sequence > after &&
+            (phases.includes(question.phase_id) || answer.request_id === `revisit/${phaseId}`))) : [],
       };
     });
   }

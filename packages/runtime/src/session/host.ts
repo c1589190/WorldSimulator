@@ -86,7 +86,18 @@ export class SessionHost {
         for (const event of withdrawals) seen.add(event.id);
         const adjudication = this.deps.adjudicationWorkflow.adjudicationEvents(host, branch, head.snapshot.tick + 1).filter(event => !seen.has(event.id));
         for (const event of adjudication) seen.add(event.id);
-        const events = [...milestones, ...withdrawals, ...adjudication];
+        const assistance = this.deps.store.rows(`SELECT e.seq,e.actor,r.round_id,r.turn FROM assistance_events e
+          JOIN rounds r ON r.round_id=e.round_id JOIN intake_reviews i USING(round_id)
+          WHERE r.branch=? AND r.base_hash=? AND r.epoch=? AND r.frozen_at IS NULL
+          AND e.seq=(SELECT MAX(a.seq) FROM assistance_events a WHERE a.round_id=e.round_id AND a.seat=e.seat
+            AND a.operator_hash=e.operator_hash AND a.topic=e.topic)`,branch,head.node_hash,epoch)
+          .flatMap(row => {
+            const id = 'assistance/'+row.seq;
+            if (seen.has(id)) return [];
+            seen.add(id);
+            return [{id,kind:'assistance_'+row.actor,phase_id:String(row.round_id),phase:'decision' as const,turn:Number(row.turn)}];
+          });
+        const events = [...milestones, ...withdrawals, ...adjudication, ...assistance];
         if (page.length || events.length || Date.now() - start >= timeout) {
           return { result: {
             reason: page.length || events.length ? "host_events" : "wait_timeout",

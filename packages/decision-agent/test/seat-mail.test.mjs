@@ -300,7 +300,9 @@ test("忙席在下一步领取主持答复，请求失败可原样重取，确�
   const mail = new SeatMailCoordinator({ phase: "decision", phaseId: "formal", deadline: due() }, []);
   const convo = [{ role: "system", content: "fixture" }];
   const seen = [];
+  const confirmations = [];
   const call = async (name, args) => {
+    if (name === 'seat_confirm_answers') return confirmations.push(args);
     assert.equal(name, "seat_model_inbox");
     seen.push(args.after);
     return { pending: [], questions: [{ phase_id: "formal", question_id: "q", question: { text: "单位是什么" },
@@ -310,7 +312,9 @@ test("忙席在下一步领取主持答复，请求失败可原样重取，确�
   assert.match(failed.messages.at(-1).content, /本币/u);
   const retried = await mail.modelInbox("A", convo, call);
   assert.deepEqual(retried.messages, failed.messages);
-  retried.confirm();
+  assert.deepEqual(confirmations, []);
+  await retried.confirm();
+  assert.deepEqual(confirmations, [{phase_id:'formal', sequences:[7]}]);
   const next = await mail.modelInbox("A", convo, call);
   assert.equal(next.messages, convo);
   assert.deepEqual(seen, [0, 0, 7]);

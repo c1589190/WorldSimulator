@@ -191,14 +191,20 @@ test("模型主持逐项复核结构化命令，拒绝、重复和替换都不�
   const {rt,host,params}=await prepared(t,explicit);
   const approved={item_id:explicit[1].item_id,mapped:true,outcome:"approved",authority_basis:"批准原参数"};
   const deferred={item_id:explicit[0].item_id,mapped:false,outcome:"deferred",unmapped_reason:"退回核对"};
-  const review=translations=>adjudicateFrozenRound({...params,mode:"llm",llm:{
+  const review=translations=>{
+    let requests=0;
+    return adjudicateFrozenRound({...params,mode:"llm",llm:{
     baseUrl:"https://fixture.invalid",apiKey:"fixture",model:"fixture",stream:false,
     fetchImpl:async (_url,init)=>{
       const {items}=JSON.parse(JSON.parse(init.body).messages.at(-1).content);
-      assert.deepEqual(items,explicit);
+      // Missing and duplicate IDs get exactly one targeted repair pass.
+      assert.ok(++requests<=2);
+      const expected = requests===1 ? explicit : explicit.filter(item=>translations.filter(row=>row.item_id===item.item_id).length!==1);
+      assert.deepEqual(items,expected);
       return Response.json({choices:[{message:{content:JSON.stringify({translations})}}]});
     }
   }});
+  };
   for(const rows of [[],[approved,approved],[{...approved,command:{op_type:"SetTaxRates",payload:{corporate_profit_tax:0.6}}}]]) {
     assert.deepEqual((await review(rows)).bundle.commands,[]);
   }

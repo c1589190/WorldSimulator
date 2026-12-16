@@ -3,6 +3,18 @@ import { z } from "zod";
 import { decisionCommandSchema } from "./decision-preflight.js";
 import type { BriefingPacket, DecisionIntent, SubmissionItem } from "./contracts.js";
 
+export const matterSchema = z.strictObject({
+  matter_id:z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
+  owner:z.string().trim().min(1).max(160).optional(),
+  assignment:z.strictObject({seat_id:z.string().min(1).max(160),notice:z.string().trim().min(1).max(1000),
+    reply_to:z.string().min(1).max(160).optional()}).optional(),
+  result:z.string().trim().min(1).max(500).optional(),
+  subject:z.string().trim().min(1).max(300),
+  state:z.enum(['open','processing','waiting','closed']),
+  next:z.string().trim().min(1).max(500).optional(),
+  revisit:z.iso.date().optional(),
+}).refine(m => m.state !== 'waiting' || !!m.next);
+
 export const classificationSchema = z.strictObject({
   kind: z.enum(["execute", "case", "report", "stance", "maintain", "unclear"]),
   basis: z.string().trim().min(1).max(8000),
@@ -73,6 +85,17 @@ export const officeWorkSchema = z
     message: "仅延期须指定后续复办经济月",
     path: ["revisit_month"],
   });
+export const orderList = z.array(z.strictObject({
+  content: z.string().max(8000).refine(text => !!text.trim()),
+  references: z.array(id).max(20).optional(),
+})).max(200);
+
+export function orderItems(orders: z.output<typeof orderList>) {
+  return { submission_status: orders.length ? 'submitted' as const : 'abstained' as const,
+    items: orders.map(({content,references},i) => ({ item_id:`order-${i+1}`, raw_order:content,
+      ...(references?.length ? {references} : {}) })) };
+}
+
 export const decisionIntentSchema = z.strictObject({
   submission_status: z.enum(["submitted", "abstained"]),
   rationale: z.string().max(8000).optional(),
@@ -81,6 +104,7 @@ export const decisionIntentSchema = z.strictObject({
       z.strictObject({
         item_id: id,
         raw_order: z.string().min(1).max(8000),
+        references: z.array(id).max(20).optional(),
         mode_hint: z.enum(["strict", "best_effort"]).optional(),
         pending_letter: z.literal(true).optional().describe("待本人寄发，不能与已发凭据或命令并列"),
         sent_letter_id: z

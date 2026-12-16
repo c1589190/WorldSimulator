@@ -54,6 +54,7 @@ export function decisionItems(
     const safeRuling = {
       outcome,
       ...(reason ? { reason } : {}),
+      ...(ruling.matters && {matters:ruling.matters}),
       ...(quantity_cap === undefined || (scopedFacts && !quantity_unit) ? {} : { quantity_cap }),
       ...(quantity_unit && requested_qty !== undefined ? { requested_qty, quantity_unit } : {}),
       ...(scopedFacts

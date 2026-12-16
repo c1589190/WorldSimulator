@@ -4,7 +4,7 @@ import { activeSettlementVersions, stageTrial } from "../node-archive.js";
 import { canonicalizeJson, CommandRejection, ConservationError, simulateTurn, type TurnPreview } from "@worldsim/core";
 import type { TurnBundle, TurnPreviewResult, TurnRules } from "../contracts.js";
 import { validateRegionalBundle } from "../regions.js";
-import { validateBundle } from "../adjudication.js";
+import { matterRecipients, validateBundle } from "../adjudication.js";
 import { priorAllocations, settlementBase, type SettlementInput } from "../allocation-history.js";
 import { AdjudicationDocket } from "../adjudication-docket.js";
 import { AdjudicationReview } from "../adjudication-review.js";
@@ -52,7 +52,7 @@ export class SettlementPreview {
         const frozen = this.deps.settlementContext.frozen(round);
         const packets = this.deps.settlementContext.briefings(roundId);
         validateBundle(bundle, frozen, packets, this.deps.settlementContext.offers(roundId),
-          new Set(Object.keys(context.scenario_events ?? {})));
+          new Set(Object.keys(context.scenario_events ?? {})),matterRecipients(context));
         if (regional?.request.enabled) validateRegionalBundle(regional,bundle,frozen.map(s => s.decision));
         const head = this.deps.identityAccess.mustHead(bundle.branch);
         const window = this.deps.settlementCalendar.economicWindow(head);
@@ -121,6 +121,8 @@ export class SettlementPreview {
         const bundleDigest = digest([roundId, bundle, contextHash, input, preview.preview_digest]);
         stageTrial(this.deps.store, bundleDigest, roundId, contextHash,
           canonicalizeJson(bundle), canonicalizeJson(input), canonicalizeJson(preview), this.deps.now());
+        this.deps.store.run(`UPDATE intake_reviews SET current_digest=?, approved_digest=NULL, reason=NULL, approved_at=NULL
+          WHERE round_id=? AND current_digest IS NOT ?`, bundleDigest, roundId, bundleDigest);
         const review = this.deps.docket.config(bundle.branch)
           ? this.deps.review.trial(this.deps.adjudicationWorkflow.reviewContext(bundle.branch), bundle, bundleDigest, rules, preview) : {};
         logExecution(this.deps.store,this.deps.now(),bundle,bundleDigest,preview);

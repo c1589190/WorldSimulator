@@ -12,7 +12,9 @@
 
 ## 当前开发顺序
 
-当前主线见 [1936 年正式剧本第一阶段工作流](1936-phase-one.md)。从现有 16 国开局分离历史事实和架空试验，逐国核对后开展真实三席首年联测。下表保留此前五批交付记录。
+用户、Codex 和 GA 同属 GM 组。GA 由主持侧统一管理，负责中立的程序操作。H01 首先验证 GA 不会承担玩家私人秘书或策略顾问的职能。当前开发试局已暂停，接手前查看[暂停现场与接手顺序](decision-orders.md#暂停现场与接手顺序)。
+
+[DM 自由表达、GA 多轮协商和 GM 裁定（H01～H10）](decision-orders.md#当前开发计划-h01h10)已打通单席协商、确认、主持审签及三席并行离线回归。真实试局继续保持暂停。D01～D08 的工单、投递、预检和回执能力继续复用。H10 与 D09 合并为一次[1936 年固定版本验收](1936-phase-one.md)。下表保留此前五批交付记录。
 
 2026-12-15 · [七项裁定与粒度表](../architecture/world-facts-and-events.md) · [设计取舍与存档实验](../../openspec/changes/simplify-world-history/design.md) · [逐项实施与验收](../../openspec/changes/simplify-world-history/tasks.md)
 
