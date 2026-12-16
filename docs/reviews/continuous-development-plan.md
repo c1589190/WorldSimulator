@@ -12,6 +12,8 @@
 
 ## 当前开发顺序
 
+当前主线见 [1936 年正式剧本第一阶段工作流](1936-phase-one.md)。从现有 16 国开局分离历史事实和架空试验，逐国核对后开展真实三席首年联测。下表保留此前五批交付记录。
+
 2026-12-15 · [七项裁定与粒度表](../architecture/world-facts-and-events.md) · [设计取舍与存档实验](../../openspec/changes/simplify-world-history/design.md) · [逐项实施与验收](../../openspec/changes/simplify-world-history/tasks.md)
 
 **2026-12-16 十六国已完成[首次交接](1936-campaign-check.md)，20 项暂缓。详见[开发日志](history-development-log.md)。** 本节指定顺序，前四批只在 OpenSpec 任务表勾选。下方 A、B、C 编号和暂停记录保留作证据索引。已有 B02 编制编辑、B03 授权、B08 履约和独立节点工作先跑现有测试，缺口随对应批次补。旧双国演示和未完政治试局均不作为启动前提。
