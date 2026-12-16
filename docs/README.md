@@ -14,6 +14,7 @@
 - [B01 人物与代表](reviews/b01-identity.md) 说明 1936 名册、组织委托、旧档迁移和操作者接续。
 - [B02 编制与工作台](reviews/b02-formation-workspace.md) 提供浏览器、MCP、地图和节点对照。
 - [双国战争与和约实测](reviews/conflict-pilot.md) 为已废弃原型的历史材料。参见[当前主持入口](reviews/chronology.md)。
+- [地区宏观经济设计调查与调整蓝图](./architecture/regional-economy.md) 记录地区产业粒度、拆分反例、商业金融与跨境收益核算，列出 E01～E06 并行开发和验收顺序。
 - [B07 融资与十年经济审计](reviews/b07-economy-audit.md) 区分债务限额、实际流拍、企业周转和长期核销。
 
 ## 当前推荐使用指南
